@@ -26,7 +26,23 @@ final class MatchAuditTests: XCTestCase {
         var seen = Set<String>()
         let entries = (library + playlists.flatMap(\.entries)).filter { seen.insert($0.trackID).inserted }
 
+        do {
+            var mark = Date()
+            func lap(_ name: String) { print("AUDIT time \(name)=\(String(format: "%.2f", Date().timeIntervalSince(mark)))"); mark = Date() }
+            let matcher = TrackMatcher(tracks: tracks); lap("index")
+            var matched = Set<String>(); var taken = Set<String>()
+            for entry in entries { if let m = matcher.match(entry) { matched.insert(entry.trackID); taken.insert(m.track.path) } }; lap("pass1")
+            for entry in entries { _ = matcher.match(entry) }; lap("pass1-warm")
+            let fallback = MatchFallback(tracks: tracks, entries: entries, matcher: matcher)
+            _ = fallback.alignedAlbums(skipping: matched); lap("aligned")
+            _ = fallback.movements(skipping: matched, taken: taken); lap("movements")
+            _ = fallback.sameReleaseAndLength(skipping: matched, taken: taken); lap("sameRelease")
+            _ = fallback.translatedSingles(skipping: matched, taken: taken); lap("singles")
+            _ = fallback.sameTitleAndLength(skipping: matched, taken: taken); lap("titleLength")
+        }
+        let started = Date()
         let auto = MatchResolver.resolve(tracks: tracks, entries: entries, decisions: MatchDecisions())
+        print("AUDIT resolveSeconds=\(Date().timeIntervalSince(started))")
         let resolved = MatchResolver.resolve(tracks: tracks, entries: entries, decisions: decisions)
         let matchedPaths = Set(resolved.apple.keys)
         let unmatched = tracks.filter { !matchedPaths.contains($0.path) && !decisions.localOnly.contains($0.path) }
@@ -34,7 +50,7 @@ final class MatchAuditTests: XCTestCase {
             let byID = Dictionary(entries.map { ($0.trackID, $0) }, uniquingKeysWith: { a, _ in a })
             let lines = auto.matches.compactMap { id, match -> String? in
                 guard let e = byID[id] else { return nil }
-                return "\(id)\t\(e.title) | \(e.artist) | \(e.album) | \(Int(e.duration))\t\(match.track.title) | \(match.track.artist) | \(match.track.album) | \(Int(match.track.duration))"
+                return "\(id)\t\(e.title) | \(e.artist) | \(e.album) | \(Int(e.duration))\t\(match.track.title) | \(match.track.artist) | \(match.track.album) | \(Int(match.track.duration))\t\(String(format: "%.2f", abs(e.duration - match.track.duration)))\t#\(e.trackNumber)/#\(match.track.trackNumber)\ty\(e.year)/y\(match.track.year ?? 0)"
             }.sorted()
             try lines.joined(separator: "\n").write(toFile: dump, atomically: true, encoding: .utf8)
         }

@@ -154,23 +154,34 @@ enum MatchResolver {
         let tracksByPath = links.isEmpty ? [:] : Dictionary(tracks.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
 
         var resolution = MatchResolution()
-        for entry in entries {
-            let link = links.isEmpty ? nil
-                : linkedByID[entry.trackID] ?? linkedBySong[ManualLink.songKey(title: entry.title, artist: entry.artist, album: entry.album)]
-            let match = link.flatMap { tracksByPath[$0.path] }.map { LocalMatch(track: $0, confidence: .manual) } ?? matcher.match(entry)
-            guard let match else { continue }
+        func record(_ entry: MusicPlaylistEntry, _ match: LocalMatch) {
             resolution.matches[entry.trackID] = match
             if resolution.apple[match.track.path] == nil { resolution.apple[match.track.path] = entry }
             if entry.isFavorite == true { resolution.favorites.insert(match.track.path) }
         }
 
-        // 歌名對不上時的後備：整張專輯的曲序與長度對得上，或歌名與長度都對而且兩邊都只有這一首
-        let fallback = MatchFallback(tracks: tracks, entries: entries, matcher: matcher)
+        for entry in entries {
+            let link = links.isEmpty ? nil
+                : linkedByID[entry.trackID] ?? linkedBySong[ManualLink.songKey(title: entry.title, artist: entry.artist, album: entry.album)]
+            let match = link.flatMap { tracksByPath[$0.path] }.map { LocalMatch(track: $0, confidence: .manual) } ?? matcher.match(entry)
+            if let match { record(entry, match) }
+        }
+
+        // 已經配好的歌（包含使用者手動連結的）透露了歌手的另一種寫法，例如 André Rieu 就是 安德烈・瑞歐。
+        // 知道之後再比一次，歌名與長度相同的歌就對得上了
+        let byID = Dictionary(entries.map { ($0.trackID, $0) }, uniquingKeysWith: { first, _ in first })
+        let aliases = ArtistAliases.learn(from: resolution.matches.compactMap { id, match in byID[id].map { ($0, match.track) } })
+        if !aliases.isEmpty {
+            for entry in entries where resolution.matches[entry.trackID] == nil {
+                if let match = matcher.match(entry, aliases: aliases) { record(entry, match) }
+            }
+        }
+
+        // 歌名對不上時的後備，每一種都要有很強的旁證
+        let fallback = MatchFallback(tracks: tracks, entries: entries, matcher: matcher, aliases: aliases)
         for (entryID, track) in fallback.matches(skipping: Set(resolution.matches.keys), taken: Set(resolution.apple.keys)) {
-            guard let entry = fallback.entry(entryID) else { continue }
-            resolution.matches[entryID] = LocalMatch(track: track, confidence: .strong)
-            if resolution.apple[track.path] == nil { resolution.apple[track.path] = entry }
-            if entry.isFavorite == true { resolution.favorites.insert(track.path) }
+            guard let entry = byID[entryID] else { continue }
+            record(entry, LocalMatch(track: track, confidence: .strong))
         }
         return resolution
     }
@@ -400,39 +411,102 @@ final class MatchSuggester {
     }
 }
 
+// MARK: - Artist aliases
+
+/// 同一位歌手在兩邊的不同寫法。Apple Music 會把歌手名稱翻成介面語言，本地檔案通常是原文
+enum ArtistAliases {
+    /// 至少要有這麼多首歌佐證
+    static let minimumPairs = 2
+    private static let generic: Set<String> = ["variousartists", "various", "va", "群星", "合辑", "オムニバス", "unknownartist", "unknown"]
+
+    /// 回傳 Music 的歌手名稱 → 本地檔案用的名稱
+    static func learn(from pairs: [(entry: MusicPlaylistEntry, track: LibraryTrack)]) -> [String: Set<String>] {
+        var counts = [String: [String: Set<String>]]()
+        for (entry, track) in pairs {
+            let apple = names(TrackMatcher.artistSet(entry.artist).union(TrackMatcher.artistSet(entry.albumArtist)))
+            let local = names(TrackMatcher.artistSet(track.artist).union(TrackMatcher.artistSet(track.albumArtist ?? "")))
+            guard !apple.isEmpty, !local.isEmpty, !TrackMatcher.overlaps(apple, local) else { continue }
+            for name in apple {
+                for other in local { counts[name, default: [:]][other, default: []].insert(track.path) }
+            }
+        }
+        var aliases = [String: Set<String>]()
+        for (name, others) in counts {
+            let confirmed = others.filter { $0.value.count >= minimumPairs }.map(\.key)
+            if !confirmed.isEmpty { aliases[name] = Set(confirmed) }
+        }
+        return aliases
+    }
+
+    private static func names(_ set: Set<String>) -> Set<String> {
+        set.filter { !$0.hasPrefix("~") && !generic.contains($0) }
+    }
+}
+
 // MARK: - Fallback matching
 
-/// 歌名比對找不到時的兩種後備。兩種都要求很強的旁證，寧可留給使用者校閱也不要配錯
+/// 歌名比對找不到時的後備。每一種都要求很強的旁證，寧可留給使用者校閱也不要配錯
 struct MatchFallback {
     /// 曲序對得上的歌，長度可以差這麼多（同一張專輯在不同地區的版本常差一兩秒）
     static let alignedTolerance: TimeInterval = 2.5
-    /// 只靠歌名與長度時，長度要幾乎一樣
+    /// 只靠專輯名稱對齊時（歌手是譯名的古典專輯），每首的長度要更接近：同名的專輯很多
+    static let albumNameTolerance: TimeInterval = 1.5
+    /// 歌名相同、歌手對不上時，長度要幾乎一樣
     static let titleOnlyTolerance: TimeInterval = 1.0
+    /// 歌名完全不能比的時候，長度要一模一樣，也就是同一份母帶。
+    /// 實際資料裡正確的配對都在 0.01 秒內，同專輯長度相近的另一首歌差 0.6 秒以上
+    static let identicalLength: TimeInterval = 0.1
     static let minimumAlignedTracks = 3
     static let alignedShare = 0.8
     /// 太短的歌名（例如 "Go"）不夠獨特
     static let minimumTitleLength = 4
 
+    private struct Song {
+        let fingerprint: TitleFingerprint
+        let artists: Set<String>
+        let album: String
+    }
+
     private let tracks: [LibraryTrack]
     private let entries: [MusicPlaylistEntry]
-    private let byID: [String: MusicPlaylistEntry]
     private let matcher: TrackMatcher
+    private let aliases: [String: Set<String>]
 
-    init(tracks: [LibraryTrack], entries: [MusicPlaylistEntry], matcher: TrackMatcher) {
+    init(tracks: [LibraryTrack], entries: [MusicPlaylistEntry], matcher: TrackMatcher, aliases: [String: Set<String>] = [:]) {
         self.tracks = tracks
         self.entries = entries
         self.matcher = matcher
-        byID = Dictionary(entries.map { ($0.trackID, $0) }, uniquingKeysWith: { first, _ in first })
+        self.aliases = aliases
     }
-
-    func entry(_ id: String) -> MusicPlaylistEntry? { byID[id] }
 
     /// 回傳歌曲 ID → 本地檔案。已經配到的歌與檔案不再動
     func matches(skipping matched: Set<String>, taken: Set<String>) -> [String: LibraryTrack] {
-        var result = alignedAlbums(skipping: matched)
-        let titled = sameTitleAndLength(skipping: matched.union(result.keys), taken: taken.union(result.values.map(\.path)))
-        result.merge(titled) { first, _ in first }
+        var result = [String: LibraryTrack]()
+        var matched = matched
+        var taken = taken
+        func add(_ found: [String: LibraryTrack]) {
+            for (id, track) in found where result[id] == nil {
+                result[id] = track
+                matched.insert(id)
+                taken.insert(track.path)
+            }
+        }
+        add(alignedAlbums(skipping: matched))
+        add(movements(skipping: matched, taken: taken))
+        add(sameReleaseAndLength(skipping: matched, taken: taken))
+        add(translatedSingles(skipping: matched, taken: taken))
+        add(sameTitleAndLength(skipping: matched, taken: taken))
         return result
+    }
+
+    private func artists(of entry: MusicPlaylistEntry) -> Set<String> {
+        var names = TrackMatcher.artistSet(entry.artist).union(TrackMatcher.artistSet(entry.albumArtist))
+        for name in names { names.formUnion(aliases[name] ?? []) }
+        return names
+    }
+
+    private func artists(of track: LibraryTrack) -> Set<String> {
+        TrackMatcher.artistSet(track.artist).union(TrackMatcher.artistSet(track.albumArtist ?? ""))
     }
 
     // MARK: Whole albums
@@ -442,6 +516,7 @@ struct MatchFallback {
     func alignedAlbums(skipping matched: Set<String>) -> [String: LibraryTrack] {
         struct Album {
             var artists = Set<String>()
+            var name = ""
             var tracks = [String: LibraryTrack]()
             var entries = [String: MusicPlaylistEntry]()
         }
@@ -450,8 +525,8 @@ struct MatchFallback {
         var local = [String: Album]()
         for track in tracks where track.trackNumber > 0 {
             var album = local[track.folder, default: Album()]
-            album.artists.formUnion(TrackMatcher.artistSet(track.artist))
-            album.artists.formUnion(TrackMatcher.artistSet(track.albumArtist ?? ""))
+            album.artists.formUnion(artists(of: track))
+            if album.name.isEmpty { album.name = TrackMatcher.albumKey(track.album) }
             album.tracks[position(track.discNumber, track.trackNumber)] = track
             local[track.folder] = album
         }
@@ -459,19 +534,36 @@ struct MatchFallback {
         for entry in entries where entry.trackNumber > 0 && !entry.album.isEmpty {
             let key = TrackMatcher.fold(entry.album) + "\n" + TrackMatcher.fold(entry.albumArtist.isEmpty ? entry.artist : entry.albumArtist)
             var album = apple[key, default: Album()]
-            album.artists.formUnion(TrackMatcher.artistSet(entry.artist))
-            album.artists.formUnion(TrackMatcher.artistSet(entry.albumArtist))
+            album.artists.formUnion(artists(of: entry))
+            album.name = TrackMatcher.albumKey(entry.album)
             album.entries[position(entry.discNumber, entry.trackNumber)] = entry
             apple[key] = album
         }
 
         var result = [String: LibraryTrack]()
         let appleAlbums = apple.values.filter { $0.entries.count >= Self.minimumAlignedTracks }
-        for album in local.values where album.tracks.count >= Self.minimumAlignedTracks && !album.artists.isEmpty {
-            for candidate in appleAlbums where TrackMatcher.overlaps(album.artists, candidate.artists) {
+        // 每張本地專輯和每張 Music 專輯都比一次太慢。先用「同一個曲序、長度相近」投票，只看票數夠的組合
+        var byPosition = [String: [(duration: TimeInterval, album: Int)]]()
+        for (index, album) in appleAlbums.enumerated() {
+            for (key, entry) in album.entries where entry.duration > 0 { byPosition[key, default: []].append((entry.duration, index)) }
+        }
+        for album in local.values where album.tracks.count >= Self.minimumAlignedTracks {
+            var votes = [Int: Int]()
+            for (key, track) in album.tracks {
+                for item in byPosition[key] ?? [] where abs(item.duration - track.duration) <= Self.alignedTolerance {
+                    votes[item.album, default: 0] += 1
+                }
+            }
+            for (index, count) in votes where count >= Self.minimumAlignedTracks {
+                let candidate = appleAlbums[index]
+                // 歌手相同，或歌手是譯名但專輯名稱相同（古典專輯）。後者每首的長度要更接近
+                let sameArtist = TrackMatcher.overlaps(album.artists, candidate.artists)
+                guard sameArtist || TrackMatcher.sameAlbum(album.name, candidate.name) else { continue }
+                let tolerance = sameArtist ? Self.alignedTolerance : Self.albumNameTolerance
                 var pairs = [(MusicPlaylistEntry, LibraryTrack)]()
                 for (key, track) in album.tracks {
-                    guard let entry = candidate.entries[key], abs(entry.duration - track.duration) <= Self.alignedTolerance else { continue }
+                    guard let entry = candidate.entries[key], entry.duration > 0,
+                          abs(entry.duration - track.duration) <= tolerance else { continue }
                     pairs.append((entry, track))
                 }
                 let needed = max(Self.minimumAlignedTracks,
@@ -485,6 +577,176 @@ struct MatchFallback {
             }
         }
         return result
+    }
+
+    // MARK: Movements
+
+    /// 樂章名稱夠長才算獨特（"nessundorma"）；"allegro" 這種到處都有
+    static let distinctiveMovementLength = 10
+
+    /// 古典與歌劇：一邊的曲名帶作品名稱（"Symphony No. 8 in G Major, Op. 88: IV. Allegro ma non troppo"），
+    /// 另一邊只有樂章（"4. Allegro ma non troppo"），歌手又是譯名。專輯名稱、曲序與長度都相同才考慮；
+    /// 同名的專輯很多（Vivaldi: The Four Seasons 有無數個版本），所以還要再滿足其中一項：
+    /// 同一張專輯有兩個以上的樂章這樣對上，或樂章名稱夠獨特。已經知道歌手另有其人時不採用
+    func movements(skipping matched: Set<String>, taken: Set<String>) -> [String: LibraryTrack] {
+        var groups = [String: [(entry: MusicPlaylistEntry, track: LibraryTrack, key: String)]]()
+        for entry in entries where !matched.contains(entry.trackID) {
+            guard let found = matcher.movementCandidates(for: entry, excluding: taken), found.tracks.count == 1,
+                  let track = found.tracks.first else { continue }
+            // 這位演出者在本地用的名字已經知道了，卻不是這個檔案的歌手：是另一位演出者的錄音
+            let names = TrackMatcher.artistSet(entry.artist).union(TrackMatcher.artistSet(entry.albumArtist))
+            let known = names.reduce(into: Set<String>()) { $0.formUnion(aliases[$1] ?? []) }
+            let localNames = artists(of: track)
+            if !known.isEmpty, !localNames.isEmpty, !TrackMatcher.overlaps(known, localNames) { continue }
+            groups[track.folder + "\n" + TrackMatcher.albumKey(entry.album), default: []].append((entry, track, found.key))
+        }
+        var result = [String: LibraryTrack]()
+        for group in groups.values {
+            let files = Set(group.map(\.track.path))
+            for item in group where files.count >= 2 || item.key.count >= Self.distinctiveMovementLength {
+                // 兩首歌指向同一個檔案時，是同一首歌的兩筆資料，都算
+                result[item.entry.trackID] = item.track
+            }
+        }
+        return result
+    }
+
+    // MARK: Same release, same length
+
+    /// 歌手與專輯都相同、長度一模一樣，而且專輯裡兩邊都只剩這一首對不上：歌名只是拼法或語言不同
+    /// （例如 "Fraction--Acoustic-Version-" 與 "Fractions (Acoustic Version)"、「海の幽霊」與 "Spirits of the Sea"）。
+    /// 歌名看不出關聯時，曲序也要相同
+    func sameReleaseAndLength(skipping matched: Set<String>, taken: Set<String>) -> [String: LibraryTrack] {
+        var localByAlbum = [String: [(track: LibraryTrack, fingerprint: TitleFingerprint)]]()
+        for track in tracks where !taken.contains(track.path) {
+            let key = TrackMatcher.albumKey(track.album)
+            if !key.isEmpty { localByAlbum[key, default: []].append((track, TitleFingerprint(title: track.title))) }
+        }
+        guard !localByAlbum.isEmpty else { return [:] }
+        var appleByAlbum = [String: [(entry: MusicPlaylistEntry, fingerprint: TitleFingerprint)]]()
+        for entry in entries {
+            let key = TrackMatcher.albumKey(entry.album)
+            if !key.isEmpty { appleByAlbum[key, default: []].append((entry, TitleFingerprint(title: entry.title))) }
+        }
+
+        var result = [String: LibraryTrack]()
+        // 專輯名稱一邊包含另一邊也算相同（「鳥鳥鳥 Bird and Reflections」）。組合有上百萬個，用位元組比對才夠快
+        let localKeys = localByAlbum.keys.map { (key: $0, bytes: Array($0.utf8), length: $0.count) }
+        for (key, group) in appleByAlbum where group.contains(where: { !matched.contains($0.entry.trackID) }) {
+            // 這張專輯裡已經配到的歌名。本地同名的檔案是另一份重複的，不是缺對應的那一首
+            let settled = Set(group.filter { matched.contains($0.entry.trackID) }.map(\.fingerprint.core))
+            let bytes = Array(key.utf8)
+            let length = key.count
+            let locals = localKeys.filter { local in
+                if local.bytes == bytes { return true }
+                guard min(local.length, length) >= 4 else { return false }
+                return Self.contains(local.bytes, bytes) || Self.contains(bytes, local.bytes)
+            }.flatMap { localByAlbum[$0.key] ?? [] }
+                .filter { !settled.contains($0.fingerprint.core) }
+            guard !locals.isEmpty else { continue }
+            let open = group.filter { !matched.contains($0.entry.trackID) && $0.entry.duration > 0 }
+            for item in open {
+                let names = artists(of: item.entry)
+                let eligible = locals.filter { local in
+                    guard local.fingerprint.versions == item.fingerprint.versions else { return false }
+                    let localNames = artists(of: local.track)
+                    return localNames.isEmpty || TrackMatcher.overlaps(names, localNames)
+                }
+                // 先找長度一模一樣的；專輯裡常有兩首歌只差不到一秒，放寬之後就分不出來
+                var tolerance = Self.identicalLength
+                var near = eligible.filter { abs($0.track.duration - item.entry.duration) <= tolerance }
+                if near.isEmpty {
+                    tolerance = Self.titleOnlyTolerance
+                    near = eligible.filter { abs($0.track.duration - item.entry.duration) <= tolerance }
+                }
+                guard near.count == 1, let local = near.first else { continue }
+                let rivals = Set(open.filter { abs($0.entry.duration - local.track.duration) <= tolerance }.map(\.fingerprint.core))
+                guard rivals.count == 1 else { continue }
+                // 曲序相同，或歌名只是拼法不同而且長度一模一樣。兩樣都沒有的，只是同專輯裡長度相近的另一首歌
+                let number = local.track.trackNumber
+                let sameNumber = number > 0 && number == item.entry.trackNumber
+                let sameSpelling = Self.isSimilar(local.fingerprint.core, item.fingerprint.core)
+                    && abs(local.track.duration - item.entry.duration) <= Self.identicalLength
+                guard sameNumber || sameSpelling else { continue }
+                result[item.entry.trackID] = local.track
+            }
+        }
+        return result
+    }
+
+    private static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
+        guard needle.count <= haystack.count, !needle.isEmpty else { return false }
+        return haystack.withUnsafeBytes { whole in
+            needle.withUnsafeBytes { part in
+                memmem(whole.baseAddress, whole.count, part.baseAddress, part.count) != nil
+            }
+        }
+    }
+
+    // MARK: Translated singles
+
+    /// 單曲的歌名一邊是原文、一邊是翻譯（例如 9Lana 的「Midnight Parade」與「ヨフケノパレエド」），沒有任何文字可比。
+    /// 同一位歌手、兩邊都是單曲、長度一模一樣、年份不衝突，而且這位歌手兩邊都只有這一首符合時才採用
+    func translatedSingles(skipping matched: Set<String>, taken: Set<String>) -> [String: LibraryTrack] {
+        func isSingle(_ fingerprint: TitleFingerprint, album: String) -> Bool {
+            let key = TrackMatcher.albumKey(album)
+            return !key.isEmpty && key == fingerprint.core
+        }
+        let locals = tracks.filter { !taken.contains($0.path) }.compactMap { track -> (track: LibraryTrack, fingerprint: TitleFingerprint, artists: Set<String>)? in
+            let fingerprint = TitleFingerprint(title: track.title)
+            let names = artists(of: track)
+            return isSingle(fingerprint, album: track.album) && !names.isEmpty ? (track, fingerprint, names) : nil
+        }
+        guard !locals.isEmpty else { return [:] }
+        let singles = entries.filter { !matched.contains($0.trackID) && $0.duration > 0 }.compactMap { entry -> (entry: MusicPlaylistEntry, fingerprint: TitleFingerprint, artists: Set<String>)? in
+            let fingerprint = TitleFingerprint(title: entry.title)
+            return isSingle(fingerprint, album: entry.album) ? (entry, fingerprint, artists(of: entry)) : nil
+        }
+
+        var result = [String: LibraryTrack]()
+        for single in singles {
+            func fits(_ local: (track: LibraryTrack, fingerprint: TitleFingerprint, artists: Set<String>)) -> Bool {
+                abs(local.track.duration - single.entry.duration) <= Self.identicalLength
+                    && TrackMatcher.overlaps(single.artists, local.artists)
+            }
+            let near = locals.filter(fits)
+            guard near.count == 1, let local = near.first,
+                  local.fingerprint.versions == single.fingerprint.versions,
+                  Self.isTranslation(local.fingerprint.core, single.fingerprint.core),
+                  (local.track.year ?? 0) == 0 || single.entry.year == 0 || local.track.year == single.entry.year else { continue }
+            let rivals = Set(singles.filter {
+                abs($0.entry.duration - local.track.duration) <= Self.titleOnlyTolerance && TrackMatcher.overlaps($0.artists, local.artists)
+            }.map(\.fingerprint.core))
+            guard rivals.count == 1 else { continue }
+            result[single.entry.trackID] = local.track
+        }
+        return result
+    }
+
+    /// 拼法略有不同的同一個歌名：一邊包含另一邊（"Fraction" 與 "Fractions"、「嗜愛動物」與「嗜愛動物 Loveholic」），
+    /// 或只差一兩個字（「小棉針」與「小綿針」）
+    static func isSimilar(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        let (shorter, longer) = lhs.count < rhs.count ? (Array(lhs), Array(rhs)) : (Array(rhs), Array(lhs))
+        guard shorter.count >= 2 else { return false }
+        if shorter.count >= 3, String(longer).contains(String(shorter)) { return true }
+        let allowed = max(1, shorter.count / 5)
+        guard longer.count - shorter.count <= allowed else { return false }
+        var previous = Array(0...shorter.count)
+        for (row, character) in longer.enumerated() {
+            var current = [row + 1] + Array(repeating: 0, count: shorter.count)
+            for column in 0..<shorter.count {
+                current[column + 1] = min(previous[column + 1] + 1, current[column] + 1, previous[column] + (shorter[column] == character ? 0 : 1))
+            }
+            previous = current
+        }
+        return previous[shorter.count] <= allowed
+    }
+
+    /// 一邊只有拉丁字母、另一邊有中日文字：可能是翻譯或原文。兩邊都是英文卻不同，就是不同的歌
+    private static func isTranslation(_ lhs: String, _ rhs: String) -> Bool {
+        func isLatin(_ text: String) -> Bool { text.unicodeScalars.allSatisfy(\.isASCII) }
+        return isLatin(lhs) != isLatin(rhs)
     }
 
     // MARK: Same title and length
@@ -511,7 +773,7 @@ struct MatchFallback {
                 guard rivals.allSatisfy({ TrackMatcher.overlaps(TrackMatcher.artistSet($0.entry.artist), performer) }) else { continue }
                 // 歌名相同、長度相同但本地是另一位歌手，而且兩邊的專輯也不同：只在兩邊的歌手名稱寫法完全不同時才接受，
                 // 名稱寫法相近卻對不上（例如不同的英文名字）代表真的是不同人
-                let localArtists = TrackMatcher.artistSet(track.artist).union(TrackMatcher.artistSet(track.albumArtist ?? ""))
+                let localArtists = artists(of: track)
                 guard localArtists.isEmpty || TrackMatcher.overlaps(localArtists, performer) || !Self.sameScript(localArtists, performer) else { continue }
                 result[item.entry.trackID] = track
             }
