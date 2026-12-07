@@ -15,6 +15,7 @@ struct FolderPlaylistView: View {
     @EnvironmentObject private var store: FolderPlaylistStore
     @State private var isRenaming = false
     @State private var draftName = ""
+    @State private var query = PreviewQuery.initial
 
     private static let coverLimit = 4
 
@@ -89,15 +90,25 @@ struct FolderPlaylistView: View {
                         .frame(maxWidth: .infinity)
                 }
                 else {
-                    LocalTrackList(tracks: tracks, sortKey: "folder.\(playlist.id)")
+                    HStack {
+                        PlaylistSearchField(text: $query, prompt: "在此頁搜尋")
+                        Spacer(minLength: 16)
+                        LocalTrackSortMenu(sortKey: "folder.\(playlist.id)")
+                    }
+                    let shown = model.searching(tracks, query)
+                    if shown.isEmpty, !query.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .frame(maxWidth: .infinity)
+                    }
+                    else {
+                        LocalTrackList(tracks: shown, sortKey: "folder.\(playlist.id)", showsSortMenu: false)
+                    }
                 }
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(alignment: .top) {
-            ArtworkBackdrop(source: covers.first ?? .none)
-        }
+        .pageBackdrop(covers.first ?? .none)
         .alert("重新命名播放列表", isPresented: $isRenaming) {
             TextField("名稱", text: $draftName)
             Button("取消", role: .cancel) {}

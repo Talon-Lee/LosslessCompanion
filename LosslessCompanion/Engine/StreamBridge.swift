@@ -18,16 +18,19 @@ import Synchronization
 // MARK: - Protocol
 
 private struct BridgeCommand: Codable {
-    enum Kind: String, Codable { case configure, stop }
+    enum Kind: String, Codable { case configure, stop, mute }
 
     let kind: Kind
+    /// mute 專用：true 時 DAC 只送靜音（Music 的輸出照常收進緩衝），configure 換取樣率時自動解除
+    var muted: Bool?
     var deviceUID: String?
     var sampleRate: Double?
     var sourceBits: Int?
 }
 
 private struct BridgeEvent: Codable {
-    enum Kind: String, Codable { case configured, failed, status }
+    /// flowing：換設定後相位已鎖定，緩衝開始照時間送樣本給 DAC
+    enum Kind: String, Codable { case configured, failed, status, flowing }
 
     let kind: Kind
     var message: String?
@@ -102,6 +105,8 @@ private final class BridgeRing: @unchecked Sendable {
     let underruns = Atomic<Int>(0)
     let gaps = Atomic<Int>(0)
     let lastDacEnd = Atomic<Int>(Int.min)
+    /// 換歌要換取樣率時先靜音，避免舊取樣率的片段在重設期間漏出去
+    let muted = Atomic<Bool>(false)
 
     #if DEBUG
     /// 測試用：LC_BRIDGE_CAPTURE 指定檔案時，把送給 DAC 的整數樣本記下來，結束時寫檔
@@ -129,6 +134,7 @@ private final class BridgeRing: @unchecked Sendable {
         writtenEnd.store(Int.min, ordering: .relaxed)
         delta.store(Int.min, ordering: .relaxed)
         lastDacEnd.store(Int.min, ordering: .relaxed)
+        muted.store(false, ordering: .relaxed)
     }
 }
 
@@ -146,6 +152,15 @@ private final class StreamBridgeCore {
     private var changedFormat = false
     private var clock = BridgeClock()
     private(set) var configuration: (rate: Double, bits: Int)?
+    /// tick 剛鎖定相位時為 true，由輔助程序讀走後回報給 App
+    private var justLocked = false
+
+    func setMuted(_ muted: Bool) { ring.muted.store(muted, ordering: .relaxed) }
+
+    func consumeLocked() -> Bool {
+        defer { justLocked = false }
+        return justLocked
+    }
 
     init(dacUID: String) throws {
         guard let bridge = AudioDeviceLookup.device(forUID: StreamBridgeConstants.bridgeUID) else { throw BridgeError("找不到 LosslessCompanion Bridge") }
@@ -179,6 +194,7 @@ private final class StreamBridgeCore {
         }
         stopIO()
         ring.reset()
+        justLocked = false
         guard setRate(rate, on: bridge) else { throw BridgeError("Bridge 無法切換到 \(Int(rate)) Hz") }
 
         let candidates = Self.availablePhysicalFormats(dacStream).filter {
@@ -212,6 +228,7 @@ private final class StreamBridgeCore {
         let update = clock.update(host: now, bridgeSample: b, dacSample: d)
         if let locked = update.lockedPhase, ring.delta.load(ordering: .relaxed) == Int.min {
             ring.delta.store(Int(locked.rounded()) - BridgeRing.delay, ordering: .releasing)
+            justLocked = true
         }
         var value = update.scale as CFNumber
         var follow = bridgeAddress(StreamBridgeConstants.clockFollow)
@@ -278,7 +295,7 @@ private final class StreamBridgeCore {
             ring.lastDacEnd.store(dacStart + frames, ordering: .relaxed)
 
             let delta = ring.delta.load(ordering: .acquiring)
-            guard delta != Int.min else { out.update(repeating: 0, count: frames * 2); return }
+            guard delta != Int.min, !ring.muted.load(ordering: .relaxed) else { out.update(repeating: 0, count: frames * 2); return }
             let start = dacStart + delta
             let end = ring.writtenEnd.load(ordering: .acquiring)
             let bits = ring.sourceBits.load(ordering: .relaxed)
@@ -488,6 +505,7 @@ enum StreamBridgeHelper {
         timer.schedule(deadline: .now() + tickInterval, repeating: tickInterval)
         timer.setEventHandler {
             guard let status = core?.tick() else { return }
+            if core?.consumeLocked() == true { send(BridgeEvent(kind: .flowing)) }
             ticks += 1
             if ticks % statusEvery == 0 {
                 send(BridgeEvent(kind: .status, sampleRate: status.sampleRate, sourceBits: status.sourceBits,
@@ -503,6 +521,8 @@ enum StreamBridgeHelper {
                     switch command.kind {
                     case .stop:
                         finish()
+                    case .mute:
+                        core?.setMuted(command.muted ?? false)
                     case .configure:
                         do {
                             if core == nil { core = try StreamBridgeCore(dacUID: command.deviceUID ?? "") }
@@ -585,6 +605,8 @@ final class StreamBridgeClient {
     private var stopping = false
     private var deviceUID: String?
     private var configuration: (deviceUID: String, rate: Double, bits: Int)?
+    /// 最近一次 configure 之後輔助程序是否已鎖定相位，開始照時間送樣本
+    private var isFlowing = false
 
     /// 橋接目前的取樣率，沒在執行時是 nil
     var configuredRate: Double? {
@@ -597,6 +619,28 @@ final class StreamBridgeClient {
         lock.lock()
         defer { lock.unlock() }
         return process != nil
+    }
+
+    /// 立即讓 DAC 只送靜音，不阻塞；下一次換取樣率的 configure 會自動解除
+    func setMuted(_ muted: Bool) {
+        lock.lock()
+        let running = process != nil
+        lock.unlock()
+        if running { send(BridgeCommand(kind: .mute, muted: muted)) }
+    }
+
+    /// 阻塞到 configure 之後相位鎖定、緩衝開始流動。逾時回傳 false。請勿在主執行緒呼叫
+    func waitUntilFlowing(timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            lock.lock()
+            let flowing = isFlowing, alive = process != nil
+            lock.unlock()
+            if flowing { return true }
+            if !alive { return false }
+            usleep(10_000)
+        }
+        return false
     }
 
     func isConfigured(deviceUID: String, rate: Double, bits: Int) -> Bool {
@@ -617,6 +661,8 @@ final class StreamBridgeClient {
         lock.lock()
         replySignal = reply
         replyError = nil
+        // 同取樣率的 configure 不會重新鎖定，維持原狀；換取樣率則要等下一次 flowing
+        if self.configuration?.rate != rate { isFlowing = false }
         lock.unlock()
         send(BridgeCommand(kind: .configure, deviceUID: deviceUID, sampleRate: rate, sourceBits: sourceBits))
         guard reply.wait(timeout: .now() + Self.startTimeout) == .success else {
@@ -714,6 +760,10 @@ final class StreamBridgeClient {
                 replySignal = nil
                 lock.unlock()
                 signal?.signal()
+            case .flowing:
+                lock.lock()
+                isFlowing = true
+                lock.unlock()
             case .status:
                 let status = StreamBridgeStatus(sampleRate: event.sampleRate ?? 0, sourceBits: event.sourceBits ?? 24,
                                                 phaseError: event.phaseError ?? 0, underruns: event.underruns ?? 0, gaps: event.gaps ?? 0)
@@ -731,6 +781,7 @@ final class StreamBridgeClient {
         process = nil
         input = nil
         configuration = nil
+        isFlowing = false
         let clean = stopping
         let failure = replyError
         let signal = exitSignal

@@ -315,3 +315,28 @@ final class StreamSampleTests: XCTestCase {
         XCTAssertEqual(path.verdict(deviceName: "DAC", sampling: .off), .unknown)
     }
 }
+
+final class LevelMathTests: XCTestCase {
+    func testSineRMSAndChannelSeparation() {
+        let frames = 4800
+        var samples = [Float](repeating: 0, count: frames * 2)
+        for index in 0..<frames {
+            samples[index * 2] = 0.5 * sinf(2 * .pi * 1000 * Float(index) / 48000)
+            samples[index * 2 + 1] = 0.25
+        }
+        let sums = samples.withUnsafeBufferPointer { LevelMath.sumsOfSquares(interleaved: $0.baseAddress!, frames: frames, channels: 2) }
+        XCTAssertEqual(LevelMath.rms(sumOfSquares: sums.left, frames: frames), Float(0.5 / 2.0.squareRoot()), accuracy: 0.002)
+        XCTAssertEqual(LevelMath.rms(sumOfSquares: sums.right, frames: frames), 0.25, accuracy: 0.0001)
+    }
+
+    func testAccumulatorWindowAndHold() {
+        let accumulator = LiveLevelAccumulator()
+        XCTAssertEqual(accumulator.rms(at: LiveLevelAccumulator.now(), window: 0.05, delay: 0).left, 0)
+        accumulator.record(left: 100 * 0.04, right: 100 * 0.01, frames: 100)
+        let levels = accumulator.rms(at: LiveLevelAccumulator.now(), window: 0.05, delay: 0)
+        XCTAssertEqual(levels.left, 0.2, accuracy: 0.001)
+        XCTAssertEqual(levels.right, 0.1, accuracy: 0.001)
+        // 太久沒有新資料就歸零
+        XCTAssertEqual(accumulator.rms(at: LiveLevelAccumulator.now() + 2_000_000_000, window: 0.05, delay: 0).left, 0)
+    }
+}

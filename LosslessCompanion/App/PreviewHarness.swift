@@ -33,6 +33,7 @@ enum PreviewHarness {
         else {
             NSApp.windows.forEach { $0.orderOut(nil) }
         }
+        if environment["LC_PREVIEW_NOACCESS"] != nil { model.injectPreviewNoAccess() }
         if let mode = environment["LC_PREVIEW_STREAM"] { model.injectPreviewStreamCheck(hasProblem: mode == "warn") }
         if let path = environment["LC_PREVIEW_RAW"], let raw = try? String(contentsOfFile: path, encoding: .utf8) {
             model.playlists.debugReplace(MusicPlaylistParser.parse(raw.trimmingCharacters(in: .newlines)))
@@ -126,6 +127,7 @@ enum PreviewHarness {
         case "composers": navigation.open(.composers)
         case "compilations": navigation.open(.compilations)
         case "unmatched": navigation.open(.unmatched)
+        case "localonly": navigation.open(.localOnly)
         case "inbox":
             model.inbox.injectPreview()
             navigation.open(.inbox)
@@ -197,6 +199,7 @@ private struct PreviewComposite: View {
             VStack(spacing: 0) {
                 NowPlayingBar(showsQueue: $navigation.showsQueue)
                 Divider()
+                FolderAccessBanner()
                 HStack(spacing: 0) {
                     Group {
                         if let destination = navigation.path.last {
@@ -210,10 +213,12 @@ private struct PreviewComposite: View {
                     if navigation.showsQueue {
                         Divider()
                         QueueView()
+                            .themedBackground()
                             .frame(width: 320)
                     }
                 }
             }
+            .themedBackground()
         }
         .overlay {
             if navigation.showsPlayer { PlayerPage() }
@@ -244,11 +249,12 @@ private struct PreviewComposite: View {
                 sheet { ExportSheet(request: request) }
             }
         }
+        .appTheme(Theme.current)
     }
 
     private func sheet<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Theme.isThemed ? Theme.background : Color(nsColor: .windowBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .shadow(radius: 24)
     }

@@ -54,6 +54,10 @@ final class MatchAuditTests: XCTestCase {
             }.sorted()
             try lines.joined(separator: "\n").write(toFile: dump, atomically: true, encoding: .utf8)
         }
+        if let dump = ProcessInfo.processInfo.environment["LC_UNMATCHED_DUMP"] {
+            let lines = unmatched.map { "\($0.path)\t\($0.title)\t\($0.artist)\t\($0.albumArtist ?? "")\t\($0.album)\t\($0.duration)\t\($0.trackNumber)\t\($0.year ?? 0)" }.sorted()
+            try lines.joined(separator: "\n").write(toFile: dump, atomically: true, encoding: .utf8)
+        }
         print("AUDIT tracks=\(tracks.count) entries=\(entries.count) autoMatchedEntries=\(auto.matches.count) autoLocal=\(Set(auto.apple.keys).count) links=\(decisions.links.count) localOnly=\(decisions.localOnly.count) unmatched=\(unmatched.count)")
 
         // 手動連結：自動比對有沒有找到，找到的是不是同一個檔案
@@ -66,7 +70,7 @@ final class MatchAuditTests: XCTestCase {
                 ?? entries.first { ManualLink.songKey(title: $0.title, artist: $0.artist, album: $0.album) == ManualLink.songKey(title: link.title, artist: link.artist, album: link.album) }
             guard let entry else { continue }
             if let match = auto.matches[entry.trackID] {
-                if match.track.path == track.path { found += 1 } else { wrong += 1; print("AUDIT WRONG \(entry.title) | \(entry.artist) | \(entry.album) -> \(match.track.title) | \(match.track.artist) | \(match.track.album)") }
+                if match.track.path == track.path { found += 1 } else { wrong += 1; print("AUDIT WRONG \(entry.title) | \(entry.artist) | \(entry.album) | \(entry.duration) -> \(match.track.title) | \(match.track.artist) | \(match.track.album) | \(match.track.sampleRate)/\(match.track.bitsPerSample) | \(match.track.duration) | \(match.track.path)  LINKED: \(track.album) | \(track.sampleRate)/\(track.bitsPerSample) | \(track.duration) | \(track.path)") }
                 continue
             }
             missed += 1

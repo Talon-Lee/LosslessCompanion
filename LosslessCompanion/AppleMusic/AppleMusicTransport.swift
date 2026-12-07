@@ -69,6 +69,11 @@ final class AppleMusicTransport: NSObject, StreamTransport {
         prepare { [weak self] in self?.runner.run(MusicScripts.resume) { _ in } }
     }
 
+    /// 換取樣率的橋接重設完成後接回播放；橋接已經就緒，不需要再 prepare
+    func resumeFromStart(completion: @escaping () -> Void) {
+        runner.run(MusicScripts.resumeFromStart()) { _ in completion() }
+    }
+
     func seek(to seconds: TimeInterval) {
         onSeek?()
         runner.run(MusicScripts.seek(to: seconds)) { _ in }

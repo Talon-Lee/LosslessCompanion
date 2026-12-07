@@ -60,3 +60,70 @@ final class StreamBridgeTests: XCTestCase {
         }
     }
 }
+
+
+final class RateSwitchGateTests: XCTestCase {
+    private func target(_ rate: Double, bits: Int = 24) -> RateSwitchTarget {
+        RateSwitchTarget(deviceUID: "DAC", rate: rate, bits: bits)
+    }
+
+    func testFirstRequestBeginsAndWaitsForOutput() {
+        var gate = RateSwitchGate()
+        XCTAssertEqual(gate.request(target(96_000)), .begin)
+        XCTAssertEqual(gate.phase, .waitingForOutput)
+        XCTAssertEqual(gate.outputStarted(), target(96_000))
+        XCTAssertEqual(gate.phase, .inProgress)
+    }
+
+    func testNewFormatWhileWaitingRetargets() {
+        var gate = RateSwitchGate()
+        _ = gate.request(target(48_000))
+        XCTAssertEqual(gate.request(target(96_000)), .retarget)
+        XCTAssertEqual(gate.outputStarted(), target(96_000))
+    }
+
+    func testFormatDuringReconfigureIsQueuedAndAppliedAfterwards() {
+        var gate = RateSwitchGate()
+        _ = gate.request(target(48_000))
+        _ = gate.outputStarted()
+        XCTAssertEqual(gate.request(target(96_000)), .queued)
+
+        let next = gate.finish { $0.rate == 48_000 }
+
+        XCTAssertEqual(next, target(96_000))
+        XCTAssertEqual(gate.phase, .waitingForOutput)
+    }
+
+    func testQueuedFormatThatAlreadyMatchesIsDropped() {
+        var gate = RateSwitchGate()
+        _ = gate.request(target(48_000))
+        _ = gate.outputStarted()
+        _ = gate.request(target(48_000))
+
+        XCTAssertNil(gate.finish { $0.rate == 48_000 })
+        XCTAssertEqual(gate.phase, .idle)
+        XCTAssertFalse(gate.isBusy)
+    }
+
+    func testAbandonOnlyWorksBeforeMusicIsPaused() {
+        var gate = RateSwitchGate()
+        _ = gate.request(target(48_000))
+        _ = gate.outputStarted()
+        gate.abandon()
+        XCTAssertEqual(gate.phase, .inProgress)
+
+        _ = gate.finish { _ in true }
+        _ = gate.request(target(96_000))
+        gate.abandon()
+        XCTAssertEqual(gate.phase, .idle)
+        XCTAssertNil(gate.outputStarted())
+    }
+
+    func testResumeScriptRewindsOnlyNearTheStart() {
+        let script = MusicScripts.resumeFromStart(rewindWindow: 20)
+        XCTAssertTrue(script.contains("set currentPosition to player position"))
+        XCTAssertTrue(script.contains("if currentPosition < 20.0 then set player position to 0"))
+        XCTAssertTrue(script.hasSuffix("end tell"))
+        XCTAssertFalse(script.contains("volume"))
+    }
+}

@@ -15,6 +15,7 @@ enum SidebarItem: Hashable {
     case composers
     case compilations
     case unmatched
+    case localOnly
     case inbox
     case musicRecent
     case folderPlaylist(String)
@@ -27,11 +28,15 @@ enum Destination: Hashable {
     case artist(ArtistGroup)
     case category(CategoryGroup)
     case musicAlbum(MusicAlbum)
+    /// Apple Music 資料庫裡的歌手，硬碟上沒有他的檔案
+    case streamArtist(String)
 }
 
 extension EnvironmentValues {
     /// 子頁面疊在上面時，底下的頁面只是隱藏，回到它時不會重新出現
     @Entry var isPageOnTop = true
+    /// 外層已經畫好頁首背景，頁面只要回報封面
+    @Entry var hostsPageBackdrop = false
 }
 
 struct PlaylistReveal: Equatable {
@@ -44,6 +49,7 @@ final class NavigationModel: ObservableObject {
     @Published var path = [Destination]()
     @Published var showsQueue = false
     @Published var reviewRequest: MatchReviewRequest?
+    @Published var localMatchRequest: LocalMatchRequest?
     @Published var organizeRequest: OrganizeSheetRequest?
     @Published var mergeRequest: AlbumMergeSheetRequest?
     @Published var exportRequest: ExportSheetRequest?
@@ -75,11 +81,17 @@ final class NavigationModel: ObservableObject {
         guard !tracks.isEmpty else { return }
         reviewRequest = MatchReviewRequest(tracks: tracks)
     }
+
+    /// 替這首 Apple Music 歌曲挑一個本地檔案
+    func matchLocal(_ entry: MusicPlaylistEntry) {
+        localMatchRequest = LocalMatchRequest(entry: entry)
+    }
 }
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var navigation = AppModel.shared.navigation
+    @EnvironmentObject private var settings: AppSettings
     @State private var sidebarVisibility = NavigationSplitViewVisibility.all
     /// 開啟時先顯示標誌。預覽與測試不顯示，LC_PREVIEW_SPLASH 可以強制顯示來截圖
     @State private var showsSplash = AppRuntime.current.isLive || ProcessInfo.processInfo.environment["LC_PREVIEW_SPLASH"] != nil
@@ -92,12 +104,15 @@ struct RootView: View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 236, max: 300)
+                // 播放視窗蓋住整個視窗，側欄按鈕卻還浮在標題列上，按了只會切換底下看不到的側欄
+                .toolbar(removing: navigation.showsPlayer ? .sidebarToggle : nil)
         } detail: {
             VStack(spacing: 0) {
                 NowPlayingBar(showsQueue: $navigation.showsQueue,
                               leadingInset: sidebarVisibility == .detailOnly ? Self.windowButtonsInset : 0)
                 Divider()
                 StallBanner()
+                FolderAccessBanner()
                 OrganizeBanner()
                 PageStack()
                     // 頁面再窄也不能撐開視窗：撐開時側欄和待播清單會一起被推出視窗外
@@ -105,16 +120,19 @@ struct RootView: View {
                     .clipped()
                     .inspector(isPresented: $navigation.showsQueue) {
                         QueueView()
+                            .themedBackground()
                             .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
                     }
             }
             // 標題列的高度會被保留，播放列要貼齊視窗頂端
             .ignoresSafeArea(.container, edges: .top)
+            .themedBackground()
         }
-        .sheet(item: $navigation.reviewRequest) { MatchReviewSheet(request: $0) }
-        .sheet(item: $navigation.organizeRequest) { OrganizeSheet(request: $0) }
-        .sheet(item: $navigation.mergeRequest) { AlbumMergeSheet(request: $0) }
-        .sheet(item: $navigation.exportRequest) { ExportSheet(request: $0) }
+        .sheet(item: $navigation.reviewRequest) { MatchReviewSheet(request: $0).themedBackground() }
+        .sheet(item: $navigation.localMatchRequest) { LocalMatchPickerSheet(request: $0).themedBackground() }
+        .sheet(item: $navigation.organizeRequest) { OrganizeSheet(request: $0).themedBackground() }
+        .sheet(item: $navigation.mergeRequest) { AlbumMergeSheet(request: $0).themedBackground() }
+        .sheet(item: $navigation.exportRequest) { ExportSheet(request: $0).themedBackground() }
         .overlay {
             // 蓋住整個視窗：另開視窗在全螢幕時會跳到別的桌面
             if navigation.showsPlayer {
@@ -124,6 +142,7 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: navigation.showsPlayer)
+        .appTheme(settings.colorTheme)
         .overlay {
             if showsSplash {
                 LaunchSplash()
@@ -182,6 +201,43 @@ struct BackButton: View {
     }
 }
 
+/// 本地音檔讀不到：每次換新組建，系統的「文件」授權都會消失
+struct FolderAccessBanner: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if model.folderAccessDenied {
+            HStack(spacing: 10) {
+                Image(systemName: "lock.fill").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("沒有讀取「文件」資料夾的權限，本地音檔無法播放。").font(.system(size: 13, weight: .semibold))
+                    Text("在系統設定的「檔案和檔案夾」允許這個 App 存取「文件」，回到這裡就會自動恢復。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("打開系統設定") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    model.dismissFolderAccess()
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("關閉")
+            }
+            .controlSize(.small)
+            .padding(12)
+            .background(Theme.ink.opacity(0.05))
+        }
+    }
+}
+
 struct StallBanner: View {
     @EnvironmentObject private var model: AppModel
 
@@ -202,7 +258,7 @@ struct StallBanner: View {
             }
             .controlSize(.small)
             .padding(12)
-            .background(Color.primary.opacity(0.05))
+            .background(Theme.ink.opacity(0.05))
         }
     }
 }
@@ -227,6 +283,7 @@ struct MainPage: View {
             case .composers: ComposersView()
             case .compilations: CompilationsView()
             case .unmatched: UnmatchedView()
+            case .localOnly: LocalOnlyView()
             case .inbox: InboxView()
             case .musicRecent: MusicRecentView()
             case .folderPlaylist(let id):
@@ -253,13 +310,43 @@ struct DestinationPage: View {
     let destination: Destination
 
     @EnvironmentObject private var model: AppModel
+    @State private var backdrop: ArtworkSource?
+
+    /// 捲上去的內容在返回列下緣淡出，不會壓到返回鍵
+    private static let scrollFade: CGFloat = 14
 
     /// 開著的頁面要跟著索引更新，改名與合併之後才不會還拿著舊路徑
     private func current(_ category: CategoryGroup) -> CategoryGroup {
         (model.index.genres + model.index.composers).first { $0.id == category.id } ?? category
     }
 
+    /// 返回列放在頁面上方而不是疊在捲動內容上，封面捲上去只會在返回列下緣消失；
+    /// 頁首背景由這裡畫，連返回列後面一起鋪，才不會在返回列下方切出一條邊
     var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                BackButton()
+                Spacer()
+            }
+            .padding(.horizontal, Theme.pagePadding)
+            .padding(.vertical, 8)
+            page
+                .environment(\.hostsPageBackdrop, true)
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.scrollFade)
+                        Color.black
+                    }
+                }
+        }
+        .background(alignment: .top) {
+            if let backdrop { ArtworkBackdrop(source: backdrop) }
+        }
+        .onPreferenceChange(PageBackdropKey.self) { backdrop = $0 }
+    }
+
+    private var page: some View {
         Group {
             switch destination {
             case .album(let album): AlbumDetailView(album: model.index.albumsByID[album.id] ?? album)
@@ -268,15 +355,8 @@ struct DestinationPage: View {
                 let category = current(category)
                 AlbumCollectionView(title: category.name, albums: category.albums)
             case .musicAlbum(let album): PlaylistDetailView(playlist: album.playlist, albumArtist: album.artist)
+            case .streamArtist(let name): StreamArtistView(name: name)
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            HStack {
-                BackButton()
-                Spacer()
-            }
-            .padding(.horizontal, Theme.pagePadding)
-            .padding(.vertical, 8)
         }
     }
 }
@@ -313,6 +393,10 @@ struct SidebarView: View {
                     .badge(model.index.unmatchedTracks.count)
                     .lineLimit(1)
                     .tag(SidebarItem.unmatched)
+                Label("僅本地", systemImage: "internaldrive")
+                    .badge(model.localOnlyTracks.count)
+                    .lineLimit(1)
+                    .tag(SidebarItem.localOnly)
                 Label("收件匣", systemImage: "tray.and.arrow.down")
                     .badge(inbox.reviewCount)
                     .tag(SidebarItem.inbox)
@@ -355,6 +439,11 @@ struct SidebarView: View {
                 .padding(.bottom, 6)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        // 主題的側欄是由上到下的漸層，像參考色票的色條；預設主題保留系統的側欄材質
+        .scrollContentBackground(Theme.isThemed ? .hidden : .automatic)
+        .background {
+            if Theme.isThemed { Theme.sidebarGradient.ignoresSafeArea() }
+        }
     }
 
     private func chooseFolderPlaylist() {
@@ -422,7 +511,7 @@ struct SidebarView: View {
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .background {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(navigation.selection == .settings ? Color.primary.opacity(0.1) : .clear)
+                        .fill(navigation.selection == .settings ? Theme.ink.opacity(0.1) : .clear)
                 }
                 .contentShape(Rectangle())
         }
@@ -462,7 +551,7 @@ struct SidebarSearchField: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 28)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .background {
             Button("") { isFocused = true }
                 .keyboardShortcut("f", modifiers: .command)

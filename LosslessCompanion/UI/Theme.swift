@@ -3,17 +3,108 @@
 //  LosslessCompanion
 //
 //  版面節奏以 Apple Music 為藍本：大標題、圓角封面、低對比的列表。
-//  顏色只用帶一點暖調的中性色，畫面上的色彩留給專輯封面。
+//  預設只用帶一點暖調的中性色，畫面上的色彩留給專輯封面；另有三套低飽和的主題色。
 //
 
 import AppKit
 import SwiftUI
 
+/// 介面主題。預設是原本的中性色；其他三套取自參考色票，各有淺色與深色版本，深淺照「配色」設定
+enum ColorTheme: String, CaseIterable, Identifiable {
+    case standard
+    case moonHaze
+    case harborDawn
+    case snowCountry
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: return String(localized: "預設")
+        case .moonHaze: return String(localized: "月霧")
+        case .harborDawn: return String(localized: "港灣黎明")
+        case .snowCountry: return String(localized: "雪國")
+        }
+    }
+
+    /// 參考色票由上到下的五個色標，設定頁的色塊照這個畫
+    var swatch: [UInt32] {
+        switch self {
+        case .standard: return [0xF7F5F1, 0xE6E3DE, 0xBDBAB5, 0x6F6D6A, 0x2A2A2C]
+        case .moonHaze: return [0x3A404E, 0xA19D98, 0xE2D8C7, 0x747883, 0x232836]
+        case .harborDawn: return [0x0F1A30, 0x263953, 0x62687C, 0xB28887, 0xD9AB9E]
+        case .snowCountry: return [0xD6DADF, 0xC7CDD4, 0x9BA2AC, 0x59606B, 0x252A32]
+        }
+    }
+
+    /// 預設主題沿用系統顏色，回傳 nil
+    func palette(isDark: Bool) -> ThemePalette? {
+        switch (self, isDark) {
+        case (.standard, _): return nil
+        // 月霧：石板藍灰配月光米白
+        case (.moonHaze, false):
+            return ThemePalette(background: 0xF2EEE7, sidebarTop: 0xEAE4D9, sidebarBottom: 0xDFD6C6, ink: 0x232836,
+                                accent: 0x3A404E, onAccent: 0xF2EEE7, backdropTop: 0xEDE7DD, backdropBottom: 0xD9D1C3)
+        case (.moonHaze, true):
+            return ThemePalette(background: 0x232836, sidebarTop: 0x343A49, sidebarBottom: 0x292E3C, ink: 0xE2D8C7,
+                                accent: 0xE2D8C7, onAccent: 0x232836, backdropTop: 0x3A404E, backdropBottom: 0x1C202B)
+        // 港灣黎明：深海軍藍，往下透出黎明的玫瑰色
+        case (.harborDawn, false):
+            return ThemePalette(background: 0xF8F0EC, sidebarTop: 0xF2E5E0, sidebarBottom: 0xE6CCC2, ink: 0x0F1A30,
+                                accent: 0x263953, onAccent: 0xF8F0EC, backdropTop: 0xF1E2DC, backdropBottom: 0xE0BFB4)
+        case (.harborDawn, true):
+            return ThemePalette(background: 0x0F1A30, sidebarTop: 0x17253E, sidebarBottom: 0x38344F, ink: 0xF1E3DC,
+                                accent: 0xD9AB9E, onAccent: 0x0F1A30, backdropTop: 0x0F1A30, backdropBottom: 0x3B3550)
+        // 雪國：帶一點藍的冷灰
+        case (.snowCountry, false):
+            return ThemePalette(background: 0xF1F3F5, sidebarTop: 0xE7EAEE, sidebarBottom: 0xD6DADF, ink: 0x252A32,
+                                accent: 0x2F353F, onAccent: 0xF1F3F5, backdropTop: 0xEBEEF1, backdropBottom: 0xD2D7DD)
+        case (.snowCountry, true):
+            return ThemePalette(background: 0x1F232A, sidebarTop: 0x2C313A, sidebarBottom: 0x252A32, ink: 0xD6DADF,
+                                accent: 0xC7CDD4, onAccent: 0x1F232A, backdropTop: 0x2C313A, backdropBottom: 0x171A1F)
+        }
+    }
+}
+
+struct ThemePalette {
+    /// 內容區、播放列、待播清單與對話框的底色
+    let background: UInt32
+    /// 側欄由上到下的漸層
+    let sidebarTop: UInt32
+    let sidebarBottom: UInt32
+    /// 文字與淡色填色的基底，取代系統的黑與白，灰階才會帶著主題的色調
+    let ink: UInt32
+    let accent: UInt32
+    let onAccent: UInt32
+    /// 播放頁封面色塊底下的漸層
+    let backdropTop: UInt32
+    let backdropBottom: UInt32
+}
+
 enum Theme {
-    /// 主要按鈕與進度的填色，淺色模式近黑、深色模式近白
-    static let accent = Color(nsColor: adaptive(light: 0x2A2A2C, dark: 0xECE9E3))
+    /// 目前的主題。AppSettings 讀取與修改時更新；換主題時根視圖用 id 重建，所有顏色重新取值
+    static var current: ColorTheme = .standard
+    static var isThemed: Bool { current != .standard }
+
+    private static let colorSets = Dictionary(uniqueKeysWithValues: ColorTheme.allCases.map { ($0, ThemeColors($0)) })
+    private static var colors: ThemeColors { colorSets[current] ?? colorSets[.standard]! }
+
+    /// 主要按鈕與進度的填色。預設主題淺色模式近黑、深色模式近白
+    static var accent: Color { colors.accent }
     /// 放在 accent 上的文字與圖示
-    static let onAccent = Color(nsColor: adaptive(light: 0xF7F5F1, dark: 0x1B1B1D))
+    static var onAccent: Color { colors.onAccent }
+    /// 只在套用主題時使用；預設主題保留系統原本的視窗底色
+    static var background: Color { colors.background }
+    /// 取代 Theme.ink：淡色填色、框線與需要明確顏色的文字
+    static var ink: Color { isThemed ? colors.ink : .primary }
+    /// 取代 Theme.secondaryInk
+    static var secondaryInk: Color { isThemed ? colors.secondaryInk : .secondary }
+    static var sidebarGradient: LinearGradient {
+        LinearGradient(colors: [colors.sidebarTop, colors.sidebarBottom], startPoint: .top, endPoint: .bottom)
+    }
+    static var backdropGradient: LinearGradient {
+        LinearGradient(colors: [colors.backdropTop, colors.backdropBottom], startPoint: .top, endPoint: .bottom)
+    }
 
     static let artworkRadius: CGFloat = 8
     static let smallArtworkRadius: CGFloat = 4
@@ -22,16 +113,105 @@ enum Theme {
     static let coverSide: CGFloat = 220
     static let rowHeight: CGFloat = 50
 
-    private static func adaptive(light: UInt32, dark: UInt32) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return color(isDark ? dark : light)
+    fileprivate static func color(_ hex: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+
+    static func swiftUIColor(_ hex: UInt32) -> Color { Color(nsColor: color(hex)) }
+}
+
+/// 一套主題的顏色，每個都隨深淺色外觀變化。預先建好，換主題時只換用哪一套，顏色物件不會每次重畫都重建
+private struct ThemeColors {
+    let accent, onAccent, background, ink, secondaryInk: Color
+    let sidebarTop, sidebarBottom, backdropTop, backdropBottom: Color
+
+    init(_ theme: ColorTheme) {
+        func token(_ value: KeyPath<ThemePalette, UInt32>, alpha: CGFloat = 1, standard: @escaping (Bool) -> NSColor) -> Color {
+            Color(nsColor: NSColor(name: nil) { appearance in
+                let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                guard let palette = theme.palette(isDark: isDark) else { return standard(isDark) }
+                return Theme.color(palette[keyPath: value]).withAlphaComponent(alpha)
+            })
+        }
+        accent = token(\.accent) { Theme.color($0 ? 0xECE9E3 : 0x2A2A2C) }
+        onAccent = token(\.onAccent) { Theme.color($0 ? 0x1B1B1D : 0xF7F5F1) }
+        background = token(\.background) { _ in .windowBackgroundColor }
+        ink = token(\.ink) { _ in .labelColor }
+        secondaryInk = token(\.ink, alpha: 0.6) { _ in .secondaryLabelColor }
+        sidebarTop = token(\.sidebarTop) { _ in .clear }
+        sidebarBottom = token(\.sidebarBottom) { _ in .clear }
+        backdropTop = token(\.backdropTop) { _ in .windowBackgroundColor }
+        backdropBottom = token(\.backdropBottom) { _ in .windowBackgroundColor }
+    }
+}
+
+extension View {
+    /// 套用主題時鋪上主題底色；預設主題什麼都不做，保留系統原本的底色與材質
+    func themedBackground() -> some View {
+        background {
+            if Theme.isThemed { Theme.background.ignoresSafeArea() }
         }
     }
 
-    private static func color(_ hex: UInt32) -> NSColor {
-        NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    /// 根視圖用：強調色與文字顏色。換主題時整棵視圖重建，所有顏色才會重新取值
+    func appTheme(_ theme: ColorTheme) -> some View {
+        modifier(AppThemeModifier(theme: theme))
+    }
+}
+
+private struct AppThemeModifier: ViewModifier {
+    let theme: ColorTheme
+
+    func body(content: Content) -> some View {
+        Group {
+            // 預設主題不設文字顏色：系統的 .primary 在側欄有半透明的鮮明效果
+            if theme == .standard { content }
+            else { content.foregroundStyle(Theme.ink) }
+        }
+        .tint(Theme.accent)
+        .id(theme)
+    }
+}
+
+/// 設定頁的主題色塊：照參考色票由上到下畫五個色標
+struct ThemeSwatch: View {
+    let theme: ColorTheme
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom))
+                    .frame(width: 64, height: 40)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Theme.ink.opacity(0.14), lineWidth: 0.5)
+                    }
+                    .padding(3)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                            .strokeBorder(Theme.accent, lineWidth: 2)
+                            .opacity(isSelected ? 1 : 0)
+                    }
+                Text(theme.title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(theme.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var stops: [Gradient.Stop] {
+        let colors = theme.swatch
+        return colors.enumerated().map { index, hex in
+            Gradient.Stop(color: Theme.swiftUIColor(hex), location: CGFloat(index) / CGFloat(max(1, colors.count - 1)))
+        }
     }
 }
 
@@ -120,7 +300,16 @@ struct SecondaryPillStyle: ButtonStyle {
             .foregroundStyle(.primary)
             .padding(.horizontal, 22)
             .frame(height: 32)
-            .background(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07), in: Capsule())
+            .background(Theme.ink.opacity(configuration.isPressed ? 0.14 : 0.07), in: Capsule())
+    }
+}
+
+extension View {
+    /// 頁首按鈕列上的次要控制項：和「隨機播放」同高同底色
+    func secondaryPillSurface(isCircle: Bool = false) -> some View {
+        frame(minWidth: isCircle ? 32 : nil, minHeight: 32, maxHeight: 32)
+            .background(Theme.ink.opacity(0.07), in: Capsule())
+            .contentShape(Capsule())
     }
 }
 
@@ -139,7 +328,7 @@ struct QualityBadge: View {
             .frame(height: 15)
             .overlay {
                 RoundedRectangle(cornerRadius: 3)
-                    .strokeBorder(Color.primary.opacity(isHiRes ? 0.42 : 0.2), lineWidth: 0.7)
+                    .strokeBorder(Theme.ink.opacity(isHiRes ? 0.42 : 0.2), lineWidth: 0.7)
             }
             .help(Format.quality(rate: rate, bits: bits))
     }
@@ -245,8 +434,14 @@ struct MoreMenu<Items: View>: View {
     var body: some View {
         Menu(content: items) {
             Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 32, height: 32)
+                .background(Theme.ink.opacity(0.07), in: Circle())
+                .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("更多動作")

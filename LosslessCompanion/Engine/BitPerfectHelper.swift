@@ -32,10 +32,14 @@ private struct HelperEvent: Codable {
         case started, failed, track, position, trackFinished, queueFinished, interrupted, suspended
     }
 
+    static let noFolderAccessCode = "noFolderAccess"
+
     let kind: Kind
     var index: Int?
     var frame: Int64?
     var message: String?
+    /// 失敗的分類，跨過程序邊界時不能只靠訊息字串
+    var code: String?
     var sampleRate: Double?
     var bitsPerSample: Int?
     var frameCount: Int64?
@@ -139,7 +143,9 @@ enum BitPerfectHelper {
             }
         }
         catch {
-            send(HelperEvent(kind: .failed, message: error.localizedDescription))
+            var code: String?
+            if case BitPerfectError.noFolderAccess = error { code = HelperEvent.noFolderAccessCode }
+            send(HelperEvent(kind: .failed, message: error.localizedDescription, code: code))
             engine.stop()
             exit(0)
         }
@@ -188,6 +194,7 @@ final class BitPerfectClient {
     private var pendingLine = Data()
     private var startSignal: DispatchSemaphore?
     private var startError: String?
+    private var startCode: String?
     private var exitSignal: DispatchSemaphore?
     private var endedCleanly = false
     private var endCallback: (() -> Void)?
@@ -298,6 +305,7 @@ final class BitPerfectClient {
         lock.lock()
         startSignal = ready
         startError = nil
+        startCode = nil
         let paths = urls.map(\.path)
         let uid = deviceUID
         let outputOptions = options
@@ -313,7 +321,9 @@ final class BitPerfectClient {
         }
         lock.lock()
         let failure = startError
+        let code = startCode
         lock.unlock()
+        if code == HelperEvent.noFolderAccessCode { throw BitPerfectError.noFolderAccess }
         if let failure { throw HelperError(errorDescription: failure) }
         if paused { send(HelperCommand(kind: .pause, paused: true)) }
     }
@@ -386,7 +396,7 @@ final class BitPerfectClient {
             finishStart(error: nil)
         case .failed:
             markEnded()
-            finishStart(error: event.message ?? String(localized: "無法開始播放"))
+            finishStart(error: event.message ?? String(localized: "無法開始播放"), code: event.code)
         case .track:
             guard let index = event.index, let sampleRate = event.sampleRate,
                   let bits = event.bitsPerSample, let frames = event.frameCount,
@@ -422,9 +432,10 @@ final class BitPerfectClient {
         lock.unlock()
     }
 
-    private func finishStart(error: String?) {
+    private func finishStart(error: String?, code: String? = nil) {
         lock.lock()
         startError = error
+        startCode = code
         let signal = startSignal
         startSignal = nil
         lock.unlock()

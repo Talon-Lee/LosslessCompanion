@@ -39,6 +39,7 @@ struct SettingsView: View {
                 OrganizeHistorySection()
                 artworkSection
                 appleMusicSection
+                shortcutsSection
                 aboutSection
             }
             .formStyle(.grouped)
@@ -83,12 +84,25 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section("外觀與語言") {
+            LabeledContent("主題") {
+                HStack(spacing: 14) {
+                    ForEach(ColorTheme.allCases) { theme in
+                        ThemeSwatch(theme: theme, isSelected: settings.colorTheme == theme) {
+                            settings.colorTheme = theme
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
             Picker("配色", selection: $settings.appearance) {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
+            Text("每個主題都有淺色與深色版本，用「配色」切換。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             Picker("語言", selection: $settings.language) {
                 ForEach(AppLanguage.allCases) { language in
                     Text(language.title).tag(language)
@@ -125,6 +139,20 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
             Toggle("關閉視窗後繼續在背景執行", isOn: $settings.keepsRunningInBackground)
             Text("開啟時，Apple Music 播放串流仍會自動切換 DAC 取樣率。關閉後，關掉視窗就會結束 App。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Toggle("顯示響度波形", isOn: $settings.showsWaveform)
+            Toggle("顯示 VU 錶", isOn: $settings.showsVUMeter)
+            Text("本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Picker("VU 錶 0 VU 基準", selection: $settings.vuReference) {
+                ForEach(VUReference.allChoices) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            .disabled(!settings.showsVUMeter)
+            Text("依歌曲校準：0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準：指針代表實際電平，可以比較不同歌曲哪首比較大聲；母帶很大聲的歌在 −18 dBFS 會常頂到 +3。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Toggle("驗證串流樣本", isOn: $settings.verifiesStreamSamples)
@@ -219,7 +247,7 @@ struct SettingsView: View {
                 .disabled(!StreamBridgeClient.isInstalled)
             Text(hogModeDetail)
                 .font(.footnote)
-                .foregroundStyle(model.bridgeProblem == nil ? Color.secondary : Color.orange)
+                .foregroundStyle(model.bridgeProblem == nil ? Theme.secondaryInk : Color.orange)
             if StreamRateMatcher.isLosslessSwitcherRunning {
                 Text("LosslessSwitcher 正在執行，串流的取樣率切換交給它處理。")
                     .font(.footnote)
@@ -239,6 +267,24 @@ struct SettingsView: View {
             return String(localized: "橋接中：\(Format.sampleRate(status.sampleRate))，四捨五入到 \(status.sourceBits)-bit。")
         }
         return String(localized: "Apple Music 輸出到虛擬裝置，由本 App 獨佔 DAC 原樣轉送，取樣率跟著每首歌切換。Music 停止 10 分鐘後交還 DAC。")
+    }
+
+    private static let shortcuts: [(title: LocalizedStringKey, keys: String)] = [
+        ("播放／暫停", "空白鍵"), ("下一首", "⌘→"), ("上一首", "⌘←"),
+        ("快轉 10 秒", "⌥⌘→"), ("倒轉 10 秒", "⌥⌘←"), ("停止", "⌘."),
+        ("切換重複模式", "⌘R"), ("前往目前歌曲", "⌘L"), ("顯示／隱藏佇列", "⌥⌘U"),
+        ("首頁", "⌘1"), ("歌手", "⌘2"), ("專輯", "⌘3"), ("歌曲", "⌘4"), ("收件匣", "⌘5"),
+        ("搜尋", "⌘F"), ("返回", "⌘["), ("設定", "⌘,"),
+    ]
+
+    private var shortcutsSection: some View {
+        Section("快捷鍵") {
+            ForEach(Array(Self.shortcuts.enumerated()), id: \.offset) { _, shortcut in
+                LabeledContent(shortcut.title) {
+                    Text(LocalizedStringKey(shortcut.keys)).foregroundStyle(.secondary).monospaced()
+                }
+            }
+        }
     }
 
     private var aboutSection: some View {

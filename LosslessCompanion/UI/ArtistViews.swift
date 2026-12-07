@@ -24,10 +24,16 @@ struct ArtistLink: View {
             .lineLimit(1)
     }
 
+    /// 本地有這位歌手就去本地歌手頁；只在 Apple Music 資料庫裡有，去串流歌手頁
+    private var destination: Destination? {
+        if let artist = model.localArtist(named: name) { return .artist(artist) }
+        return model.streamArtist(named: name) == nil ? nil : .streamArtist(name)
+    }
+
     var body: some View {
-        if let artist = model.index.artistsByName[name] {
+        if let destination {
             Button {
-                navigation.open(.artist(artist))
+                navigation.open(destination)
             } label: {
                 label.underline(isHovering)
             }
@@ -43,7 +49,7 @@ struct ArtistLink: View {
 }
 
 private enum ArtistPageMode: String, CaseIterable, Identifiable {
-    case albums, tracks, folders
+    case albums, tracks, folders, appleMusic
 
     var id: String { rawValue }
 
@@ -52,6 +58,38 @@ private enum ArtistPageMode: String, CaseIterable, Identifiable {
         case .albums: return String(localized: "專輯")
         case .tracks: return String(localized: "歌曲")
         case .folders: return String(localized: "檔案位置")
+        case .appleMusic: return String(localized: "Apple Music")
+        }
+    }
+}
+
+/// 歌手頁專輯的排序。年份不明的排在最後
+enum ArtistAlbumSort: String, CaseIterable, Identifiable {
+    case newest, oldest, name
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .newest: return String(localized: "依年份（新到舊）")
+        case .oldest: return String(localized: "依年份（舊到新）")
+        case .name: return String(localized: "依名稱")
+        }
+    }
+
+    func sorted(_ albums: [AlbumGroup]) -> [AlbumGroup] {
+        albums.sorted { lhs, rhs in
+            switch self {
+            case .name:
+                break
+            case .newest, .oldest:
+                if lhs.year != rhs.year {
+                    if lhs.year == 0 || rhs.year == 0 { return lhs.year != 0 }
+                    return self == .newest ? lhs.year > rhs.year : lhs.year < rhs.year
+                }
+            }
+            let order = lhs.title.localizedStandardCompare(rhs.title)
+            return order != .orderedSame ? order == .orderedAscending : lhs.id < rhs.id
         }
     }
 }
@@ -61,14 +99,21 @@ struct ArtistDetailView: View {
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
-    @State private var mode = ArtistPageMode.albums
+    @AppStorage("artist.mode") private var storedMode = ArtistPageMode.albums
+    @AppStorage("artist.albumSort") private var albumSort = ArtistAlbumSort.newest
     @State private var filter = FormatFilter.all
+    @State private var query = PreviewQuery.initial
 
     private static let sortKey = "local.artist"
 
-    private var tracks: [LibraryTrack] { artist.allTracks.filter(filter.matches) }
+    private var tracks: [LibraryTrack] { model.searching(artist.allTracks.filter(filter.matches), query) }
+    /// 輸出打包等動作用，不受搜尋影響
     private var albums: [AlbumGroup] { artist.albums.filter { filter.matches($0) } }
-    private var guestTracks: [LibraryTrack] { artist.guestTracks.filter(filter.matches) }
+    private var shownAlbums: [AlbumGroup] { model.searching(albums, query) }
+    private var guestTracks: [LibraryTrack] { model.searching(artist.guestTracks.filter(filter.matches), query) }
+
+    /// Apple Music 資料庫裡、硬碟上沒有檔案的歌曲
+    private var streamItems: [StreamIndex.Item] { model.streamOnlyItems(forLocalArtist: artist.name) }
 
     private var pendingReview: [LibraryTrack] {
         artist.allTracks.filter { model.index.unmatchedPaths.contains($0.path) }
@@ -79,29 +124,52 @@ struct ArtistDetailView: View {
     }
 
     var body: some View {
+        let streamItems = self.streamItems
+        // 記住的檢視方式不適用時（例如這位歌手沒有 Apple Music 歌曲）改用專輯
+        let mode = storedMode == .appleMusic && streamItems.isEmpty ? .albums : storedMode
+        let modes = ArtistPageMode.allCases.filter { $0 != .appleMusic || !streamItems.isEmpty }
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 header
                 HStack {
-                    Picker("檢視方式", selection: $mode) {
-                        ForEach(ArtistPageMode.allCases) { Text($0.title).tag($0) }
+                    Picker("檢視方式", selection: Binding(get: { mode }, set: { storedMode = $0 })) {
+                        ForEach(modes) { Text($0.title).tag($0) }
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    if mode != .appleMusic { PlaylistSearchField(text: $query, prompt: "在此頁搜尋") }
                     Spacer()
-                    FormatFilterMenu(filter: $filter)
+                    if mode == .albums { albumSortMenu }
+                    if mode == .tracks, !tracks.isEmpty { LocalTrackSortMenu(sortKey: Self.sortKey) }
+                    if mode != .appleMusic { FormatFilterMenu(filter: $filter) }
                 }
-                content
+                content(mode, streamItems: streamItems)
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    private var albumSortMenu: some View {
+        Menu {
+            Picker("專輯排序", selection: $albumSort) {
+                ForEach(ArtistAlbumSort.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            PageMenuLabel(title: albumSort.title, systemImage: "arrow.up.arrow.down")
+        }
+        .pageMenuStyle()
+        .help("專輯排序")
+        .accessibilityLabel("專輯排序")
+    }
+
     private var header: some View {
         DetailHeader(title: artist.name) {
             ArtworkView(source: .local(artist.albums[0].representative), side: Theme.coverSide, radius: Theme.coverSide / 2)
+                .clipShape(Circle())
         } details: {
             Text(summary)
                 .font(.system(size: 13))
@@ -163,14 +231,15 @@ struct ArtistDetailView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(_ mode: ArtistPageMode, streamItems: [StreamIndex.Item]) -> some View {
         switch mode {
         case .albums:
-            if albums.isEmpty && guestTracks.isEmpty {
-                NoFormatMatches(filter: filter)
+            if shownAlbums.isEmpty && guestTracks.isEmpty {
+                if query.isEmpty { NoFormatMatches(filter: filter) }
+                else { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
             }
             else {
-                AlbumGrid(albums: albums)
+                AlbumGrid(albums: albumSort.sorted(shownAlbums))
                 if !guestTracks.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionHeading(title: String(localized: "其他專輯中的歌曲"))
@@ -179,11 +248,15 @@ struct ArtistDetailView: View {
                 }
             }
         case .tracks:
-            if tracks.isEmpty { NoFormatMatches(filter: filter) }
-            else { LocalTrackList(tracks: tracks, sortKey: Self.sortKey) }
+            if tracks.isEmpty && !query.isEmpty { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
+            else if tracks.isEmpty { NoFormatMatches(filter: filter) }
+            else { LocalTrackList(tracks: tracks, sortKey: Self.sortKey, showsSortMenu: false) }
+        case .appleMusic:
+            StreamTrackList(items: streamItems)
         case .folders:
             if tracks.isEmpty {
-                NoFormatMatches(filter: filter)
+                if query.isEmpty { NoFormatMatches(filter: filter) }
+                else { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
             }
             else {
                 let tracks = self.tracks
@@ -247,7 +320,7 @@ private struct ArtistFolderRow: View {
         .frame(height: 56)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovering ? Color.primary.opacity(0.06) : .clear)
+                .fill(isHovering ? Theme.ink.opacity(0.06) : .clear)
         }
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }

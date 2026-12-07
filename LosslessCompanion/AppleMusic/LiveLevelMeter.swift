@@ -1,0 +1,118 @@
+//
+//  LiveLevelMeter.swift
+//  LosslessCompanion
+//
+//  Apple Music 播放時的 VU 錶資料。MusicProcessTap 的 IO 回呼只做一件事：
+//  對每個緩衝算出左右聲道的平方和，丟進固定大小的環狀槽。UI 端在顯示頻率取最近約 50 毫秒的 RMS。
+//  回呼端沒有配置記憶體、沒有 Swift 陣列、沒有阻塞鎖（拿不到鎖就略過這一塊）、不寫日誌。
+//
+
+import Accelerate
+import Foundation
+import os
+
+enum LevelMath {
+    /// 交錯的 Float32 緩衝：回傳左右聲道的平方和（單聲道時右 = 左）。
+    /// 不配置記憶體，只用 vDSP。
+    static func sumsOfSquares(interleaved samples: UnsafePointer<Float>, frames: Int, channels: Int) -> (left: Float, right: Float) {
+        guard frames > 0, channels > 0 else { return (0, 0) }
+        var left: Float = 0
+        vDSP_svesq(samples, vDSP_Stride(channels), &left, vDSP_Length(frames))
+        guard channels > 1 else { return (left, left) }
+        var right: Float = 0
+        vDSP_svesq(samples + 1, vDSP_Stride(channels), &right, vDSP_Length(frames))
+        return (left, right)
+    }
+
+    static func rms(sumOfSquares: Float, frames: Int) -> Float {
+        frames > 0 ? sqrtf(sumOfSquares / Float(frames)) : 0
+    }
+}
+
+/// 多個回呼塊的環狀紀錄。寫入端是即時執行緒，讀取端是主執行緒
+final class LiveLevelAccumulator: @unchecked Sendable {
+    private struct Block {
+        var time: UInt64 = 0
+        var left: Float = 0
+        var right: Float = 0
+        var frames: Int32 = 0
+    }
+
+    private static let slotCount = 256
+    private let slots: UnsafeMutablePointer<Block>
+    private let lock: UnsafeMutablePointer<os_unfair_lock>
+    private var head = 0
+
+    init() {
+        slots = .allocate(capacity: Self.slotCount)
+        slots.initialize(repeating: Block(), count: Self.slotCount)
+        lock = .allocate(capacity: 1)
+        lock.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        slots.deallocate()
+        lock.deallocate()
+    }
+
+    static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+
+    /// 即時執行緒呼叫。拿不到鎖就放棄這一塊
+    func record(left: Float, right: Float, frames: Int) {
+        guard os_unfair_lock_trylock(lock) else { return }
+        slots[head] = Block(time: Self.now(), left: left, right: right, frames: Int32(truncatingIfNeeded: frames))
+        head = (head + 1) % Self.slotCount
+        os_unfair_lock_unlock(lock)
+    }
+
+    /// 取 [now - delay - window, now - delay] 內各塊的 RMS。窗內沒有塊時，沿用不超過 holdLimit 的最近一塊
+    func rms(at now: UInt64, window: TimeInterval, delay: TimeInterval, holdLimit: TimeInterval = 0.25) -> (left: Float, right: Float) {
+        let end = now &- UInt64(delay * 1e9)
+        let start = end &- UInt64(window * 1e9)
+        var sumL: Float = 0, sumR: Float = 0
+        var frames = 0
+        var newest = Block()
+        os_unfair_lock_lock(lock)
+        for index in 0..<Self.slotCount {
+            let block = slots[index]
+            guard block.frames > 0, block.time <= end else { continue }
+            if block.time > newest.time { newest = block }
+            if block.time >= start {
+                sumL += block.left
+                sumR += block.right
+                frames += Int(block.frames)
+            }
+        }
+        os_unfair_lock_unlock(lock)
+        if frames == 0 {
+            guard newest.frames > 0, Double(end &- newest.time) / 1e9 <= holdLimit else { return (0, 0) }
+            return (LevelMath.rms(sumOfSquares: newest.left, frames: Int(newest.frames)),
+                    LevelMath.rms(sumOfSquares: newest.right, frames: Int(newest.frames)))
+        }
+        return (LevelMath.rms(sumOfSquares: sumL, frames: frames), LevelMath.rms(sumOfSquares: sumR, frames: frames))
+    }
+
+    func reset() {
+        os_unfair_lock_lock(lock)
+        for index in 0..<Self.slotCount { slots[index] = Block() }
+        head = 0
+        os_unfair_lock_unlock(lock)
+    }
+}
+
+/// UI 讀取端
+enum LiveLevelMeter {
+    static let accumulator = LiveLevelAccumulator()
+    /// 取樣窗長度
+    static let window: TimeInterval = 0.05
+    /// tap 在 Bridge 與 DAC 的緩衝之前取樣，指針要延後這麼久才對得上聲音。
+    /// 目前沒有現成的延遲數字可用，先設 0，實機聽感不同步時只要調這個常數（秒）
+    static let outputLatency: TimeInterval = 0
+
+    static func levels(at now: UInt64 = LiveLevelAccumulator.now()) -> (left: Float, right: Float) {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["LC_PREVIEW_VULIVE"] != nil { return (0.17, 0.12) }
+        #endif
+        return accumulator.rms(at: now, window: window, delay: outputLatency)
+    }
+}

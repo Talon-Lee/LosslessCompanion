@@ -30,11 +30,15 @@ struct PlayerPage: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                    .contentShape(Rectangle())
-                    .gesture(WindowDragGesture())
+                // 主題的底色是由上往下的漸層，封面的色塊疊在上面
+                Group {
+                    if Theme.isThemed { Rectangle().fill(Theme.backdropGradient) }
+                    else { Color(nsColor: .windowBackgroundColor) }
+                }
+                .contentShape(Rectangle())
+                .gesture(WindowDragGesture())
                 if let item = player.currentItem {
-                    PlayerBackdrop(source: item.artworkSource)
+                    ArtworkBackdrop(source: item.artworkSource, style: .fullPage)
                     HStack(spacing: Self.columnSpacing) {
                         let side = artworkSide(in: geometry.size)
                         ArtworkView(source: item.artworkSource, side: side, radius: 14)
@@ -55,7 +59,7 @@ struct PlayerPage: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
-                    .background(Color.primary.opacity(0.08), in: Circle())
+                    .background(Theme.ink.opacity(0.08), in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -86,6 +90,10 @@ struct PlayerPage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             specButton(for: item)
+            // 兩個錶面約 1.55 倍，剛好填滿資訊欄寬度；單色半透明底，疊在封面色漸層上也讀得清楚
+            LCDVUSlot(scale: (Self.infoWidth - 12) / StereoVUMeter.size.width, trailingPadding: 0)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
             PlayerProgress()
                 .padding(.top, 6)
             PlayerTransport()
@@ -130,44 +138,6 @@ struct PlayerPage: View {
     }
 }
 
-/// 縮圖放大成整頁會看得出方塊，先把圖片本身模糊再放大
-private struct PlayerBackdrop: View {
-    let source: ArtworkSource
-
-    @ObservedObject private var store = ArtworkStore.shared
-    @State private var image: NSImage?
-
-    private static let thumbnailSide: CGFloat = 64
-    private static let blurSigma: Double = 9
-
-    var body: some View {
-        GeometryReader { geometry in
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .saturation(1.25)
-                    .scaledToFill()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .opacity(0.3)
-                    .clipped()
-            }
-        }
-        .allowsHitTesting(false)
-        .task(id: ArtworkRequest(source: source, generation: store.generation)) {
-            image = await store.image(for: source, side: Self.thumbnailSide).flatMap(Self.blurred)
-        }
-    }
-
-    private static func blurred(_ image: NSImage) -> NSImage? {
-        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let input = CIImage(cgImage: source)
-        // 邊緣延伸出去再模糊，四周才不會淡成透明
-        let output = input.clampedToExtent().applyingGaussianBlur(sigma: blurSigma).cropped(to: input.extent)
-        return CIContext().createCGImage(output, from: input.extent).map { NSImage(cgImage: $0, size: image.size) }
-    }
-}
-
 private struct SpecChip: View {
     let text: String
 
@@ -177,7 +147,7 @@ private struct SpecChip: View {
             .monospacedDigit()
             .padding(.horizontal, 7)
             .frame(height: 18)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+            .background(Theme.ink.opacity(0.07), in: Capsule())
     }
 }
 
@@ -194,7 +164,7 @@ private struct PathChip: View {
         }
         .padding(.horizontal, 7)
         .frame(height: 18)
-        .background(Color.primary.opacity(0.07), in: Capsule())
+        .background(Theme.ink.opacity(0.07), in: Capsule())
     }
 }
 
@@ -204,7 +174,7 @@ private struct PlayerProgress: View {
 
     var body: some View {
         VStack(spacing: 3) {
-            Scrubber()
+            Scrubber(waveformHeight: 40)
             HStack {
                 Text(Format.time(clock.elapsed))
                 Spacer()
@@ -230,7 +200,7 @@ private struct PlayerTransport: View {
                 Image(systemName: player.status == .playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 24, weight: .semibold))
                     .frame(width: 58, height: 58)
-                    .background(Color.primary.opacity(0.1), in: Circle())
+                    .background(Theme.ink.opacity(0.1), in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -245,7 +215,7 @@ private struct PlayerTransport: View {
             } label: {
                 Image(systemName: player.repeatMode.symbol)
                     .font(.system(size: 14))
-                    .foregroundStyle(player.repeatMode == .off ? Color.secondary : Color.primary)
+                    .foregroundStyle(player.repeatMode == .off ? Theme.secondaryInk : Theme.ink)
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }

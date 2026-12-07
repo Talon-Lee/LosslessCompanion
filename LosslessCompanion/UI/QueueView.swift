@@ -199,8 +199,8 @@ private struct QueueRow: View {
     @State private var isHovering = false
 
     private var backgroundFill: Color {
-        if isHovering { return Color.primary.opacity(0.08) }
-        return isCurrent ? Color.primary.opacity(0.055) : .clear
+        if isHovering { return Theme.ink.opacity(0.08) }
+        return isCurrent ? Theme.ink.opacity(0.055) : .clear
     }
 
     var body: some View {
@@ -219,7 +219,8 @@ private struct QueueRow: View {
             }
             Spacer(minLength: 4)
             if model.isFavorite(item) { FavoriteStar() }
-            RouteChip(route: item.route)
+            // 本地是常態，只標出串流，列表才不會滿是重複的標籤
+            if item.route != .local { RouteChip(route: item.route) }
         }
         .padding(.horizontal, 8)
         .frame(height: 48)

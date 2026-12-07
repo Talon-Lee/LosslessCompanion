@@ -117,6 +117,13 @@ final class MatchReviewStore: ObservableObject {
         decisions.undo(path)
     }
 
+    /// 一次復原多首，只寫檔與重建一次
+    func undo(_ paths: [String]) {
+        var updated = decisions
+        paths.forEach { updated.undo($0) }
+        decisions = updated
+    }
+
     func clearAll() {
         decisions = MatchDecisions()
     }
@@ -197,6 +204,18 @@ enum MatchResolver {
             result[track.path] = kept
         }
         return result
+    }
+
+    /// 在 Apple Music 裡完全沒有近似歌曲的本地檔案，加上使用者標記為僅本地的。
+    /// tracks 是未匹配加上已標記的曲目；scores 沒有的路徑就是沒有任何候選。
+    /// 重複檔案不算。Music 資料庫還沒載入時不能判斷，只留下使用者明確標記的
+    static func localOnly(in tracks: [LibraryTrack], scores: [String: Int], duplicates: [String: LibraryTrack],
+                          decisions: MatchDecisions, hasMusicLibrary: Bool) -> [LibraryTrack] {
+        tracks.filter { track in
+            if decisions.localOnly.contains(track.path) { return true }
+            guard hasMusicLibrary, duplicates[track.path] == nil else { return false }
+            return (scores[track.path] ?? 0) < MatchSuggester.minimumScore
+        }
     }
 }
 
@@ -685,37 +704,68 @@ struct MatchFallback {
 
     // MARK: Translated singles
 
+    /// 太大的專輯不算單曲：長度一模一樣的巧合在三十首的原聲帶裡很常見
+    static let maximumSingleTracks = 3
+
     /// 單曲的歌名一邊是原文、一邊是翻譯（例如 9Lana 的「Midnight Parade」與「ヨフケノパレエド」），沒有任何文字可比。
-    /// 同一位歌手、兩邊都是單曲、長度一模一樣、年份不衝突，而且這位歌手兩邊都只有這一首符合時才採用
+    /// 同一位歌手、本地是單曲、長度一模一樣、年份不衝突，而且這位歌手兩邊都只有這一首符合時才採用。
+    /// 本地的單曲是專輯名稱等於歌名，或資料夾裡只有兩三首（單曲加伴奏）而 Music 那邊是「- Single」；
+    /// Music 那邊可以是單曲，也可以是後來收進專輯的同一首歌。伴奏版與原曲長度一樣，所以版本不同的不算對手
     func translatedSingles(skipping matched: Set<String>, taken: Set<String>) -> [String: LibraryTrack] {
-        func isSingle(_ fingerprint: TitleFingerprint, album: String) -> Bool {
+        func isTitleSingle(_ fingerprint: TitleFingerprint, album: String) -> Bool {
             let key = TrackMatcher.albumKey(album)
             return !key.isEmpty && key == fingerprint.core
         }
-        let locals = tracks.filter { !taken.contains($0.path) }.compactMap { track -> (track: LibraryTrack, fingerprint: TitleFingerprint, artists: Set<String>)? in
+        /// Music 的單曲專輯名稱都有「- Single」
+        func isStoreSingle(_ album: String) -> Bool { TrackMatcher.fold(album).hasSuffix(" - single") }
+
+        var folderSize = [String: Int]()
+        for track in tracks { folderSize[track.folder, default: 0] += 1 }
+        typealias Local = (track: LibraryTrack, fingerprint: TitleFingerprint, artists: Set<String>, isTitleSingle: Bool, isSmallRelease: Bool)
+        let locals = tracks.filter { !taken.contains($0.path) }.compactMap { track -> Local? in
             let fingerprint = TitleFingerprint(title: track.title)
             let names = artists(of: track)
-            return isSingle(fingerprint, album: track.album) && !names.isEmpty ? (track, fingerprint, names) : nil
+            guard !names.isEmpty else { return nil }
+            let titleSingle = isTitleSingle(fingerprint, album: track.album)
+            let small = (folderSize[track.folder] ?? 0) <= Self.maximumSingleTracks && !TrackMatcher.albumKey(track.album).isEmpty
+            return titleSingle || small ? (track, fingerprint, names, titleSingle, small) : nil
         }
         guard !locals.isEmpty else { return [:] }
-        let singles = entries.filter { !matched.contains($0.trackID) && $0.duration > 0 }.compactMap { entry -> (entry: MusicPlaylistEntry, fingerprint: TitleFingerprint, artists: Set<String>)? in
+        let localsByLength = locals.sorted { $0.track.duration < $1.track.duration }
+        typealias Apple = (entry: MusicPlaylistEntry, fingerprint: TitleFingerprint, artists: Set<String>, isSingle: Bool)
+        let open = entries.filter { !matched.contains($0.trackID) && $0.duration > 0 }.map { entry -> Apple in
             let fingerprint = TitleFingerprint(title: entry.title)
-            return isSingle(fingerprint, album: entry.album) ? (entry, fingerprint, artists(of: entry)) : nil
+            return (entry, fingerprint, artists(of: entry), isTitleSingle(fingerprint, album: entry.album) || isStoreSingle(entry.album))
+        }
+
+        let openByLength = open.sorted { $0.entry.duration < $1.entry.duration }
+        /// 依長度排好的陣列裡，長度在 center ± radius 的那一段
+        func window<T>(_ sorted: [T], center: TimeInterval, radius: TimeInterval, length: (T) -> TimeInterval) -> ArraySlice<T> {
+            var low = 0, high = sorted.count
+            while low < high {
+                let mid = (low + high) / 2
+                if length(sorted[mid]) < center - radius { low = mid + 1 } else { high = mid }
+            }
+            var end = low
+            while end < sorted.count, length(sorted[end]) <= center + radius { end += 1 }
+            return sorted[low..<end]
         }
 
         var result = [String: LibraryTrack]()
-        for single in singles {
-            func fits(_ local: (track: LibraryTrack, fingerprint: TitleFingerprint, artists: Set<String>)) -> Bool {
+        for single in open {
+            func fits(_ local: Local) -> Bool {
                 abs(local.track.duration - single.entry.duration) <= Self.identicalLength
+                    && local.fingerprint.versions == single.fingerprint.versions
                     && TrackMatcher.overlaps(single.artists, local.artists)
+                    // 單曲對單曲，或本地的單曲後來收進專輯；本地只是小資料夾時，Music 那邊一定要是單曲
+                    && (local.isTitleSingle || single.isSingle)
             }
-            let near = locals.filter(fits)
+            let near = window(localsByLength, center: single.entry.duration, radius: Self.identicalLength) { $0.track.duration }.filter(fits)
             guard near.count == 1, let local = near.first,
-                  local.fingerprint.versions == single.fingerprint.versions,
                   Self.isTranslation(local.fingerprint.core, single.fingerprint.core),
                   (local.track.year ?? 0) == 0 || single.entry.year == 0 || local.track.year == single.entry.year else { continue }
-            let rivals = Set(singles.filter {
-                abs($0.entry.duration - local.track.duration) <= Self.titleOnlyTolerance && TrackMatcher.overlaps($0.artists, local.artists)
+            let rivals = Set(window(openByLength, center: local.track.duration, radius: Self.titleOnlyTolerance) { $0.entry.duration }.filter {
+                $0.fingerprint.versions == local.fingerprint.versions && TrackMatcher.overlaps($0.artists, local.artists)
             }.map(\.fingerprint.core))
             guard rivals.count == 1 else { continue }
             result[single.entry.trackID] = local.track

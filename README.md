@@ -121,6 +121,7 @@ Click the format badge in the play bar:
 ### Library tools
 
 - **Unmatched Tracks/Albums**: local files that are not in your Music library. Review them one by one, link them manually, or mark them local-only.
+- **Local Only**: unmatched local files with no similar song in your Music library at all (for example rare releases or your own recordings) move out of the review page into their own category, together with anything you marked local-only. Only files with a close candidate stay in Unmatched for review. Marked files can be unmarked from this page. Nothing is split until your Music library has loaded.
 - **Format filters**: filter albums, songs and artist pages by Hi-Res, sample rate, bit depth and file type.
 - **Organize Files**: preview first, then rename files and write tags from Music's metadata. The audio data does not change by a single bit, and modification dates are kept.
 - **Merge Albums**: show an album split across several folders as one, or actually move the files together.

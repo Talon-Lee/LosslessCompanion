@@ -103,6 +103,19 @@ final class MusicScriptRunner {
     }
 }
 
+/// 控制 Music 需要「自動化」授權。這個授權綁在 App 的簽署上，每次重新建置（ad-hoc 簽署）都會失效，
+/// 系統提示若沒被回答，之後的播放指令會直接失敗。所以啟動時就主動要求一次，讓提示在使用者面前出現。
+enum MusicAutomation {
+    static func requestAccessIfNeeded() {
+        DispatchQueue.global(qos: .utility).async {
+            let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Music")
+            let status = AEDeterminePermissionToAutomateTarget(UnsafePointer(target.aeDesc), AEEventClass(typeWildCard),
+                                                               AEEventID(typeWildCard), true)
+            NSLog("LosslessCompanion: Music automation permission status %d", status)
+        }
+    }
+}
+
 enum MusicScripts {
     /// 一次取回整欄資料，比逐首讀取快得多。資料庫放在最後，只有它讀取加入日期：
     /// 日期要在腳本裡逐筆換算，歌單再讀一次只會變慢
@@ -214,6 +227,17 @@ enum MusicScripts {
     }
 
     static let resume = "tell application \"Music\" to play"
+    /// 換取樣率暫停後接回：歌曲還在開頭附近就倒回 0 再播，被吃掉的部分才會重新聽到。
+    /// 先把位置讀進變數；位置遠超過視窗代表不是換歌，只繼續播放
+    static func resumeFromStart(rewindWindow: TimeInterval = RateSwitchTiming.rewindWindow) -> String {
+        """
+        tell application "Music"
+            set currentPosition to player position
+            if currentPosition < \(String(format: "%.1f", rewindWindow)) then set player position to 0
+            play
+        end tell
+        """
+    }
     static let isPlaying = "tell application \"Music\" to get player state is playing"
     static let playerPosition = "tell application \"Music\" to get player position"
     /// 只看通知不夠：自動播放接上的歌曲，通知裡沒有 PersistentID

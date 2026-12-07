@@ -57,6 +57,7 @@ final class StreamRateMatcher {
     }
 
     func stop() {
+        switchGate.abandon()
         pendingSwitch?.cancel()
         pendingSwitch = nil
         watcher.stop()
@@ -110,14 +111,43 @@ final class StreamRateMatcher {
               let uid = deviceUID(), let device = AudioDeviceLookup.device(forUID: uid),
               let rate = DeviceRate.closestSupported(to: format.sampleRate, device: device) else { return }
         let bits = Self.gridBits(format)
-        guard !bridge.isConfigured(deviceUID: uid, rate: rate, bits: bits) else { return }
+        let target = RateSwitchTarget(deviceUID: uid, rate: rate, bits: bits)
+        if bridge.isConfigured(deviceUID: uid, rate: rate, bits: bits) {
+            // 切換途中來的規格若剛好回到目前設定：還沒暫停就取消，已經暫停就交給 finish 重新比對
+            switch switchGate.phase {
+            case .waitingForOutput:
+                switchGate.abandon()
+                bridge.setMuted(false)
+            case .inProgress:
+                _ = switchGate.request(target)
+            case .idle:
+                break
+            }
+            return
+        }
 
-        // 只改格點或橋接還沒開：直接設定。要換取樣率時和直接切 DAC 一樣，等 Music 的輸出跑起來才換
+        // 只改格點或橋接還沒開：沒有東西會被吃掉，直接設定
         if !bridge.isRunning || bridge.configuredRate == rate {
             configureBridge(uid: uid, rate: rate, bits: bits, since: Date())
             return
         }
-        let deadline = Date().addingTimeInterval(Self.outputStartTimeout)
+        switch switchGate.request(target) {
+        case .begin, .retarget: waitForOutput(then: target)
+        case .queued: break
+        }
+    }
+
+    /// 換取樣率：Music 已經在往舊取樣率的橋接輸出，要先讓它停下來，橋接重設好再從頭播。
+    /// 1. 立刻讓 DAC 靜音（舊取樣率的片段不該被聽到）
+    /// 2. 等 Music 的輸出跑起來（輸出啟動中切換 Music 有機率卡死），再暫停它
+    /// 3. 重設橋接並等相位鎖定、緩衝流動
+    /// 4. 位置還在開頭附近就倒回 0，繼續播放
+    private func waitForOutput(then target: RateSwitchTarget) {
+        pendingSwitch?.cancel()
+        pendingSwitch = nil
+        bridge?.setMuted(true)
+        let detected = Date()
+        let deadline = detected.addingTimeInterval(RateSwitchTiming.outputStartTimeout)
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: .milliseconds(5))
         timer.setEventHandler { [weak self, weak timer] in
@@ -125,16 +155,63 @@ final class StreamRateMatcher {
             if MusicAudioProcess.isOutputRunning() != false {
                 timer?.cancel()
                 self.pendingSwitch = nil
-                self.configureBridge(uid: uid, rate: rate, bits: bits, since: Date())
+                guard let current = self.switchGate.outputStarted() else { return }
+                self.holdAndReconfigure(current, since: detected)
             }
             else if Date() >= deadline {
                 timer?.cancel()
                 self.pendingSwitch = nil
+                self.switchGate.abandon()
+                self.bridge?.setMuted(false)
             }
         }
         pendingSwitch = timer
         timer.resume()
     }
+
+    private func holdAndReconfigure(_ target: RateSwitchTarget, since start: Date) {
+        onSwitchHold?(true)
+        let reconfigure = { [weak self] in
+            guard let self, let bridge = self.bridge else { return }
+            self.bridgeQueue.async {
+                var failure: Error?
+                var aborted = self.bridgeHeld.load(ordering: .relaxed) || BitPerfectClient.isExclusive
+                if !aborted {
+                    do {
+                        try bridge.configure(deviceUID: target.deviceUID, rate: target.rate, sourceBits: target.bits)
+                        _ = bridge.waitUntilFlowing(timeout: RateSwitchTiming.flowTimeout)
+                    }
+                    catch { failure = error }
+                    aborted = failure != nil || self.bridgeHeld.load(ordering: .relaxed) || BitPerfectClient.isExclusive
+                }
+                DispatchQueue.main.async { self.finishSwitch(aborted: aborted, failure: failure, since: start) }
+            }
+        }
+        if let holdMusic { holdMusic(reconfigure) }
+        else { reconfigure() }
+    }
+
+    private func finishSwitch(aborted: Bool, failure: Error?, since start: Date) {
+        let elapsed = Date().timeIntervalSince(start)
+        let done = { [weak self] in
+            guard let self else { return }
+            self.onSwitchHold?(false)
+            let bridge = self.bridge
+            if let next = self.switchGate.finish(isConfigured: { bridge?.isConfigured(deviceUID: $0.deviceUID, rate: $0.rate, bits: $0.bits) ?? true }) {
+                self.waitForOutput(then: next)
+            }
+        }
+        if let failure { onBridgeFailed?(failure.localizedDescription) }
+        else if !aborted { onRateSwitched?(elapsed) }
+        if !aborted, let releaseMusic { releaseMusic(done) }
+        else { done() }
+    }
+
+    /// 橋接切換期間 Music 被暫停，由 App 決定是否真的接回（使用者可能在這段時間按了暫停）
+    var holdMusic: ((@escaping () -> Void) -> Void)?
+    var releaseMusic: ((@escaping () -> Void) -> Void)?
+    var onSwitchHold: ((Bool) -> Void)?
+    private var switchGate = RateSwitchGate()
 
     private func configureBridge(uid: String, rate: Double, bits: Int, since start: Date, completion: (() -> Void)? = nil) {
         guard let bridge else {

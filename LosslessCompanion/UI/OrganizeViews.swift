@@ -262,7 +262,7 @@ struct OrganizeSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
-        .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.03) : .clear)
+        .background(index.isMultiple(of: 2) ? Theme.ink.opacity(0.03) : .clear)
     }
 
     private func footer(moves: [FileMove], tags: [(path: String, update: TagUpdate)], planError: String?) -> some View {
@@ -393,7 +393,7 @@ struct AlbumMergeSheet: View {
                 }
                 .padding(.horizontal, 9)
                 .frame(height: 28)
-                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .padding(16)
             Divider()
@@ -419,7 +419,7 @@ struct AlbumMergeSheet: View {
             HStack(spacing: 11) {
                 Image(systemName: selected.contains(album.id) ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 15))
-                    .foregroundStyle(selected.contains(album.id) ? Theme.accent : Color.secondary.opacity(0.5))
+                    .foregroundStyle(selected.contains(album.id) ? Theme.accent : Theme.secondaryInk.opacity(0.5))
                 ArtworkView(source: .local(album.representative), side: 38)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(album.title)
@@ -628,7 +628,7 @@ struct OrganizeBanner: View {
             .controlSize(.small)
             .padding(.horizontal, Theme.pagePadding)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.05))
+            .background(Theme.ink.opacity(0.05))
         }
     }
 }

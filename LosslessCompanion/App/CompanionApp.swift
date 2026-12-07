@@ -51,7 +51,7 @@ struct CompanionApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .commands {
             SidebarCommands()
-            PlayerCommands(player: model.player)
+            PlayerCommands(player: model.player, navigation: model.navigation)
             // 只有一個音樂庫，開第二個視窗沒有意義
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appSettings) {
@@ -83,6 +83,7 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
     private static let minimumVisibleSize = NSSize(width: 200, height: 100)
 
     private var appearanceObserver: AnyCancellable?
+    private var spaceMonitor: SpaceKeyMonitor?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         appearanceObserver = AppSettings.shared.$appearance.sink { NSApp.appearance = $0.nsAppearance }
@@ -92,7 +93,14 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
         if case .testing = AppRuntime.current {
             NSApp.setActivationPolicy(.prohibited)
         }
+        if case .testing = AppRuntime.current {} else {
+            // 響度波形與 VU 錶的資料：只讀檔案，不經過播放引擎
+            LoudnessStore.shared.attach(to: AppModel.shared.player, settings: AppSettings.shared)
+        }
         if AppRuntime.current.isLive {
+            spaceMonitor = SpaceKeyMonitor(player: AppModel.shared.player)
+            spaceMonitor?.start()
+            MusicAutomation.requestAccessIfNeeded()
             DispatchQueue.main.async(execute: bringWindowsOnScreen)
         }
         #if DEBUG
@@ -129,11 +137,12 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
 
 struct PlayerCommands: Commands {
     @ObservedObject var player: PlaybackCoordinator
+    @ObservedObject var navigation: NavigationModel
 
     var body: some Commands {
         CommandMenu("控制") {
+            // 空白鍵由 SpaceKeyMonitor 處理，這裡不綁，否則輸入文字時會被選單搶走
             Button(player.status == .playing ? "暫停" : "播放") { player.togglePause() }
-                .keyboardShortcut(.space, modifiers: [])
                 .disabled(player.status == .idle)
             Button("下一首") { player.next() }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
@@ -141,10 +150,34 @@ struct PlayerCommands: Commands {
             Button("上一首") { player.previous() }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
                 .disabled(player.status == .idle)
+            Button("快轉 10 秒") { player.seek(by: PlaybackCoordinator.seekStep) }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .disabled(player.status == .idle)
+            Button("倒轉 10 秒") { player.seek(by: -PlaybackCoordinator.seekStep) }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .disabled(player.status == .idle)
+            Divider()
+            Button(player.repeatMode.menuTitle) { player.cycleRepeatMode() }
+                .keyboardShortcut("r", modifiers: .command)
+            Button("前往目前歌曲") { navigation.showsPlayer = true }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(player.currentItem == nil)
+            Button(navigation.showsQueue ? "隱藏佇列" : "顯示佇列") { navigation.showsQueue.toggle() }
+                .keyboardShortcut("u", modifiers: [.command, .option])
             Divider()
             Button("停止") { player.stop() }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(player.status == .idle)
         }
+        CommandMenu("前往") {
+            ForEach(Array(Self.destinations.enumerated()), id: \.offset) { offset, destination in
+                Button(destination.title) { navigation.open(destination.item) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(offset + 1))), modifiers: .command)
+            }
+        }
     }
+
+    private static let destinations: [(title: LocalizedStringKey, item: SidebarItem)] = [
+        ("首頁", .home), ("歌手", .artists), ("專輯", .albums), ("歌曲", .songs), ("收件匣", .inbox),
+    ]
 }

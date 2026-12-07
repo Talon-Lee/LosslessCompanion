@@ -234,8 +234,8 @@ struct TrackRow: View {
                 Spacer(minLength: 0)
             }
 
-            Text(row.artist)
-                .lineLimit(1)
+            // 和 Apple Music 一樣，點歌手名稱前往歌手頁；找不到歌手頁時只是文字
+            ArtistLink(name: row.artist, font: .system(size: 12.5))
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.album)
                 .lineLimit(1)
@@ -289,8 +289,8 @@ struct TrackRow: View {
 
     private var backgroundFill: Color {
         if isHighlighted { return Theme.accent.opacity(0.22) }
-        if isHovering { return Color.primary.opacity(0.08) }
-        return row.index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear
+        if isHovering { return Theme.ink.opacity(0.08) }
+        return row.index.isMultiple(of: 2) ? Theme.ink.opacity(0.024) : .clear
     }
 }
 
@@ -298,6 +298,8 @@ struct TrackRow: View {
 struct TrackListView<Menu: View>: View {
     let rows: [TrackRowModel]
     var showsHeader = true
+    /// 關掉時由頁面在自己的控制列放 TrackSortMenu；點欄位標題一樣能排序
+    var showsSortMenu = true
     var sort: Binding<TrackSort>?
     var originalSortTitle = String(localized: "專輯順序")
     var sortKeys = TrackSortKey.selectable
@@ -311,7 +313,7 @@ struct TrackListView<Menu: View>: View {
     var body: some View {
         VStack(spacing: 4) {
             // 靠右對齊時長欄
-            if let sort {
+            if showsSortMenu, let sort {
                 HStack {
                     Spacer()
                     TrackSortMenu(sort: sort, originalTitle: originalSortTitle, keys: sortKeys)

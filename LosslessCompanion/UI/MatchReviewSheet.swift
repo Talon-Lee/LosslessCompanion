@@ -87,7 +87,7 @@ struct MatchReviewSheet: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 28)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 6)
@@ -193,7 +193,7 @@ private struct CandidateRow: View {
                             .frame(height: 15)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 3)
-                                    .strokeBorder(Color.primary.opacity(0.42), lineWidth: 0.7)
+                                    .strokeBorder(Theme.ink.opacity(0.42), lineWidth: 0.7)
                             }
                     }
                 }
@@ -227,7 +227,7 @@ private struct CandidateRow: View {
         .padding(.vertical, 8)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovering ? Color.primary.opacity(0.06) : .clear)
+                .fill(isHovering ? Theme.ink.opacity(0.06) : .clear)
         }
         .onHover { isHovering = $0 }
     }

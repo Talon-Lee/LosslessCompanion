@@ -200,7 +200,7 @@ struct ArtworkView: View {
             }
             else if showsPlaceholder {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.primary.opacity(0.07))
+                    .fill(Theme.ink.opacity(0.07))
                 Image(systemName: "music.note")
                     .font(.system(size: side * 0.34, weight: .medium))
                     .foregroundStyle(.tertiary)
@@ -211,7 +211,7 @@ struct ArtworkView: View {
         .overlay {
             if showsPlaceholder {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    .strokeBorder(Theme.ink.opacity(0.08), lineWidth: 0.5)
             }
         }
         .task(id: ArtworkRequest(source: source, generation: store.generation)) {
@@ -247,7 +247,7 @@ struct PlaylistCover: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.artworkRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: Theme.artworkRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                .strokeBorder(Theme.ink.opacity(0.08), lineWidth: 0.5)
         }
     }
 

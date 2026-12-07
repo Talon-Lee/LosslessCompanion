@@ -992,6 +992,56 @@
         }
       }
     },
+    "沒有讀取音樂資料夾的權限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No permission to read the music folder"
+          }
+        }
+      }
+    },
+    "沒有讀取音樂資料夾的權限，改用 Apple Music": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No permission to read the music folder; using Apple Music instead"
+          }
+        }
+      }
+    },
+    "沒有讀取「文件」資料夾的權限，本地音檔無法播放。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No permission to read the Documents folder, so local files cannot play."
+          }
+        }
+      }
+    },
+    "在系統設定的「檔案和檔案夾」允許這個 App 存取「文件」，回到這裡就會自動恢復。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow this app to access Documents under Files & Folders in System Settings. It recovers automatically when you return."
+          }
+        }
+      }
+    },
+    "打開系統設定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Settings"
+          }
+        }
+      }
+    },
     "Apple Music 沒有聲音": {
       "localizations": {
         "en": {
@@ -1048,6 +1098,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Curated by Apple Music"
+          }
+        }
+      }
+    },
+    "Apple Music 裡找不到相近歌曲的本地音樂，以及你標記為僅本地的歌。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local music with no similar song in Apple Music, plus songs you marked as local only."
+          }
+        }
+      }
+    },
+    "Apple Music 資料庫裡沒有這位歌手的歌曲。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No songs by this artist in your Apple Music library."
           }
         }
       }
@@ -1721,6 +1791,36 @@
         }
       }
     },
+    "依名稱": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By Name"
+          }
+        }
+      }
+    },
+    "依年份（新到舊）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By Year (Newest First)"
+          }
+        }
+      }
+    },
+    "依年份（舊到新）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By Year (Oldest First)"
+          }
+        }
+      }
+    },
     "依規格篩選": {
       "localizations": {
         "en": {
@@ -1757,6 +1857,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Edit and File"
+          }
+        }
+      }
+    },
+    "倒轉 10 秒": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip Back 10 Seconds"
           }
         }
       }
@@ -1951,6 +2061,26 @@
         }
       }
     },
+    "切換重複模式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cycle Repeat Mode"
+          }
+        }
+      }
+    },
+    "前往": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go"
+          }
+        }
+      }
+    },
     "前往 Apple Music 專輯": {
       "localizations": {
         "en": {
@@ -2018,6 +2148,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Go to Artist Page"
+          }
+        }
+      }
+    },
+    "前往目前歌曲": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Current Song"
           }
         }
       }
@@ -2112,12 +2252,32 @@
         }
       }
     },
+    "取消全部標記（%lld）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unmark All (%lld)"
+          }
+        }
+      }
+    },
     "取消合併": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Undo Merge"
+          }
+        }
+      }
+    },
+    "取消連結": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlink"
           }
         }
       }
@@ -2364,6 +2524,16 @@
         }
       }
     },
+    "在 Apple Music 中打開": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Apple Music"
+          }
+        }
+      }
+    },
     "在 Finder 中打開": {
       "localizations": {
         "en": {
@@ -2552,6 +2722,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Album Name"
+          }
+        }
+      }
+    },
+    "專輯排序": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Album Order"
           }
         }
       }
@@ -2834,6 +3014,26 @@
         }
       }
     },
+    "快捷鍵": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard Shortcuts"
+          }
+        }
+      }
+    },
+    "快轉 10 秒": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip Forward 10 Seconds"
+          }
+        }
+      }
+    },
     "手動連結": {
       "localizations": {
         "en": {
@@ -2870,6 +3070,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Local file not found"
+          }
+        }
+      }
+    },
+    "找不到符合的本地音樂": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching local files"
           }
         }
       }
@@ -2966,6 +3176,16 @@
         }
       }
     },
+    "拷貝連結": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Link"
+          }
+        }
+      }
+    },
     "排序方式": {
       "localizations": {
         "en": {
@@ -3032,6 +3252,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Search Albums, Artists, or Folders"
+          }
+        }
+      }
+    },
+    "搜尋本地音樂": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Local Music"
+          }
+        }
+      }
+    },
+    "搜尋範圍": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Scope"
           }
         }
       }
@@ -3132,6 +3372,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Play Counts.csv"
+          }
+        }
+      }
+    },
+    "播放／暫停": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play/Pause"
           }
         }
       }
@@ -4222,6 +4472,16 @@
         }
       }
     },
+    "沒有僅本地的曲目": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Local-Only Tracks"
+          }
+        }
+      }
+    },
     "沒有其他聲音": {
       "localizations": {
         "en": {
@@ -4238,6 +4498,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No Compilations"
+          }
+        }
+      }
+    },
+    "沒有專輯的歌曲": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Songs Without an Album"
           }
         }
       }
@@ -4534,6 +4804,16 @@
         }
       }
     },
+    "無法連上 Apple Music 目錄，稍後再試。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't reach the Apple Music catalog. Try again later."
+          }
+        }
+      }
+    },
     "無法開啟音檔（%@）": {
       "localizations": {
         "en": {
@@ -4674,6 +4954,16 @@
         }
       }
     },
+    "目前配對": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Match"
+          }
+        }
+      }
+    },
     "目的地已經有同名檔案，可能是重複的歌": {
       "localizations": {
         "en": {
@@ -4756,6 +5046,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Later"
+          }
+        }
+      }
+    },
+    "空白鍵": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Space"
           }
         }
       }
@@ -5318,6 +5618,16 @@
         }
       }
     },
+    "這位歌手在你的硬碟上沒有檔案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No files by this artist on disk"
+          }
+        }
+      }
+    },
     "這個資料夾不在音樂庫裡": {
       "localizations": {
         "en": {
@@ -5500,6 +5810,16 @@
         }
       }
     },
+    "配對本地音樂…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match Local File…"
+          }
+        }
+      }
+    },
     "配色": {
       "localizations": {
         "en": {
@@ -5620,6 +5940,36 @@
         }
       }
     },
+    "重複：全部": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeat: All"
+          }
+        }
+      }
+    },
+    "重複：單曲": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeat: One"
+          }
+        }
+      }
+    },
+    "重複：關閉": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeat: Off"
+          }
+        }
+      }
+    },
     "長度差 %lld 秒": {
       "localizations": {
         "en": {
@@ -5736,6 +6086,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Shuffle"
+          }
+        }
+      }
+    },
+    "隱藏佇列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Queue"
           }
         }
       }
@@ -5892,6 +6252,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Genres"
+          }
+        }
+      }
+    },
+    "顯示佇列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Queue"
+          }
+        }
+      }
+    },
+    "顯示／隱藏佇列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show/Hide Queue"
           }
         }
       }

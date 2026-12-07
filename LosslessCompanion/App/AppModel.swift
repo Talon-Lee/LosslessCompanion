@@ -78,6 +78,8 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var matches = [String: LocalMatch]()
     @Published private(set) var index = LibraryIndex()
+    /// Apple Music 資料庫的歌手與專輯，搜尋與歌手頁用
+    @Published private(set) var streamIndex = StreamIndex()
     /// 本地路徑對應到的 Music 歌曲
     @Published private(set) var appleEntries = [String: MusicPlaylistEntry]()
     @Published private(set) var libraryCoverage = PlaylistCoverage(matched: 0, total: 0)
@@ -90,6 +92,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var reviewScores = [String: Int]()
     /// 硬碟上的重複檔案，對應到已經配對的那一份
     @Published private(set) var duplicates = [String: LibraryTrack]()
+    /// 在 Apple Music 裡沒有對應的本地音樂：沒有任何候選的，加上使用者標記為僅本地的
+    @Published private(set) var localOnlyTracks = [LibraryTrack]()
+    /// 僅本地的曲目依專輯分組，專輯檢視用
+    @Published private(set) var localOnlyAlbums = [AlbumGroup]()
     /// 配對到 Music 喜好歌曲的本地檔案
     @Published private(set) var favoritePaths = Set<String>()
     /// Music 裡的喜好歌曲，串流沒有本地檔案時用這個判斷
@@ -98,6 +104,8 @@ final class AppModel: ObservableObject {
     /// 輸出裝置自己的音量；沒有音量控制的裝置是 nil
     @Published private(set) var deviceVolume: Float?
     @Published private(set) var isMusicStalled = false
+    /// 沒有讀取音樂資料夾的權限（換新組建後系統的「文件」授權會消失）
+    @Published private(set) var folderAccessDenied = false
     @Published private(set) var streamFormat: StreamFormat?
     @Published private(set) var streamPath = StreamPathStatus()
     @Published private(set) var streamSampling = StreamSamplingState.off
@@ -116,6 +124,8 @@ final class AppModel: ObservableObject {
     private let suggestionCache = MatchSuggestionCache()
     private var matchToken = 0
     private var entrySearchKeys = [String: String]()
+    /// 專輯、歌手、類型的搜尋用鍵；文字沒變就沿用，正規化很慢
+    private var groupSearchKeys = [String: (text: String, key: String)]()
     private var cancellables = Set<AnyCancellable>()
     private var rateMatcher: StreamRateMatcher?
     private let sampleMonitor: StreamSampleMonitor
@@ -171,6 +181,7 @@ final class AppModel: ObservableObject {
         }
         player = PlaybackCoordinator(local: local, stream: stream, deviceUID: uid)
 
+        player.onFolderAccessDenied = { [weak self] in self?.folderAccessDenied = true }
         player.onLocalPlayCounted = { [playCounts] track in playCounts.recordPlay(of: track.path) }
         inbox.libraryTracks = { [library] in library.tracks }
         inbox.musicLibrary = { [playlists] in playlists.library }
@@ -222,14 +233,22 @@ final class AppModel: ObservableObject {
             guard let matcher else { return start() }
             matcher.ensureBridge(completion: start)
         }
+        matcher.holdMusic = { [weak self] done in
+            guard let transport = self?.musicTransport else { return done() }
+            transport.pauseIfPlaying(completion: done)
+        }
+        matcher.releaseMusic = { [weak self] done in
+            guard let self, let transport = self.musicTransport, self.player.canResumeAfterRateSwitch else { return done() }
+            transport.resumeFromStart(completion: done)
+        }
+        matcher.onSwitchHold = { [weak self] active in self?.player.setRateSwitchHold(active) }
         streamBridge.onStatus = { [weak self] status in
             guard let self else { return }
             let wasBridging = self.bridgeStatus != nil
             self.bridgeStatus = status
             // 開始或結束橋接時 Music 換了輸出裝置，樣本檢查要跟著換
             if wasBridging != (status != nil) {
-                self.updateSampling(isMusicPlaying: self.rateMatcher?.isMusicPlaying == true,
-                                    isEnabled: self.settings.verifiesStreamSamples)
+                self.updateSampling(isMusicPlaying: self.rateMatcher?.isMusicPlaying == true)
             }
             if status != nil { self.bridgeProblem = nil }
         }
@@ -263,7 +282,7 @@ final class AppModel: ObservableObject {
                 }
             }
             self?.updateStreamVolume()
-            self?.updateSampling(isMusicPlaying: playing, isEnabled: self?.settings.verifiesStreamSamples == true)
+            self?.updateSampling(isMusicPlaying: playing)
         }
         matcher.onSignal = { [weak self] signal in self?.apply(signal) }
         matcher.onTrackChanged = { [weak self] id in
@@ -285,10 +304,20 @@ final class AppModel: ObservableObject {
             .autoconnect()
             .sink { [weak self] _ in self?.watchStream() }
             .store(in: &cancellables)
+        // @Published 在新值寫入前就發出，延到下一輪才讀得到新設定
         settings.$verifiesStreamSamples
             .dropFirst()
-            .sink { [weak self] enabled in
-                self?.updateSampling(isMusicPlaying: self?.rateMatcher?.isMusicPlaying == true, isEnabled: enabled)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateSampling(isMusicPlaying: self?.rateMatcher?.isMusicPlaying == true)
+            }
+            .store(in: &cancellables)
+        // VU 錶開關也決定 tap 要不要開
+        settings.$showsVUMeter
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateSampling(isMusicPlaying: self?.rateMatcher?.isMusicPlaying == true)
             }
             .store(in: &cancellables)
 
@@ -342,12 +371,15 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
 
         nowPlaying = NowPlayingPublisher(player: player)
+        // 啟動時就實際讀一個檔案，系統的授權詢問才會在使用者看著 App 時跳出，而不是播放到一半
+        checkFolderAccess()
 
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
                 self?.playlists.syncIfStale()
                 self?.library.refreshIfStale()
                 self?.musicVolume.refresh()
+                if self?.folderAccessDenied == true { self?.checkFolderAccess() }
             }
             .store(in: &cancellables)
     }
@@ -374,6 +406,29 @@ final class AppModel: ObservableObject {
         index.musicAlbumsByTrack[trackID]
     }
 
+    /// 本地曲目配對到的 Music 歌曲所在的專輯；沒有配對或不在資料庫裡就是 nil
+    func musicAlbum(for track: LibraryTrack) -> MusicAlbum? {
+        appleEntries[track.path].flatMap { index.musicAlbumsByTrack[$0.trackID] }
+    }
+
+    /// 這個名稱的本地歌手；Apple Music 上的寫法和本地不同時，靠比對時學到的對照
+    func localArtist(named name: String) -> ArtistGroup? {
+        if let artist = index.artistsByName[name] { return artist }
+        return streamIndex.artist(named: name)
+            .flatMap { streamIndex.localName(for: $0) }
+            .flatMap { index.artistsByName[$0] }
+    }
+
+    /// 這位歌手在 Apple Music 資料庫裡的歌曲（所有播放列表，歌曲 ID 不重複）
+    func streamArtist(named name: String) -> StreamIndex.Artist? {
+        streamIndex.artist(named: name)
+    }
+
+    /// 本地歌手在 Apple Music 裡、硬碟上沒有檔案的歌曲
+    func streamOnlyItems(forLocalArtist name: String) -> [StreamIndex.Item] {
+        streamIndex.streamOnlyItems(forLocalArtist: name) { [matches] in matches[$0.trackID] != nil }
+    }
+
     /// 收錄這首歌的播放列表，依側欄順序
     func playlists(containing trackID: String) -> [MusicPlaylist] {
         playlists.playlists.filter { playlist in playlist.entries.contains { $0.trackID == trackID } }
@@ -385,6 +440,48 @@ final class AppModel: ObservableObject {
         let key = SearchText.normalize(entry.title + "\n" + entry.artist + "\n" + entry.album)
         entrySearchKeys[entry.trackID] = key
         return key
+    }
+
+    private func groupKey(_ id: String, _ text: String) -> String {
+        if let cached = groupSearchKeys[id], cached.text == text { return cached.key }
+        let key = SearchText.normalize(text)
+        groupSearchKeys[id] = (text, key)
+        return key
+    }
+
+    /// 頁面內搜尋：每個詞都要出現在專輯名或歌手裡；沒有詞就原樣回傳
+    func searching(_ albums: [AlbumGroup], _ query: String) -> [AlbumGroup] {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.isEmpty else { return albums }
+        return albums.filter { album in
+            let key = groupKey("a:" + album.id, album.title + "\n" + album.artist)
+            return tokens.allSatisfy(key.contains)
+        }
+    }
+
+    func searching(_ artists: [ArtistGroup], _ query: String) -> [ArtistGroup] {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.isEmpty else { return artists }
+        return artists.filter { artist in
+            let key = groupKey("r:" + artist.id, artist.name)
+            return tokens.allSatisfy(key.contains)
+        }
+    }
+
+    func searching(_ groups: [CategoryGroup], _ query: String) -> [CategoryGroup] {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.isEmpty else { return groups }
+        return groups.filter { group in
+            let key = groupKey("c:" + group.id, group.name)
+            return tokens.allSatisfy(key.contains)
+        }
+    }
+
+    /// LibraryTrack.searchKey 已經正規化（標題、歌手、專輯）
+    func searching(_ tracks: [LibraryTrack], _ query: String) -> [LibraryTrack] {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.isEmpty else { return tracks }
+        return tracks.filter { track in tokens.allSatisfy(track.searchKey.contains) }
     }
 
     func isFavorite(_ item: QueueItem) -> Bool {
@@ -462,6 +559,32 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 跨播放列表的歌曲清單，例如某位歌手的所有歌。每首歌各自依所在播放列表的來源設定決定走本地或串流，
+    /// 播放時仍然用那首歌所在的播放列表去找（Music 腳本需要播放列表與歌曲 ID）
+    func play(streamItems items: [StreamIndex.Item], from start: StreamIndex.Item? = nil, shuffled: Bool = false) {
+        var queue = [QueueItem]()
+        var startIndex = 0
+        for item in items {
+            if item.id == start?.id { startIndex = queue.count }
+            queue += queueItems([item.entry], in: item.playlist)
+        }
+        guard !queue.isEmpty else { return }
+        if shuffled {
+            player.play(items: queue.shuffled(), startIndex: 0)
+        }
+        else {
+            player.play(items: queue, startIndex: min(startIndex, queue.count - 1))
+        }
+    }
+
+    func playNext(streamItems items: [StreamIndex.Item]) {
+        player.playNext(items.flatMap { queueItems([$0.entry], in: $0.playlist) })
+    }
+
+    func enqueue(streamItems items: [StreamIndex.Item]) {
+        player.enqueue(items.flatMap { queueItems([$0.entry], in: $0.playlist) })
+    }
+
     func play(tracks: [LibraryTrack], from track: LibraryTrack? = nil, shuffled: Bool = false) {
         let items = (shuffled ? tracks.shuffled() : tracks).map { QueueItem(track: $0) }
         let index = track.flatMap { tracks.firstIndex(of: $0) } ?? 0
@@ -519,6 +642,24 @@ final class AppModel: ObservableObject {
             else { self.player.noteMusicRestarted() }
         }
     }
+
+    /// 只讀一個檔案（沒有索引時列出資料夾），不掃描。權限被拒才顯示提示，拿到權限就收起來
+    private func checkFolderAccess() {
+        let path = library.tracks.first?.path
+        let folders = library.folders
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let denied = FolderAccess.isDenied(filePath: path, folders: folders)
+            DispatchQueue.main.async { self?.folderAccessDenied = denied }
+        }
+    }
+
+    func dismissFolderAccess() {
+        folderAccessDenied = false
+    }
+
+    #if DEBUG
+    func injectPreviewNoAccess() { folderAccessDenied = true }
+    #endif
 
     func dismissStall() {
         stallMonitor.dismiss()
@@ -750,13 +891,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func updateSampling(isMusicPlaying: Bool, isEnabled: Bool) {
-        guard isEnabled else { return sampleMonitor.stop() }
+    private func updateSampling(isMusicPlaying: Bool) {
+        let verifies = settings.verifiesStreamSamples
+        // 驗證關閉但 VU 錶開著時，tap 只用來量音量
+        guard verifies || settings.showsVUMeter else { return sampleMonitor.stop() }
         guard isMusicPlaying else { return sampleMonitor.stopSoon() }
         // 橋接時 Music 輸出到 Bridge，要在那裡聽
         let device = StreamBridgeClient.isActive ? StreamBridgeConstants.bridgeUID : routing.currentUID
         guard !BitPerfectClient.isExclusive, let uid = device else { return }
-        sampleMonitor.start(deviceUID: uid)
+        sampleMonitor.start(deviceUID: uid, verifies: verifies)
+        guard verifies else { return }
         sampleMonitor.beginTrack(id: streamTrackID)
         configureSampling(for: rateMatcher?.currentTrackFormat)
     }
@@ -803,12 +947,26 @@ final class AppModel: ObservableObject {
             let musicAlbums = MusicRecents.allAlbums(from: musicLibrary)
             index.recentMusic = Array(musicAlbums.prefix(MusicRecents.albumLimit))
             index.musicAlbumsByTrack = MusicRecents.albumsByTrack(musicAlbums)
+            let tracksByPath = Dictionary(tracks.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+            let aliases = ArtistAliases.learn(from: resolution.apple.compactMap { path, entry in tracksByPath[path].map { (entry, $0) } })
+            let streamIndex = StreamIndex.build(playlists: playlists, localArtists: index.artists, musicAlbums: musicAlbums, aliases: aliases)
             suggestionCache.update(entries: entries, tracks: tracks)
             let suggester = suggestionCache.suggester
             let favoriteTrackIDs = Set(entries.filter { $0.isFavorite == true }.map(\.trackID))
             let scores = suggestionCache.scores(for: index.unmatchedTracks)
             let duplicates = MatchResolver.duplicates(in: index.unmatchedTracks, scores: scores, suggester: suggester,
                                                       matches: resolution.matches)
+            // 沒有任何候選的歸到「僅本地」，未匹配頁只留下需要校閱的
+            let localOnly = MatchResolver.localOnly(in: index.unmatchedTracks + index.localOnlyTracks, scores: scores,
+                                                    duplicates: duplicates, decisions: decisions,
+                                                    hasMusicLibrary: !entries.isEmpty)
+            let localOnlyPaths = Set(localOnly.map(\.path))
+            if !localOnlyPaths.isEmpty {
+                index.unmatchedTracks = index.unmatchedTracks.filter { !localOnlyPaths.contains($0.path) }
+                index.unmatchedAlbums = LibraryBrowser.albums(from: index.unmatchedTracks, addedAt: addedAt,
+                                                              apple: resolution.apple, merges: merges.lookup)
+            }
+            let localOnlyAlbums = LibraryBrowser.albums(from: localOnly, addedAt: addedAt, apple: resolution.apple, merges: merges.lookup)
             DispatchQueue.main.async {
                 guard let self, self.matchToken == token else { return }
                 self.matches = resolution.matches
@@ -817,9 +975,12 @@ final class AppModel: ObservableObject {
                 self.appleEntries = resolution.apple
                 self.libraryCoverage = coverage
                 self.index = index
+                self.streamIndex = streamIndex
                 self.suggester = suggester
                 self.reviewScores = scores
                 self.duplicates = duplicates
+                self.localOnlyTracks = localOnly
+                self.localOnlyAlbums = localOnlyAlbums
                 self.isMatching = false
             }
         }
@@ -876,4 +1037,15 @@ final class InertStreamTransport: StreamTransport {
     func pauseIfPlaying(completion: @escaping () -> Void) { completion() }
     func seek(to seconds: TimeInterval) {}
     func setPositionPolling(_ enabled: Bool) {}
+}
+
+/// Debug 預覽用：LC_PREVIEW_QUERY 可以預先填入頁內搜尋框。正式版永遠是空的
+enum PreviewQuery {
+    static var initial: String {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["LC_PREVIEW_QUERY"] ?? ""
+        #else
+        return ""
+        #endif
+    }
 }

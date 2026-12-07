@@ -13,24 +13,20 @@ struct NowPlayingBar: View {
     var leadingInset: CGFloat = 0
 
     private static let height: CGFloat = 96
-    /// 兩側一樣寬，中間的資訊欄才會在正中央
-    private static let sideWidth: CGFloat = 150
 
     var body: some View {
-        HStack(spacing: 18) {
+        NowPlayingBarLayout(gap: 18) {
             TransportControls()
-                .frame(width: Self.sideWidth, alignment: .leading)
             NowPlayingDisplay()
-                .frame(minWidth: 300, maxWidth: 780)
-                .frame(maxWidth: .infinity)
             HStack(spacing: 14) {
+                SignalStatus()
                 VolumeControl()
                 Button {
                     showsQueue.toggle()
                 } label: {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(showsQueue ? Color.primary : Color.secondary)
+                        .foregroundStyle(showsQueue ? Theme.ink : Theme.secondaryInk)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
@@ -38,7 +34,6 @@ struct NowPlayingBar: View {
                 .help("待播清單")
                 .accessibilityLabel("待播清單")
             }
-            .frame(width: Self.sideWidth, alignment: .trailing)
         }
         .padding(.leading, 18 + leadingInset)
         .padding(.trailing, 14)
@@ -48,6 +43,37 @@ struct NowPlayingBar: View {
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
         }
+    }
+}
+
+/// 播放列的版面：左右兩組各取自然寬度，中間的 LCD 盡量落在播放列正中央，
+/// 與任一側相撞時就貼著那一側往另一邊讓開（至少留 `gap`）
+private struct NowPlayingBarLayout: Layout {
+    var gap: CGFloat
+    private static let maxDisplayWidth: CGFloat = 1080
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 900, height: proposal.height ?? 96)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let left = subviews[0].sizeThatFits(.unspecified)
+        let right = subviews[2].sizeThatFits(.unspecified)
+        let space = max(0, bounds.width - left.width - right.width - gap * 2)
+        let displayWidth = min(Self.maxDisplayWidth, space)
+
+        let minX = left.width + gap
+        let maxX = bounds.width - right.width - gap - displayWidth
+        let centred = (bounds.width - displayWidth) / 2
+        let displayX = min(max(centred, minX), max(minX, maxX))
+
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: left.width, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.minX + displayX, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: displayWidth, height: bounds.height))
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                          proposal: ProposedViewSize(width: right.width, height: bounds.height))
     }
 }
 
@@ -62,7 +88,7 @@ struct TransportControls: View {
                 player.repeatMode = player.repeatMode.next
             } label: {
                 Image(systemName: player.repeatMode.symbol)
-                    .foregroundStyle(player.repeatMode == .off ? Color.secondary : Color.primary)
+                    .foregroundStyle(player.repeatMode == .off ? Theme.secondaryInk : Theme.ink)
                     .font(.system(size: 13))
             }
             .help("重複播放")
@@ -104,9 +130,11 @@ struct NowPlayingDisplay: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
-    @State private var showsSignalPath = false
+    @State private var width: CGFloat = 0
 
     private static let height: CGFloat = 80
+    /// 太窄時文字會被擠壞，VU 錶就不顯示
+    private static let minimumWidthForVU: CGFloat = 600
 
     var body: some View {
         HStack(spacing: 0) {
@@ -115,23 +143,23 @@ struct NowPlayingDisplay: View {
                     .overlay {
                         if player.status == .preparing { ProgressView().controlSize(.small) }
                     }
-                VStack(spacing: 3) {
+                VStack(spacing: 5) {
                     HStack(spacing: 5) {
                         if model.isFavorite(item) { FavoriteStar(size: 10) }
                         Text(item.title)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .lineLimit(1)
                     }
                     Text(subtitle(for: item))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    signalButton(for: item)
                     PlaybackProgress()
-                        .padding(.top, 1)
+                        .padding(.top, 3)
                 }
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity)
+                LCDVUSlot(isWideEnough: width >= Self.minimumWidthForVU)
             }
             else {
                 Image(systemName: "music.note")
@@ -142,7 +170,8 @@ struct NowPlayingDisplay: View {
         }
         .frame(height: Self.height)
         .frame(maxWidth: .infinity)
-        .background(Color.primary.opacity(0.055))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(Theme.ink.opacity(0.055))
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
@@ -156,63 +185,53 @@ struct NowPlayingDisplay: View {
         if let message = player.message { return message }
         return [item.artist, item.album].filter { !$0.isEmpty }.joined(separator: " — ")
     }
+}
 
-    private var qualityText: String {
-        if player.activeRoute == .local, let format = player.sourceFormat {
-            return Format.quality(rate: format.sampleRate, bits: format.bitsPerSample)
-        }
-        if let format = model.streamFormat {
-            return Format.quality(rate: format.sampleRate, bits: format.bitDepth)
-        }
-        return String(localized: "規格未知")
-    }
+/// LCD 右側的 VU 錶。獨立成一個視圖，響度資料備妥時只有這裡重算。
+/// 本地歌曲先把位置留下來，資料備妥後才不會把文字擠開
+struct LCDVUSlot: View {
+    var isWideEnough = true
+    var scale: CGFloat = 1
+    var trailingPadding: CGFloat = 12
 
-    /// 點一下展開完整的訊號路徑
-    private func signalButton(for item: QueueItem) -> some View {
-        Button {
-            showsSignalPath.toggle()
-        } label: {
-            HStack(spacing: 7) {
-                RouteChip(route: item.route)
-                Text(qualityText)
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-                Text("·")
-                    .foregroundStyle(.tertiary)
-                Text(model.outputDeviceName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if item.route == .local, model.isDeviceAttenuated {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.orange)
-                        .accessibilityLabel("DAC 音量未達 100%")
+    @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject private var loudness = LoudnessStore.shared
+
+    var body: some View {
+        if isWideEnough, settings.showsVUMeter, let item = player.currentItem {
+            Group {
+                if isLive(item) {
+                    // 沒有錄音權限收不到聲音，就不顯示
+                    if model.streamSampling != .noAudio { StereoVUMeter(source: .live, scale: scale, reference: settings.vuReference) }
                 }
-                if item.route == .appleMusic, let warning = model.streamWarning {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.orange)
-                        .help(warning)
-                        .accessibilityLabel(warning)
+                else if item.route == .local, let path = item.local?.path {
+                    if let profile = loudness.profile(for: path) {
+                        StereoVUMeter(source: .profile(profile), scale: scale, reference: settings.vuReference).id(profile.id)
+                    }
+                    else {
+                        Color.clear
+                    }
                 }
             }
+            .frame(width: StereoVUMeter.size.width * scale, height: StereoVUMeter.size.height * scale)
+            .padding(.trailing, trailingPadding)
         }
-        .buttonStyle(.plain)
-        .help("訊號路徑")
-        .accessibilityLabel("訊號路徑")
-        .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(qualityText)，\(model.outputDeviceName)")
-        .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
-            SignalPathView()
-        }
+    }
+
+    private func isLive(_ item: QueueItem) -> Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["LC_PREVIEW_VULIVE"] != nil { return true }
+        #endif
+        return item.route == .appleMusic
     }
 }
 
 /// 正在播放的歌曲的右鍵選單，播放列與播放視窗共用
 struct NowPlayingMenu: View {
     @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
 
@@ -223,12 +242,22 @@ struct NowPlayingMenu: View {
                 navigation.open(.album(album))
             }
         }
-        if let album = player.currentItem?.stream.flatMap({ model.musicAlbum(forTrackID: $0.trackID) }) {
+        if let album = player.currentItem?.stream.flatMap({ model.musicAlbum(forTrackID: $0.trackID) })
+            ?? player.currentItem?.local.flatMap(model.musicAlbum(for:)) {
             Button("前往 Apple Music 專輯") {
                 navigation.showsPlayer = false
                 navigation.open(.musicAlbum(album))
             }
         }
+        Divider()
+        Toggle("顯示響度波形", isOn: $settings.showsWaveform)
+        Toggle("顯示 VU 錶", isOn: $settings.showsVUMeter)
+        Picker("VU 錶基準", selection: $settings.vuReference) {
+            ForEach(VUReference.allChoices) { choice in
+                Text(choice.title).tag(choice)
+            }
+        }
+        .disabled(!settings.showsVUMeter)
     }
 }
 
@@ -244,6 +273,113 @@ struct FavoriteStar: View {
     }
 }
 
+/// 播放列右側、音量旁的訊號摘要：第一行是本地／串流與取樣規格，第二行是輸出裝置。
+/// 點一下展開完整的訊號路徑。內容改變才重算，播放位置更新不會影響這裡
+struct SignalStatus: View {
+    @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var model: AppModel
+    @State private var showsSignalPath = false
+    @State private var isHovering = false
+
+    private var quality: String {
+        if player.activeRoute == .local, let format = player.sourceFormat {
+            return Format.quality(rate: format.sampleRate, bits: format.bitsPerSample)
+        }
+        if let format = model.streamFormat {
+            return Format.quality(rate: format.sampleRate, bits: format.bitDepth)
+        }
+        return String(localized: "規格未知")
+    }
+
+    var body: some View {
+        if let item = player.currentItem {
+            let content = SignalStatusLabel(
+                route: item.route,
+                quality: quality,
+                device: model.outputDeviceName,
+                attenuated: item.route == .local && model.isDeviceAttenuated,
+                streamWarning: item.route == .appleMusic ? model.streamWarning : nil
+            )
+            HStack(spacing: 10) {
+            Button {
+                showsSignalPath.toggle()
+            } label: {
+                content.equatable()
+                    .padding(.horizontal, 8)
+                    .frame(height: 40)
+                .background(Theme.ink.opacity(isHovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .help("訊號路徑")
+            .accessibilityLabel("訊號路徑")
+            .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(quality)，\(model.outputDeviceName)")
+            .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
+                SignalPathView()
+            }
+            Rectangle()
+                .fill(Theme.ink.opacity(0.14))
+                .frame(width: 1, height: 26)
+            }
+        }
+    }
+}
+
+private struct SignalStatusLabel: View, Equatable {
+    let route: PlaybackRoute
+    let quality: String
+    let device: String
+    let attenuated: Bool
+    let streamWarning: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(route == .local ? Theme.accent : Color.clear)
+                        .strokeBorder(route == .local ? Color.clear : Theme.secondaryInk, lineWidth: 1)
+                        .frame(width: 6, height: 6)
+                    Text(route == .local ? "本地" : "串流")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(route == .local ? .primary : .secondary)
+                }
+                Text(quality)
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            HStack(spacing: 4) {
+                Text(device)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if attenuated {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.orange)
+                        .help("DAC 音量未達 100%")
+                        .accessibilityLabel("DAC 音量未達 100%")
+                }
+                if let streamWarning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.orange)
+                        .help(streamWarning)
+                        .accessibilityLabel(streamWarning)
+                }
+            }
+        }
+        .frame(maxWidth: 165, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 struct RouteChip: View {
     let route: PlaybackRoute
 
@@ -251,7 +387,7 @@ struct RouteChip: View {
         HStack(spacing: 4) {
             Circle()
                 .fill(route == .local ? Theme.accent : Color.clear)
-                .strokeBorder(route == .local ? Color.clear : Color.secondary, lineWidth: 1)
+                .strokeBorder(route == .local ? Color.clear : Theme.secondaryInk, lineWidth: 1)
                 .frame(width: 6, height: 6)
             Text(route == .local ? "本地" : "串流")
                 .font(.system(size: 10.5, weight: .semibold))
@@ -259,7 +395,7 @@ struct RouteChip: View {
         }
         .padding(.horizontal, 7)
         .frame(height: 18)
-        .background(Color.primary.opacity(0.07), in: Capsule())
+        .background(Theme.ink.opacity(0.07), in: Capsule())
     }
 }
 
@@ -281,24 +417,55 @@ struct PlaybackProgress: View {
     }
 }
 
-/// 進度線，懸停時變粗，可拖曳
+/// 波形的長條資料依寬度重新取樣，換歌或改變寬度才重算
+private final class EnvelopeCache {
+    private var key: (id: UUID, bars: Int)?
+    private var values = [Float]()
+
+    func bars(for profile: LoudnessProfile, count: Int) -> [Float] {
+        if let key, key.id == profile.id, key.bars == count { return values }
+        values = profile.envelope(bars: count)
+        key = (profile.id, count)
+        return values
+    }
+}
+
+/// 進度條，可拖曳。本地歌曲且響度資料備妥時畫成響度波形，否則是細線，懸停時變粗
 struct Scrubber: View {
+    /// 波形的高度；細線模式固定 10
+    var waveformHeight: CGFloat = 14
+
     @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var settings: AppSettings
+    @ObservedObject private var loudness = LoudnessStore.shared
     @State private var dragFraction: Double?
     @State private var isHovering = false
+    @State private var envelopes = EnvelopeCache()
+    @Environment(\.displayScale) private var displayScale
+
+    private static let barPitch: CGFloat = 3
+    private static let barWidth: CGFloat = 2
+
+    private var localPath: String? {
+        guard let item = player.currentItem, item.route == .local else { return nil }
+        return item.local?.path
+    }
+
+    /// 分析還沒完成時也先留好波形的高度，完成後版面才不會跳動
+    private var reservesWaveform: Bool { settings.showsWaveform && localPath != nil }
 
     var body: some View {
+        let profile = settings.showsWaveform ? loudness.profile(for: localPath) : nil
         GeometryReader { geometry in
-            let fraction = dragFraction ?? (clock.duration > 0 ? min(1, clock.elapsed / clock.duration) : 0)
             ZStack(alignment: .leading) {
                 Color.clear.contentShape(Rectangle())
-                Capsule()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(height: isHovering ? 5 : 3)
-                Capsule()
-                    .fill(Color.primary.opacity(0.7))
-                    .frame(width: geometry.size.width * fraction, height: isHovering ? 5 : 3)
+                if let profile {
+                    waveform(profile)
+                }
+                else {
+                    line(width: geometry.size.width)
+                }
             }
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -310,9 +477,50 @@ struct Scrubber: View {
                     }
             )
         }
-        .frame(height: 10)
+        .frame(height: reservesWaveform ? waveformHeight : 10)
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
+    }
+
+    private func line(width: CGFloat) -> some View {
+        let fraction = dragFraction ?? (clock.duration > 0 ? min(1, clock.elapsed / clock.duration) : 0)
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Theme.ink.opacity(0.12))
+                .frame(height: isHovering ? 5 : 3)
+            Capsule()
+                .fill(Theme.ink.opacity(0.7))
+                .frame(width: width * fraction, height: isHovering ? 5 : 3)
+        }
+    }
+
+    private func waveform(_ profile: LoudnessProfile) -> some View {
+        InterpolatedPlayback(minimumInterval: 1.0 / 30) { position, _, _ in
+            Canvas { context, size in
+                let count = max(1, Int(size.width / Self.barPitch))
+                let bars = envelopes.bars(for: profile, count: count)
+                let fraction = dragFraction ?? (clock.duration > 0 ? min(1, position / clock.duration) : 0)
+                // 懸停時長條長高。直接改高度重畫，不用 scaleEffect（那會把畫好的點陣圖拉伸，長條邊緣變糊）
+                let grow: CGFloat = isHovering || dragFraction != nil ? 1 : 0.82
+                // 對齊螢幕像素，2 pt 寬的長條才不會跨在兩個像素之間而發虛
+                func snap(_ value: CGFloat) -> CGFloat { (value * displayScale).rounded() / displayScale }
+                var played = Path()
+                var unplayed = Path()
+                for (index, level) in bars.enumerated() {
+                    let height = snap(max(2, CGFloat(level) * size.height * grow))
+                    let center = (CGFloat(index) + 0.5) * size.width / CGFloat(count)
+                    let rect = CGRect(x: snap(center - Self.barWidth / 2), y: snap((size.height - height) / 2), width: Self.barWidth, height: height)
+                    let bar = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2)
+                    if center / size.width <= fraction { played.addPath(bar) } else { unplayed.addPath(bar) }
+                }
+                context.fill(unplayed, with: .color(Theme.ink.opacity(0.2)))
+                context.fill(played, with: .color(Theme.ink.opacity(0.75)))
+                if isHovering || dragFraction != nil {
+                    let x = size.width * fraction
+                    context.fill(Path(CGRect(x: snap(x - 0.5), y: 0, width: 1, height: size.height)), with: .color(Theme.ink.opacity(0.9)))
+                }
+            }
+        }
     }
 }
 
@@ -398,7 +606,7 @@ struct SignalPathView: View {
             if row.state != .unknown {
                 Image(systemName: row.state == .ok ? "checkmark" : "exclamationmark.triangle.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(row.state == .ok ? Color.secondary : Color.orange)
+                    .foregroundStyle(row.state == .ok ? Theme.secondaryInk : Color.orange)
             }
         }
         .font(.system(size: 12))

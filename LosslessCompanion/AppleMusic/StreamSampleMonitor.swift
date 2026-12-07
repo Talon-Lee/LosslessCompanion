@@ -91,6 +91,11 @@ final class MusicProcessTap {
         if nextSampleTime >= 0, abs(now - nextSampleTime) > 0.5 { gapCount.add(1, ordering: .relaxed) }
         nextSampleTime = now + Double(samples / 2)
 
+        // VU 錶：只算平方和，不配置記憶體、不加阻塞鎖
+        let frames = samples / 2
+        let sums = LevelMath.sumsOfSquares(interleaved: data.assumingMemoryBound(to: Float.self), frames: frames, channels: 2)
+        LiveLevelMeter.accumulator.record(left: sums.left, right: sums.right, frames: frames)
+
         // 環形緩衝裝的是 Int32，這裡只借用它的位元
         if !ring.write(data.assumingMemoryBound(to: Int32.self), count: samples) {
             gapCount.add(1, ordering: .relaxed)
@@ -190,15 +195,32 @@ final class StreamSampleMonitor {
     private var gapsAtStart = 0
     private var runningSince: Date?
     private var hasReceivedAudio = false
+    private var verifies = true
 
     init(store: StreamFingerprintStore = StreamFingerprintStore()) {
         self.store = store
     }
 
-    func start(deviceUID: String) {
+    /// verifies 為 false 時 tap 只供 VU 錶使用：樣本直接丟棄，不分析、不回報狀態
+    func start(deviceUID: String, verifies: Bool = true) {
         queue.async { [self] in
             pendingStop?.cancel()
             pendingStop = nil
+            if verifies != self.verifies {
+                self.verifies = verifies
+                if verifies {
+                    // 重新開始驗證：下一個 beginTrack 要能生效
+                    trackID = nil
+                    discardsSamples = false
+                }
+                else {
+                    analyzer = nil
+                    trackID = nil
+                    waitingSince = nil
+                    discardsSamples = true
+                    publish(.off)
+                }
+            }
             // Music 重開後是新的程序，舊的 tap 收不到東西
             if self.deviceUID != deviceUID || tap?.musicPID != MusicProcessTap.musicApp?.processIdentifier { stopTap() }
             self.deviceUID = deviceUID
@@ -236,7 +258,7 @@ final class StreamSampleMonitor {
     /// 換歌：規格還沒出來之前，樣本先留在環形緩衝裡
     func beginTrack(id: String?) {
         queue.async { [self] in
-            guard id != trackID else { return }
+            guard verifies, id != trackID else { return }
             let finished = analyzer
             let finishedID = trackID
             analyzer = nil
@@ -267,7 +289,7 @@ final class StreamSampleMonitor {
     /// source 是對應的本地檔，已確認規格相同才傳入
     func setFormat(_ format: StreamFormat, reference: StreamReferenceState, makeSource: (() -> StreamReferenceSource?)?) {
         queue.async { [self] in
-            guard analyzer == nil || analyzedFormat != format else { return }
+            guard verifies, analyzer == nil || analyzedFormat != format else { return }
             waitingSince = nil
             analyzer = nil
             guard format.isLossless else {
@@ -313,6 +335,7 @@ final class StreamSampleMonitor {
         timer = nil
         tap?.stop()
         tap = nil
+        LiveLevelMeter.accumulator.reset()
     }
 
     private func tick() {
@@ -323,7 +346,7 @@ final class StreamSampleMonitor {
         }
         // 規格還沒到時讓樣本留在緩衝裡
         if analyzer != nil || discardsSamples { drain() }
-        watchForNoAudio()
+        if verifies { watchForNoAudio() }
     }
 
     private func rebuildIfRateChanged() {

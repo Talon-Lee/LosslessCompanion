@@ -22,6 +22,8 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var outputPath: OutputPath?
     @Published private(set) var lastVerification: TrackVerification?
     @Published private(set) var message: String?
+    /// 本地播放因為沒有資料夾讀取權限而失敗（照常改用串流，另外通知 App 顯示提示）
+    var onFolderAccessDenied: (() -> Void)?
     @Published var repeatMode = RepeatMode.off
 
     let clock = PlaybackClock()
@@ -71,6 +73,9 @@ final class PlaybackCoordinator: ObservableObject {
     private var listenedTime: TimeInterval = 0
     private var lastPosition: TimeInterval?
     private var hasCountedPlay = false
+    /// 換取樣率時橋接暫停了 Music：這段時間它的暫停與播放通知都是我們自己造成的
+    private var isHoldingMusic = false
+    private var holdWasOurs = false
 
     /// 超過這個時間按「上一首」會回到歌曲開頭
     private static let restartThreshold: TimeInterval = 3
@@ -258,6 +263,23 @@ final class PlaybackCoordinator: ObservableObject {
         if status == .idle { message = String(localized: "Apple Music 的輸出卡住了，已重新開啟，請再播放一次") }
     }
 
+    /// 橋接換取樣率期間 Music 被暫停（見 StreamRateMatcher）。暫停通知不能當成使用者的操作
+    func setRateSwitchHold(_ active: Bool) {
+        isHoldingMusic = active
+        if active {
+            holdWasOurs = musicActive
+        }
+        else {
+            ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
+        }
+    }
+
+    /// 暫停期間使用者按了暫停或停止，就不能擅自接回；Music 不是由這裡在播時照常接回
+    var canResumeAfterRateSwitch: Bool {
+        guard holdWasOurs else { return true }
+        return musicActive && status != .paused && status != .idle
+    }
+
     func stop() {
         generation &+= 1
         cancelTimers()
@@ -348,7 +370,7 @@ final class PlaybackCoordinator: ObservableObject {
                 guard let self, self.generation == token else { return }
                 if let error {
                     self.engineActive = false
-                    self.handleLocalFailure(error.localizedDescription)
+                    self.handleLocalFailure(error.localizedDescription, deniedAccess: Self.isFolderAccessDenied(error))
                 }
                 else {
                     self.status = .playing
@@ -500,14 +522,22 @@ final class PlaybackCoordinator: ObservableObject {
     // MARK: - Failures
 
     /// 本地失敗時，同一首有串流可用就改走串流，音樂不中斷
-    private func handleLocalFailure(_ reason: String) {
+    private func handleLocalFailure(_ reason: String, deniedAccess: Bool = false) {
+        if deniedAccess { onFolderAccessDenied?() }
         guard let index = currentIndex, let fallback = streamFallback(at: index) else {
             reset(message: reason)
             return
         }
         queue[index] = fallback
         start(at: index)
-        message = String(localized: "本地播放失敗，改用 Apple Music：\(reason)")
+        message = deniedAccess
+            ? String(localized: "沒有讀取音樂資料夾的權限，改用 Apple Music")
+            : String(localized: "本地播放失敗，改用 Apple Music：\(reason)")
+    }
+
+    private static func isFolderAccessDenied(_ error: Error) -> Bool {
+        if case BitPerfectError.noFolderAccess = error { return true }
+        return false
     }
 
     private func streamFallback(at index: Int) -> QueueItem? {
@@ -563,14 +593,14 @@ final class PlaybackCoordinator: ObservableObject {
         local.onInterrupted = { [weak self] reason in
             guard let self, self.engineActive else { return }
             self.engineActive = false
-            self.handleLocalFailure(reason)
+            self.handleLocalFailure(reason, deniedAccess: reason == BitPerfectError.noFolderAccess.errorDescription)
         }
         stream.onEvent = { [weak self] event in self?.handleStream(event) }
         stream.onProgress = { [weak self] position, trackID in self?.handleProgress(position, trackID: trackID) }
     }
 
     private func handleStream(_ event: StreamEvent) {
-        guard now() >= ignoreMusicUntil else { return }
+        guard now() >= ignoreMusicUntil, !isHoldingMusic else { return }
 
         // 本地播放期間使用者回到 Music 按播放，就把 DAC 交還給它
         if engineActive {

@@ -175,6 +175,16 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(stuck, 1)
     }
 
+    func testSeekByClampsToTrackBounds() {
+        startStream([streamItem("a", trackID: "A", seconds: 200)])
+        stream.onProgress?(5, "A")
+        player.seek(by: -10)
+        stream.onProgress?(195, "A")
+        player.seek(by: 10)
+
+        XCTAssertEqual(stream.seeks, [0, 200])
+    }
+
     func testRestartReturnsToThePositionOnceMusicIsReallyPlaying() {
         startStream([streamItem("a", trackID: "A")])
         stream.onProgress?(30, "A")
@@ -502,6 +512,34 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(player.status, .paused)
         XCTAssertEqual(timers.last?.item.isCancelled, true)
         XCTAssertEqual(stream.played.count, 1)
+    }
+
+    /// 換取樣率時橋接暫停 Music，暫停通知不能被當成使用者按了暫停
+    func testRateSwitchHoldIgnoresMusicPauseNotifications() {
+        startStream([streamItem("a", trackID: "A", seconds: 100), streamItem("b", trackID: "B")])
+        stream.onProgress?(2, "A")
+
+        player.setRateSwitchHold(true)
+        stream.onEvent?(.paused(trackID: "A"))
+        stream.onEvent?(.stopped)
+
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertTrue(player.canResumeAfterRateSwitch)
+    }
+
+    func testRateSwitchDoesNotResumeAfterTheUserPaused() {
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(2, "A")
+
+        player.setRateSwitchHold(true)
+        player.togglePause()
+
+        XCTAssertFalse(player.canResumeAfterRateSwitch)
+    }
+
+    func testRateSwitchResumesMusicThatTheQueueDoesNotControl() {
+        player.setRateSwitchHold(true)
+        XCTAssertTrue(player.canResumeAfterRateSwitch)
     }
 
     func testAutoplayTrackNearEndMovesToNextItem() {
@@ -1237,5 +1275,21 @@ final class PlaylistCoverageTests: XCTestCase {
 
     func testEmptyLibraryHasZeroFraction() {
         XCTAssertEqual(PlaylistCoverage.library([], playlists: []) { _ in true }.fraction, 0)
+    }
+}
+
+final class PlayerShortcutTests: XCTestCase {
+    func testRepeatModeCyclesOffAllOne() {
+        XCTAssertEqual(RepeatMode.off.next, .all)
+        XCTAssertEqual(RepeatMode.all.next, .one)
+        XCTAssertEqual(RepeatMode.one.next, .off)
+    }
+
+    func testSpaceIsLeftToTextInput() {
+        XCTAssertTrue(SpaceKeyMonitor.consumesSpace(NSTextView()))
+        XCTAssertTrue(SpaceKeyMonitor.consumesSpace(NSTextField()))
+        XCTAssertTrue(SpaceKeyMonitor.consumesSpace(NSButton()))
+        XCTAssertFalse(SpaceKeyMonitor.consumesSpace(NSTableView()))
+        XCTAssertFalse(SpaceKeyMonitor.consumesSpace(nil))
     }
 }

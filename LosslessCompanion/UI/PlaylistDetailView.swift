@@ -23,6 +23,10 @@ struct PlaylistDetailView: View {
         settings.preference(for: playlist.id)
     }
 
+    private var originalSortTitle: String {
+        albumArtist == nil ? String(localized: "播放列表順序") : String(localized: "專輯順序")
+    }
+
     private var sort: Binding<TrackSort> {
         Binding(get: { settings.trackSort(for: playlist.id) },
                 set: { settings.setTrackSort($0, for: playlist.id) })
@@ -34,16 +38,20 @@ struct PlaylistDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                     header
-                    if albumArtist == nil {
-                        PlaylistSearchField(text: $query)
+                    HStack {
+                        if albumArtist == nil {
+                            PlaylistSearchField(text: $query)
+                        }
+                        Spacer(minLength: 16)
+                        TrackSortMenu(sort: sort, originalTitle: originalSortTitle)
                     }
                     if entries.isEmpty, !query.isEmpty {
                         ContentUnavailableView.search(text: query)
                             .frame(maxWidth: .infinity)
                     }
                     else {
-                        TrackListView(rows: rows(entries), sort: sort,
-                                      originalSortTitle: albumArtist == nil ? String(localized: "播放列表順序") : String(localized: "專輯順序"),
+                        TrackListView(rows: rows(entries), showsSortMenu: false, sort: sort,
+                                      originalSortTitle: originalSortTitle,
                                       highlightedID: highlightedID) { row in
                             play(entries[row.index])
                         } menu: { row in
@@ -56,9 +64,7 @@ struct PlaylistDetailView: View {
             .onAppear { reveal(proxy) }
             .onChange(of: navigation.revealRequest) { reveal(proxy) }
         }
-        .background(alignment: .top) {
-            ArtworkBackdrop(source: model.coverSources(for: playlist, limit: 1).first ?? .none)
-        }
+        .pageBackdrop(model.coverSources(for: playlist, limit: 1).first ?? .none)
     }
 
     private func filtered(_ entries: [MusicPlaylistEntry]) -> [MusicPlaylistEntry] {
@@ -95,9 +101,15 @@ struct PlaylistDetailView: View {
         return DetailHeader(title: playlist.name) {
             PlaylistCover(sources: model.coverSources(for: playlist), side: Theme.coverSide)
         } details: {
-            Text(albumArtist ?? (playlist.isSubscription ? String(localized: "Apple Music 精選") : String(localized: "Apple Music 播放列表")))
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.secondary)
+            // Apple Music 專輯頁的歌手名稱可以點，和本地專輯頁一樣前往歌手頁
+            if let albumArtist {
+                ArtistLink(name: albumArtist, font: .system(size: 15, weight: .medium))
+            }
+            else {
+                Text(playlist.isSubscription ? String(localized: "Apple Music 精選") : String(localized: "Apple Music 播放列表"))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
             Text("\(playlist.entries.count) 首歌曲，\(Format.longDuration(playlist.totalDuration))")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
@@ -126,14 +138,32 @@ struct PlaylistDetailView: View {
     }
 
     private var routePicker: some View {
-        Picker("播放來源", selection: Binding(get: { preference }, set: { settings.setPreference($0, for: playlist.id) })) {
-            ForEach(RoutePreference.allCases) { option in
-                Text(option.title).tag(option)
+        Menu {
+            Picker("播放來源", selection: Binding(get: { preference }, set: { settings.setPreference($0, for: playlist.id) })) {
+                ForEach(RoutePreference.allCases) { option in
+                    Text(option.title).tag(option)
+                }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                Text(preference.title)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .secondaryPillSurface()
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
+        .help("播放來源")
+        .accessibilityLabel("播放來源")
     }
 
     private func rows(_ entries: [MusicPlaylistEntry]) -> [TrackRowModel] {
@@ -188,19 +218,22 @@ struct PlaylistDetailView: View {
         if let musicAlbum {
             Button("前往 Apple Music 專輯") { navigation.open(.musicAlbum(musicAlbum)) }
         }
+        Divider()
+        Button("配對本地音樂…") { navigation.matchLocal(entry) }
     }
 }
 
 /// 只篩選這張播放列表裡的歌
 struct PlaylistSearchField: View {
     @Binding var text: String
+    var prompt: LocalizedStringKey = "在播放列表中搜尋"
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-            TextField("在播放列表中搜尋", text: $text)
+            TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .onExitCommand { text = "" }
@@ -218,7 +251,7 @@ struct PlaylistSearchField: View {
         }
         .padding(.horizontal, 9)
         .frame(width: 260, height: 28)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -249,7 +282,7 @@ struct CoverageRing: View {
             // 線寬一半會超出外框，首頁放在捲動區裡會被裁掉，所以往內縮
             Circle()
                 .inset(by: Self.lineWidth / 2)
-                .stroke(Color.primary.opacity(0.1), lineWidth: Self.lineWidth)
+                .stroke(Theme.ink.opacity(0.1), lineWidth: Self.lineWidth)
             Circle()
                 .inset(by: Self.lineWidth / 2)
                 .trim(from: 0, to: shown)
@@ -301,33 +334,148 @@ private struct CoveragePercent: View, Animatable {
     }
 }
 
-/// 頁首用封面顏色淡出到視窗背景。放大極小的縮圖就有柔和的色塊，不必另外模糊
-struct ArtworkBackdrop: View {
+struct PageBackdropKey: PreferenceKey {
+    static var defaultValue: ArtworkSource? { nil }
+
+    static func reduce(value: inout ArtworkSource?, nextValue: () -> ArtworkSource?) {
+        value = value ?? nextValue()
+    }
+}
+
+extension View {
+    /// 頁首背景。子頁面由外層連返回列一起畫，這裡只回報封面
+    func pageBackdrop(_ source: ArtworkSource) -> some View {
+        modifier(PageBackdrop(source: source))
+    }
+}
+
+private struct PageBackdrop: ViewModifier {
     let source: ArtworkSource
+    @Environment(\.hostsPageBackdrop) private var isHosted
+
+    func body(content: Content) -> some View {
+        if isHosted {
+            content.preference(key: PageBackdropKey.self, value: source)
+        }
+        else {
+            content.background(alignment: .top) { ArtworkBackdrop(source: source) }
+        }
+    }
+}
+
+/// 封面取樣成 3×3 的顏色鋪成網格漸層。漸層本身沒有細節，視窗再寬也只是更舒展，不會像放大縮圖那樣拉出色塊
+struct ArtworkBackdrop: View {
+    enum Style {
+        /// 詳細頁頁首，往下淡出到視窗背景
+        case header
+        /// 播放頁整頁鋪滿
+        case fullPage
+    }
+
+    let source: ArtworkSource
+    var style: Style = .header
 
     @ObservedObject private var store = ArtworkStore.shared
-    @State private var image: NSImage?
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var palette: ArtworkPalette?
 
-    private static let thumbnailSide: CGFloat = 10
+    private static let headerHeight: CGFloat = 460
 
     var body: some View {
-        GeometryReader { geometry in
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .saturation(0.9)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .opacity(0.22)
-                    .mask {
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                    }
+        ZStack {
+            if let palette {
+                MeshGradient(width: 3, height: 3, points: ArtworkPalette.points, colors: palette.colors, colorSpace: .perceptual)
+                    .opacity(opacity)
+                    .mask { fade }
+                    .transition(.opacity)
             }
         }
-        .frame(height: 400)
+        .frame(height: style == .header ? Self.headerHeight : nil)
+        .animation(.easeInOut(duration: 0.8), value: palette)
         .allowsHitTesting(false)
         .task(id: ArtworkRequest(source: source, generation: store.generation)) {
-            image = await store.image(for: source, side: Self.thumbnailSide)
+            let image = await store.image(for: source, side: ArtworkPalette.sampleSide)
+            palette = image.flatMap(ArtworkPalette.init)
+        }
+    }
+
+    private var opacity: Double {
+        switch (style, colorScheme) {
+        case (.header, .dark): 0.5
+        case (.header, _): 0.42
+        case (.fullPage, .dark): 0.42
+        case (.fullPage, _): 0.34
+        }
+    }
+
+    @ViewBuilder private var fade: some View {
+        switch style {
+        case .header:
+            // 前段慢、後段快的淡出，頁首和清單之間看不出邊界
+            LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black.opacity(0.6), location: 0.45),
+                .init(color: .black.opacity(0.18), location: 0.75),
+                .init(color: .clear, location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+        case .fullPage:
+            Color.black
+        }
+    }
+}
+
+/// 封面九宮格的平均色。先往整體平均色拉近一些，黑白對比強的封面才不會在中間留下一塊深色
+struct ArtworkPalette: Equatable {
+    static let sampleSide: CGFloat = 64
+    /// 中心點稍微偏移，漸層看起來比較自然
+    static let points: [SIMD2<Float>] = [
+        [0, 0], [0.5, 0], [1, 0],
+        [0, 0.5], [0.54, 0.46], [1, 0.5],
+        [0, 1], [0.5, 1], [1, 1],
+    ]
+    private static let gridSide = 24
+    private static let contrast = 0.7
+    private static let saturationBoost = 1.15
+
+    let colors: [Color]
+
+    init?(_ image: NSImage) {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let side = Self.gridSide
+        let cell = side / 3
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.interpolationQuality = .high
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+
+        // 點陣緩衝區第一列是圖片頂端，順序和 points 一樣由上而下
+        var averages: [SIMD3<Double>] = []
+        for row in 0..<3 {
+            for column in 0..<3 {
+                var sum = SIMD3<Double>(repeating: 0)
+                for y in row * cell..<(row + 1) * cell {
+                    for x in column * cell..<(column + 1) * cell {
+                        let offset = (y * side + x) * 4
+                        sum += SIMD3(Double(pixels[offset]), Double(pixels[offset + 1]), Double(pixels[offset + 2]))
+                    }
+                }
+                averages.append(sum / Double(cell * cell * 255))
+            }
+        }
+        let mean = averages.reduce(SIMD3<Double>(repeating: 0), +) / Double(averages.count)
+        colors = averages.map { value in
+            let softened = mean + (value - mean) * Self.contrast
+            let color = NSColor(srgbRed: softened.x, green: softened.y, blue: softened.z, alpha: 1)
+            return Color(nsColor: NSColor(hue: color.hueComponent,
+                                          saturation: min(1, color.saturationComponent * Self.saturationBoost),
+                                          brightness: color.brightnessComponent, alpha: 1))
         }
     }
 }

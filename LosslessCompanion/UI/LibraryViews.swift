@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-private let albumGridColumns = [GridItem(.adaptive(minimum: 158, maximum: 210), spacing: 22, alignment: .top)]
+let albumGridColumns = [GridItem(.adaptive(minimum: 158, maximum: 210), spacing: 22, alignment: .topLeading)]
 
 struct AlbumCard: View {
     let album: AlbumGroup
@@ -117,7 +117,7 @@ struct HomeView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeading(title: String(localized: "最近加入的本地專輯"))
-                    AlbumGrid(albums: recentAlbums)
+                    AlbumGrid(albums: recentAlbums, fixedTileWidth: 170)
                 }
             }
             .padding(Theme.pagePadding)
@@ -164,12 +164,14 @@ struct AlbumsView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
     @State private var filter = FormatFilter.all
+    @State private var query = PreviewQuery.initial
 
     var body: some View {
-        let albums = settings.albumSort.sorted(model.albums.filter { filter.matches($0) })
+        let albums = settings.albumSort.sorted(model.searching(model.albums.filter { filter.matches($0) }, query))
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageHeader(title: String(localized: "專輯")) {
+                    PlaylistSearchField(text: $query, prompt: "在專輯中搜尋")
                     ExportPageButton(title: filter == .all ? String(localized: "全部專輯") : String(localized: "專輯 \(filter.title)"), albums: albums)
                     FormatFilterMenu(filter: $filter)
                     Menu {
@@ -187,7 +189,11 @@ struct AlbumsView: View {
                     .help("排序方式")
                     .accessibilityLabel("排序方式")
                 }
-                if albums.isEmpty && filter != .all {
+                if albums.isEmpty && !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
+                else if albums.isEmpty && filter != .all {
                     NoFormatMatches(filter: filter)
                 }
                 else if settings.albumSort == .sampleRate {
@@ -314,9 +320,12 @@ struct NoFormatMatches: View {
 
 struct AlbumGrid: View {
     let albums: [AlbumGroup]
+    /// 固定欄寬：首頁要和上面一排播放列表卡片對齊同樣的欄
+    var fixedTileWidth: CGFloat?
 
     var body: some View {
-        LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
+        LazyVGrid(columns: fixedTileWidth.map { [GridItem(.adaptive(minimum: $0, maximum: $0), spacing: 22, alignment: .topLeading)] } ?? albumGridColumns,
+                  alignment: .leading, spacing: 24) {
             ForEach(albums) { AlbumCard(album: $0) }
         }
     }
@@ -328,13 +337,16 @@ struct AlbumCollectionView: View {
     let albums: [AlbumGroup]
 
     @EnvironmentObject private var model: AppModel
+    @State private var query = PreviewQuery.initial
 
     private var tracks: [LibraryTrack] { albums.flatMap(\.tracks) }
 
     var body: some View {
+        let shown = model.searching(albums, query)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageHeader(title: title) {
+                    PlaylistSearchField(text: $query, prompt: "在專輯中搜尋")
                     ExportPageButton(title: title, albums: albums)
                 }
                 HStack(spacing: 10) {
@@ -357,7 +369,13 @@ struct AlbumCollectionView: View {
                         .foregroundStyle(.secondary)
                         .padding(.leading, 4)
                 }
-                AlbumGrid(albums: albums)
+                if shown.isEmpty, !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
+                else {
+                    AlbumGrid(albums: shown)
+                }
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -367,14 +385,23 @@ struct AlbumCollectionView: View {
 
 struct RecentlyAddedView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var query = PreviewQuery.initial
 
     var body: some View {
+        let albums = model.searching(model.index.recent, query)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageHeader(title: String(localized: "最近加入")) {
-                    ExportPageButton(title: String(localized: "最近加入"), albums: model.index.recent)
+                    PlaylistSearchField(text: $query, prompt: "在專輯中搜尋")
+                    ExportPageButton(title: String(localized: "最近加入"), albums: albums)
                 }
-                AlbumGrid(albums: model.index.recent)
+                if albums.isEmpty, !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
+                else {
+                    AlbumGrid(albums: albums)
+                }
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -462,19 +489,26 @@ struct MusicAlbumCard: View {
 
 struct CompilationsView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var query = PreviewQuery.initial
 
     var body: some View {
+        let albums = model.searching(model.index.compilations, query)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageHeader(title: String(localized: "合輯")) {
-                    ExportPageButton(title: String(localized: "合輯"), albums: model.index.compilations)
+                    PlaylistSearchField(text: $query, prompt: "在專輯中搜尋")
+                    ExportPageButton(title: String(localized: "合輯"), albums: albums)
                 }
                 if model.index.compilations.isEmpty {
                     ContentUnavailableView("沒有合輯", systemImage: "person.2")
                         .frame(maxWidth: .infinity)
                 }
+                else if albums.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
                 else {
-                    AlbumGrid(albums: model.index.compilations)
+                    AlbumGrid(albums: albums)
                 }
             }
             .padding(Theme.pagePadding)
@@ -510,7 +544,7 @@ struct GroupRow: View {
         .frame(height: 54)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear)
+                .fill(index.isMultiple(of: 2) ? Theme.ink.opacity(0.035) : .clear)
         }
         .contentShape(Rectangle())
     }
@@ -522,18 +556,30 @@ struct CategoryListView: View {
     let groups: [CategoryGroup]
     let emptyMessage: String
 
+    /// 搜尋框的提示文字，類型與作曲者不同
+    var searchPrompt: LocalizedStringKey = "在類型中搜尋"
+
+    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
+    @State private var query = PreviewQuery.initial
 
     var body: some View {
+        let shown = model.searching(groups, query)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                PageTitle(title: title)
+                PageHeader(title: title) {
+                    PlaylistSearchField(text: $query, prompt: searchPrompt)
+                }
                 if groups.isEmpty {
                     ContentUnavailableView(emptyMessage, systemImage: "music.note.list")
                         .frame(maxWidth: .infinity)
                 }
+                else if shown.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, group in
                         Button {
                             navigation.open(.category(group))
                         } label: {
@@ -562,7 +608,8 @@ struct ComposersView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        CategoryListView(title: String(localized: "作曲者"), groups: model.index.composers, emptyMessage: String(localized: "沒有作曲者資料"))
+        CategoryListView(title: String(localized: "作曲者"), groups: model.index.composers, emptyMessage: String(localized: "沒有作曲者資料"),
+                         searchPrompt: "在作曲者中搜尋")
     }
 }
 
@@ -591,6 +638,8 @@ struct UnmatchedView: View {
     @EnvironmentObject private var navigation: NavigationModel
     @State private var mode = Mode.albums
 
+    @State private var query = PreviewQuery.initial
+
     private var tracks: [LibraryTrack] { model.index.unmatchedTracks }
 
     var body: some View {
@@ -611,10 +660,14 @@ struct UnmatchedView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    if mode == .albums || mode == .tracks {
+                        PlaylistSearchField(text: $query, prompt: "在此頁搜尋")
+                    }
                     Spacer()
                     if mode == .albums {
                         ExportPageButton(title: String(localized: "未匹配專輯"), albums: model.index.unmatchedAlbums)
                     }
+                    if mode == .tracks { LocalTrackSortMenu(sortKey: Self.sortKey) }
                     Button {
                         navigation.review(model.reviewQueue)
                     } label: {
@@ -627,9 +680,13 @@ struct UnmatchedView: View {
 
                 switch mode {
                 case .albums:
-                    AlbumGrid(albums: AlbumSortKey.title.sorted(model.index.unmatchedAlbums))
+                    let albums = model.searching(model.index.unmatchedAlbums, query)
+                    if albums.isEmpty, !query.isEmpty { searchEmpty }
+                    else { AlbumGrid(albums: AlbumSortKey.title.sorted(albums)) }
                 case .tracks:
-                    LocalTrackList(tracks: tracks, sortKey: Self.sortKey)
+                    let shown = model.searching(tracks, query)
+                    if shown.isEmpty, !query.isEmpty { searchEmpty }
+                    else { LocalTrackList(tracks: shown, sortKey: Self.sortKey, showsSortMenu: false) }
                 case .duplicates:
                     DuplicateList()
                 case .reviewed:
@@ -643,6 +700,11 @@ struct UnmatchedView: View {
 
     private static let sortKey = "local.unmatched"
 
+    private var searchEmpty: some View {
+        ContentUnavailableView.search(text: query)
+            .frame(maxWidth: .infinity)
+    }
+
     private var summary: String {
         if playlists.library.isEmpty { return String(localized: "同步 Apple Music 資料庫後才能比對。請開啟 Apple Music。") }
         let suggested = model.reviewScores.keys.filter { model.duplicates[$0] == nil }.count
@@ -650,6 +712,78 @@ struct UnmatchedView: View {
         if suggested > 0 { parts.append(String(localized: "\(suggested) 首有相近的候選")) }
         if !model.duplicates.isEmpty { parts.append(String(localized: "\(model.duplicates.count) 首是重複檔案")) }
         return parts.joined(separator: String(localized: "，")) + String(localized: "。")
+    }
+}
+
+/// Apple Music 裡找不到相近歌曲的本地音樂，以及使用者標記為僅本地的歌
+struct LocalOnlyView: View {
+    @EnvironmentObject private var model: AppModel
+    @AppStorage("localOnly.viewMode") private var mode = Mode.tracks
+    @State private var query = PreviewQuery.initial
+
+    private enum Mode: String, CaseIterable, Identifiable {
+        case tracks
+        case albums
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .tracks: return String(localized: "歌曲")
+            case .albums: return String(localized: "專輯")
+            }
+        }
+    }
+
+    private var marked: [String] {
+        model.localOnlyTracks.map(\.path).filter { model.review.decisions.localOnly.contains($0) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.pageSpacing) {
+                PageTitle(title: String(localized: "僅本地"))
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Apple Music 裡找不到相近歌曲的本地音樂，以及你標記為僅本地的歌。")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if !model.localOnlyTracks.isEmpty {
+                        PlaylistSearchField(text: $query, prompt: "在此頁搜尋")
+                    }
+                    Picker("檢視方式", selection: $mode) {
+                        ForEach(Mode.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    if !marked.isEmpty {
+                        Button("取消全部標記（\(marked.count)）") { model.review.undo(marked) }
+                            .controlSize(.small)
+                    }
+                    if mode == .tracks, !model.localOnlyTracks.isEmpty { LocalTrackSortMenu(sortKey: "local.localOnly") }
+                }
+                if model.localOnlyTracks.isEmpty {
+                    ContentUnavailableView("沒有僅本地的曲目", systemImage: "internaldrive")
+                        .frame(maxWidth: .infinity)
+                }
+                else if mode == .albums {
+                    let albums = model.searching(model.localOnlyAlbums, query)
+                    if albums.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
+                    else { AlbumGrid(albums: AlbumSortKey.title.sorted(albums)) }
+                }
+                else {
+                    let shown = model.searching(model.localOnlyTracks, query)
+                    if shown.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
+                    else { LocalTrackList(tracks: shown, sortKey: "local.localOnly", showsSortMenu: false) }
+                }
+            }
+            .padding(Theme.pagePadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -729,7 +863,7 @@ private struct DuplicateRow: View {
         .frame(height: Theme.rowHeight)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear)
+                .fill(index.isMultiple(of: 2) ? Theme.ink.opacity(0.035) : .clear)
         }
     }
 }
@@ -788,7 +922,7 @@ private struct ReviewedRow: View {
         .frame(height: Theme.rowHeight)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear)
+                .fill(index.isMultiple(of: 2) ? Theme.ink.opacity(0.035) : .clear)
         }
     }
 }
@@ -799,8 +933,26 @@ struct AlbumDetailView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
 
+    @State private var totalBytes: Int64?
+
     private var pendingReview: [LibraryTrack] {
         album.tracks.filter { model.index.unmatchedPaths.contains($0.path) }
+    }
+
+    private var footerText: String? {
+        let years = Set(album.tracks.compactMap(\.year).filter { $0 > 0 })
+        var parts = [String]()
+        if let first = years.min(), let last = years.max() {
+            parts.append(first == last ? String(first) : "\(first)–\(last)")
+        }
+        if let totalBytes { parts.append(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    nonisolated private static func fileSize(of tracks: [LibraryTrack]) -> Int64 {
+        tracks.reduce(into: Int64(0)) { sum, track in
+            sum += Int64((try? track.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
     }
 
     var body: some View {
@@ -834,6 +986,9 @@ struct AlbumDetailView: View {
                         if !pendingReview.isEmpty {
                             Button("校閱 \(pendingReview.count) 首未匹配曲目") { navigation.review(pendingReview) }
                         }
+                        if let musicAlbum = album.tracks.lazy.compactMap({ model.musicAlbum(for: $0) }).first {
+                            Button("前往 Apple Music 專輯") { navigation.open(.musicAlbum(musicAlbum)) }
+                        }
                         Divider()
                         AlbumFileActions(album: album)
                         Button("在 Finder 中顯示") {
@@ -843,25 +998,43 @@ struct AlbumDetailView: View {
                 }
 
                 LocalTrackList(tracks: album.tracks)
+                if let footerText {
+                    Text(footerText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
             .padding(Theme.pagePadding)
         }
-        .background(alignment: .top) {
-            ArtworkBackdrop(source: .local(album.representative))
+        .task(id: album.id) {
+            let tracks = album.tracks
+            totalBytes = nil
+            totalBytes = await Task.detached(priority: .utility) { Self.fileSize(of: tracks) }.value
         }
+        .pageBackdrop(.local(album.representative))
     }
 }
 
 struct ArtistsView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
+    @State private var query = PreviewQuery.initial
 
     var body: some View {
+        let artists = model.searching(model.artists, query)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                PageTitle(title: String(localized: "歌手"))
+                PageHeader(title: String(localized: "歌手")) {
+                    PlaylistSearchField(text: $query, prompt: "在歌手中搜尋")
+                }
+                if artists.isEmpty, !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(model.artists.enumerated()), id: \.element.id) { index, artist in
+                    ForEach(Array(artists.enumerated()), id: \.element.id) { index, artist in
                         Button {
                             navigation.open(.artist(artist))
                         } label: {
@@ -880,22 +1053,30 @@ struct ArtistsView: View {
 
 struct SongsView: View {
     @EnvironmentObject private var library: LocalLibrary
+    @EnvironmentObject private var model: AppModel
     @State private var filter = FormatFilter.all
+    @State private var query = PreviewQuery.initial
 
     private static let sortKey = "local.songs"
 
     var body: some View {
-        let tracks = library.tracks.filter { filter.matches($0) }
+        let tracks = model.searching(library.tracks.filter { filter.matches($0) }, query)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageHeader(title: String(localized: "歌曲")) {
+                    PlaylistSearchField(text: $query, prompt: "在歌曲中搜尋")
+                    LocalTrackSortMenu(sortKey: Self.sortKey)
                     FormatFilterMenu(filter: $filter)
                 }
-                if tracks.isEmpty && filter != .all {
+                if tracks.isEmpty && !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity)
+                }
+                else if tracks.isEmpty && filter != .all {
                     NoFormatMatches(filter: filter)
                 }
                 else {
-                    LocalTrackList(tracks: tracks, sortKey: Self.sortKey)
+                    LocalTrackList(tracks: tracks, sortKey: Self.sortKey, showsSortMenu: false)
                 }
             }
             .padding(Theme.pagePadding)
@@ -903,10 +1084,25 @@ struct SongsView: View {
     }
 }
 
+/// 放在頁面控制列的本地曲目排序選單，和 LocalTrackList 共用同一個設定
+struct LocalTrackSortMenu: View {
+    let sortKey: String
+
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        TrackSortMenu(sort: Binding(get: { settings.trackSort(for: sortKey) },
+                                    set: { settings.setTrackSort($0, for: sortKey) }),
+                      originalTitle: String(localized: "專輯順序"), keys: TrackSortKey.localSelectable)
+    }
+}
+
 /// 本地歌曲列表；雙擊或點封面從該首開始播放整份清單。傳入 sortKey 才能排序
 struct LocalTrackList: View {
     let tracks: [LibraryTrack]
     var sortKey: String?
+    /// 頁面自己在控制列放排序選單時關掉
+    var showsSortMenu = true
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
@@ -921,12 +1117,15 @@ struct LocalTrackList: View {
 
     var body: some View {
         let ordered = sort.map { model.sortedTracks(tracks, by: $0.wrappedValue) } ?? tracks
-        TrackListView(rows: rows(ordered), sort: sort, sortKeys: TrackSortKey.localSelectable) { row in
+        TrackListView(rows: rows(ordered), showsSortMenu: showsSortMenu, sort: sort, sortKeys: TrackSortKey.localSelectable) { row in
             model.play(tracks: ordered, from: ordered[row.index])
         } menu: { row in
             Button("播放") { model.play(tracks: ordered, from: ordered[row.index]) }
             Button("下一首播放") { model.playNext(tracks: [ordered[row.index]]) }
             Button("加入待播清單") { model.enqueue(tracks: [ordered[row.index]]) }
+            if let musicAlbum = model.musicAlbum(for: ordered[row.index]) {
+                Button("前往 Apple Music 專輯") { navigation.open(.musicAlbum(musicAlbum)) }
+            }
             Divider()
             Button("整理檔案…") {
                 let track = ordered[row.index]
@@ -961,145 +1160,6 @@ struct LocalTrackList: View {
                           quality: (track.sampleRate, track.bitsPerSample), isStreamOnly: false, isDimmed: false,
                           isFavorite: model.favoritePaths.contains(track.path),
                           playCount: playCounts.count(for: track.path))
-        }
-    }
-}
-
-struct SearchResultsView: View {
-    let query: String
-
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var library: LocalLibrary
-    @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var navigation: NavigationModel
-
-    private static let songLimit = 24
-
-    private var tokens: [String] { SearchText.tokens(of: query) }
-
-    private var matchingPlaylists: [MusicPlaylist] {
-        playlists.playlists.filter { playlist in
-            let name = SearchText.normalize(playlist.name)
-            return tokens.allSatisfy(name.contains)
-        }
-    }
-
-    private var matchingAlbums: [AlbumGroup] {
-        Array(model.albums.filter { album in
-            let key = SearchText.normalize(album.title + "\n" + album.artist)
-            return tokens.allSatisfy(key.contains)
-        }.prefix(12))
-    }
-
-    /// 只有歌單裡才有的串流歌曲；已有本地檔案的不重複列出
-    private var streamMatches: [(playlist: MusicPlaylist, entry: MusicPlaylistEntry)] {
-        var seen = Set<String>()
-        var results = [(MusicPlaylist, MusicPlaylistEntry)]()
-        for playlist in playlists.playlists {
-            for entry in playlist.entries where model.match(for: entry) == nil {
-                let key = SearchText.normalize(entry.title + "\n" + entry.artist + "\n" + entry.album)
-                guard tokens.allSatisfy(key.contains), seen.insert(entry.trackID).inserted else { continue }
-                results.append((playlist, entry))
-                if results.count == Self.songLimit { return results }
-            }
-        }
-        return results
-    }
-
-    var body: some View {
-        let localTracks = library.search(query, limit: Self.songLimit)
-        let streamResults = streamMatches
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                PageTitle(title: String(localized: "搜尋結果"))
-
-                if !matchingPlaylists.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionHeading(title: String(localized: "播放列表"))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 22) {
-                                ForEach(matchingPlaylists) { PlaylistCard(playlist: $0) }
-                            }
-                        }
-                    }
-                }
-
-                if !matchingAlbums.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionHeading(title: String(localized: "本地專輯"))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 22) {
-                                ForEach(matchingAlbums) { AlbumCard(album: $0) }
-                            }
-                        }
-                    }
-                }
-
-                if !localTracks.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        SectionHeading(title: String(localized: "本地歌曲"))
-                        LocalTrackList(tracks: localTracks)
-                    }
-                }
-
-                if !streamResults.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        SectionHeading(title: String(localized: "Apple Music 播放列表中的歌曲"))
-                        TrackListView(rows: streamRows(streamResults)) { row in
-                            let result = streamResults[row.index]
-                            model.play(result.playlist, from: result.entry, forcedRoute: .appleMusic)
-                        } menu: { row in
-                            streamMenu(streamResults[row.index])
-                        }
-                    }
-                }
-
-                if matchingPlaylists.isEmpty, matchingAlbums.isEmpty, localTracks.isEmpty, streamResults.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .padding(Theme.pagePadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
-    private func streamMenu(_ result: (playlist: MusicPlaylist, entry: MusicPlaylistEntry)) -> some View {
-        let entry = result.entry
-        Button("以 Apple Music 播放") {
-            model.play(result.playlist, from: entry, forcedRoute: .appleMusic)
-        }
-        Button("下一首播放") { model.playNext([entry], in: result.playlist) }
-        Button("加入待播清單") { model.enqueue([entry], in: result.playlist) }
-        Divider()
-        if let album = model.musicAlbum(forTrackID: entry.trackID) {
-            Button("前往 Apple Music 專輯") { navigation.open(.musicAlbum(album)) }
-        }
-        // 同一首歌可能在好幾張播放列表裡，讓使用者選要看哪一張
-        let containing = model.playlists(containing: entry.trackID)
-        if containing.count > 1 {
-            Menu("在播放列表中顯示") {
-                ForEach(containing) { playlist in
-                    Button(playlist.name) { navigation.reveal(trackID: entry.trackID, in: playlist.id) }
-                }
-            }
-        }
-        else {
-            Button("在「\(result.playlist.name)」中顯示") {
-                navigation.reveal(trackID: entry.trackID, in: result.playlist.id)
-            }
-        }
-    }
-
-    private func streamRows(_ results: [(playlist: MusicPlaylist, entry: MusicPlaylistEntry)]) -> [TrackRowModel] {
-        results.enumerated().map { index, result in
-            TrackRowModel(id: "\(result.playlist.id)-\(result.entry.id)", index: index,
-                          title: result.entry.title, artist: result.entry.artist, album: result.entry.album,
-                          duration: result.entry.duration,
-                          artwork: .stream(StreamReference(playlistID: result.playlist.id, trackID: result.entry.trackID)),
-                          quality: nil, isStreamOnly: true, isDimmed: false,
-                          isFavorite: result.entry.isFavorite == true)
         }
     }
 }

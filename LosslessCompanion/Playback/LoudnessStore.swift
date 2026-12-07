@@ -1,0 +1,113 @@
+//
+//  LoudnessStore.swift
+//  LosslessCompanion
+//
+//  替目前這首與下一首本地歌曲備妥響度資料：先查記憶體，再查磁碟快取，都沒有才在背景分析。
+//  整個流程只讀檔案，不經過播放引擎。
+//
+
+import Combine
+import CryptoKit
+import Foundation
+
+@MainActor
+final class LoudnessStore: ObservableObject {
+    static let shared = LoudnessStore()
+
+    /// 目前這首的路徑與資料。資料還沒備妥或分析失敗時 profile 是 nil
+    @Published private(set) var currentPath: String?
+    @Published private(set) var currentProfile: LoudnessProfile?
+
+    private static let memoryLimit = 6
+
+    private var memory = [String: LoudnessProfile]()
+    private var recency = [String]()
+    private var failed = Set<String>()
+    private var chain: Task<Void, Never>?
+    private var wanted = [String]()
+    private var subscriptions = Set<AnyCancellable>()
+
+    /// 目前這首的資料；路徑對不上（例如剛換歌、新資料還沒到）就回傳 nil
+    func profile(for path: String?) -> LoudnessProfile? {
+        guard let path, path == currentPath else { return nil }
+        return currentProfile
+    }
+
+    /// 訂閱播放狀態與設定，只在兩個顯示都關閉時不分析
+    func attach(to player: PlaybackCoordinator, settings: AppSettings) {
+        subscriptions.removeAll()
+        let refresh: () -> Void = { [weak self, weak player] in
+            guard let self, let player else { return }
+            self.refresh(player: player, settings: settings)
+        }
+        // 發布在值改變之前，延到下一輪再讀才是新值
+        player.objectWillChange.receive(on: DispatchQueue.main).sink { _ in refresh() }.store(in: &subscriptions)
+        settings.$showsVUMeter.combineLatest(settings.$showsWaveform)
+            .receive(on: DispatchQueue.main).sink { _ in refresh() }.store(in: &subscriptions)
+    }
+
+    private func refresh(player: PlaybackCoordinator, settings: AppSettings) {
+        var paths = [String]()
+        if settings.showsVUMeter || settings.showsWaveform, player.status != .idle {
+            if let item = player.currentItem, item.route == .local, let local = item.local { paths.append(local.path) }
+            if let index = player.currentIndex, player.queue.indices.contains(index + 1) {
+                let next = player.queue[index + 1]
+                if next.route == .local, let local = next.local, !paths.contains(local.path) { paths.append(local.path) }
+            }
+        }
+        let current = paths.first.flatMap { player.currentItem?.local?.path == $0 ? $0 : nil }
+        if current != currentPath {
+            currentPath = current
+            currentProfile = current.flatMap { memory[$0] }
+        }
+        guard paths != wanted else { return }
+        wanted = paths
+        chain?.cancel()
+        let pending = paths.filter { memory[$0] == nil && !failed.contains($0) }
+        guard !pending.isEmpty else { return }
+        chain = Task.detached(priority: .utility) { [weak self] in
+            // 先目前這首，再下一首
+            for path in pending {
+                if Task.isCancelled { return }
+                let url = URL(fileURLWithPath: path)
+                let profile = Self.loadOrAnalyze(url: url)
+                if Task.isCancelled { return }
+                await self?.finish(path: path, profile: profile)
+            }
+        }
+    }
+
+    private func finish(path: String, profile: LoudnessProfile?) {
+        guard let profile else {
+            failed.insert(path)
+            return
+        }
+        memory[path] = profile
+        recency.removeAll { $0 == path }
+        recency.append(path)
+        while recency.count > Self.memoryLimit { memory[recency.removeFirst()] = nil }
+        if path == currentPath { currentProfile = profile }
+    }
+
+    // MARK: Disk cache (runs on a background task)
+
+    /// key 含路徑、修改時間與檔案大小，檔案被改過就會重新分析
+    nonisolated static func cacheFile(for url: URL) -> URL? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate, let size = values.fileSize else { return nil }
+        let key = "\(url.path)|\(modified.timeIntervalSince1970)|\(size)"
+        let hash = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return AppPaths.loudnessCache.appendingPathComponent(hash + ".loud")
+    }
+
+    nonisolated static func loadOrAnalyze(url: URL) -> LoudnessProfile? {
+        let cache = cacheFile(for: url)
+        if let cache, let data = try? Data(contentsOf: cache), let profile = LoudnessProfile(serialized: data) { return profile }
+        guard let profile = LoudnessAnalyzer.analyze(url: url, isCancelled: { Task.isCancelled }) else { return nil }
+        if let cache {
+            try? FileManager.default.createDirectory(at: AppPaths.loudnessCache, withIntermediateDirectories: true)
+            try? profile.serialized.write(to: cache, options: .atomic)
+        }
+        return profile
+    }
+}

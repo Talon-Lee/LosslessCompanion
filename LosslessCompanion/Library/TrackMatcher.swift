@@ -47,7 +47,8 @@ struct TitleFingerprint: Equatable {
     private static let featurePattern = try! NSRegularExpression(pattern: #"(^|\s)(feat|ft|featuring|with)[\.\s]"#)
     /// 沒有括號的客串歌手，例如 "Suzume feat. Toaka"
     private static let featureSuffixPattern = try! NSRegularExpression(pattern: #"\s(feat|ft|featuring)[\.\s].+$"#)
-    private static let versionPattern = try! NSRegularExpression(pattern: #"(ver\.?|version|版)"#)
+    /// 「ver」要是獨立的字：「(Overflowing)」「(To Your New Lover)」「(Forever)」只是括號裡剛好有這三個字母，不是另一個版本
+    private static let versionPattern = try! NSRegularExpression(pattern: #"((?<![a-z])ver(?![a-z])|(?<![a-z])version|版)"#)
     /// 「(《某某》影集版插曲)」說的是這首歌用在哪裡，不是另一個版本
     private static let annotationPattern = try! NSRegularExpression(pattern: #"《|插曲|主题曲|片尾曲|片头曲|主题歌|挿入歌"#)
     private static let movementNumberPattern = try! NSRegularExpression(pattern: #"^\s*(?:[ivx]{1,5}|\d{1,2})\s*[.．]\s*"#)
@@ -64,6 +65,9 @@ struct TitleFingerprint: Equatable {
         ("demo", #"\bdemo\b"#),
         ("edit", #"\bedit\b"#),
         ("mono", #"\bmono\b"#),
+        // 以前靠「ver」三個字母碰巧擋下來的版本（Cover、Slowed + Reverb），現在要明確列出
+        ("cover", #"\bcover(ed)?\b|翻唱"#),
+        ("tempo", #"\bslowed\b|\breverb\b|\bsped\b|\bspeed\s?up\b|\bnightcore\b|\blo-?fi\b|\b8d\b"#),
     ].map { ($0.0, try! NSRegularExpression(pattern: $0.1)) }
 
     private static let cacheLock = NSLock()
@@ -325,10 +329,12 @@ final class TrackMatcher {
         let ignoresAlbumLiveness = fingerprint.versions.contains("live")
         for pool in pools {
             for candidate in pool.candidates where candidate.isLiveAlbum == isLive || ignoresAlbumLiveness {
-                guard candidate.versions == fingerprint.versions
-                        || candidate.versions.union(candidate.albumVersions) == fingerprint.versions.union(albumVersions) else { continue }
-                let sameArtist = Self.overlaps(artists, candidate.artists)
                 let sameAlbum = !album.isEmpty && Self.sameAlbum(album, candidate.album)
+                guard candidate.versions == fingerprint.versions
+                        || candidate.versions.union(candidate.albumVersions) == fingerprint.versions.union(albumVersions)
+                        || Self.differOnlyByLiveTag(candidate.versions, fingerprint.versions, liveAlbums: isLive && candidate.isLiveAlbum && sameAlbum)
+                else { continue }
+                let sameArtist = Self.overlaps(artists, candidate.artists)
 
                 // Music 沒有回報長度的歌（例如尚未上架的曲目）只能靠文字，歌名、歌手、專輯都要相同
                 guard entry.duration > 0 else {
@@ -391,6 +397,12 @@ final class TrackMatcher {
             if !found.isEmpty { return (pool.key, Array(found.values)) }
         }
         return nil
+    }
+
+    /// 兩邊是同一張現場專輯時，一邊的歌名有 (Live)、另一邊沒有，說的還是同一場演出
+    /// （「Oscar Winning Tears.」與「Oscar Winning Tears. (Live at the Royal Albert Hall)」）。其他版本標記仍然要一樣
+    static func differOnlyByLiveTag(_ lhs: Set<String>, _ rhs: Set<String>, liveAlbums: Bool) -> Bool {
+        liveAlbums && lhs.subtracting(["live"]) == rhs.subtracting(["live"])
     }
 
     /// 單曲的專輯名稱就是歌名，上面的版本標記（Radio Edit、Live）說的就是這首歌

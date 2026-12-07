@@ -17,6 +17,8 @@ import Synchronization
 
 enum BitPerfectError: LocalizedError {
     case cannotOpen(OSStatus)
+    /// 音樂資料夾沒有讀取權限（每次換組建，系統的「文件」授權都會消失）
+    case noFolderAccess
     case lossySource(String)
     case floatSource
     case unsupportedBitDepth(Int)
@@ -29,10 +31,17 @@ enum BitPerfectError: LocalizedError {
     case coreAudio(String, OSStatus)
     case decodeFailed(OSStatus)
 
+    /// 開檔失敗：權限不足另外分類，其他維持原狀態碼
+    static func opening(_ status: OSStatus) -> BitPerfectError {
+        FolderAccess.isPermissionDenied(status: Int(status)) ? .noFolderAccess : .cannotOpen(status)
+    }
+
     var errorDescription: String? {
         switch self {
         case .cannotOpen(let status):
             return String(localized: "無法開啟音檔（\(String(status))）")
+        case .noFolderAccess:
+            return String(localized: "沒有讀取音樂資料夾的權限")
         case .lossySource(let codec):
             return String(localized: "\(codec) 是有損格式，不列入 Bit-Perfect 播放")
         case .floatSource:
@@ -83,14 +92,14 @@ final class PCMFileReader {
     init(url: URL) throws {
         var opened: ExtAudioFileRef?
         let status = ExtAudioFileOpenURL(url as CFURL, &opened)
-        guard status == noErr, let file = opened else { throw BitPerfectError.cannotOpen(status) }
+        guard status == noErr, let file = opened else { throw BitPerfectError.opening(status) }
         self.file = file
 
         do {
             var fileFormat = AudioStreamBasicDescription()
             var size = UInt32(MemoryLayout.size(ofValue: fileFormat))
             var result = ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &size, &fileFormat)
-            guard result == noErr else { throw BitPerfectError.cannotOpen(result) }
+            guard result == noErr else { throw BitPerfectError.opening(result) }
 
             let bits = try Self.sourceBits(of: fileFormat)
             guard bits <= 32 else { throw BitPerfectError.unsupportedBitDepth(bits) }
@@ -101,7 +110,7 @@ final class PCMFileReader {
             var frames: Int64 = 0
             size = UInt32(MemoryLayout.size(ofValue: frames))
             result = ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileLengthFrames, &size, &frames)
-            guard result == noErr else { throw BitPerfectError.cannotOpen(result) }
+            guard result == noErr else { throw BitPerfectError.opening(result) }
 
             var client = AudioStreamBasicDescription(
                 mSampleRate: fileFormat.mSampleRate,
@@ -116,7 +125,7 @@ final class PCMFileReader {
             )
             result = ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat,
                                              UInt32(MemoryLayout.size(ofValue: client)), &client)
-            guard result == noErr else { throw BitPerfectError.cannotOpen(result) }
+            guard result == noErr else { throw BitPerfectError.opening(result) }
 
             self.format = AudioSourceFormat(sampleRate: fileFormat.mSampleRate, bitsPerSample: bits,
                                             channels: 2, frameCount: frames)
