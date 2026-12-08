@@ -93,23 +93,26 @@ struct RootView: View {
     @ObservedObject private var navigation = AppModel.shared.navigation
     @EnvironmentObject private var settings: AppSettings
     @State private var sidebarVisibility = NavigationSplitViewVisibility.all
+    @State private var isFullScreen = false
     /// 開啟時先顯示標誌。預覽與測試不顯示，LC_PREVIEW_SPLASH 可以強制顯示來截圖
     @State private var showsSplash = AppRuntime.current.isLive || ProcessInfo.processInfo.environment["LC_PREVIEW_SPLASH"] != nil
     private static let splashDuration: TimeInterval = 1.6
 
-    /// 側欄收起時，視窗按鈕與側欄按鈕會落在播放列左邊
+    /// 側欄收起時，視窗按鈕與側欄按鈕會落在播放列左邊。全螢幕時視窗按鈕不在視窗裡，不用讓
     private static let windowButtonsInset: CGFloat = 130
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 236, max: 300)
-                // 播放視窗蓋住整個視窗，側欄按鈕卻還浮在標題列上，按了只會切換底下看不到的側欄
-                .toolbar(removing: navigation.showsPlayer ? .sidebarToggle : nil)
+                // 播放視窗蓋住整個視窗，側欄按鈕卻還浮在標題列上，按了只會切換底下看不到的側欄。
+                // 全螢幕時工具列是另一個視窗，側欄按鈕會疊在傳輸鍵上，改由播放列放在傳輸鍵左邊
+                .toolbar(removing: navigation.showsPlayer || isFullScreen ? .sidebarToggle : nil)
         } detail: {
             VStack(spacing: 0) {
                 NowPlayingBar(showsQueue: $navigation.showsQueue,
-                              leadingInset: sidebarVisibility == .detailOnly ? Self.windowButtonsInset : 0)
+                              leadingInset: sidebarVisibility == .detailOnly && !isFullScreen ? Self.windowButtonsInset : 0,
+                              showsSidebar: isFullScreen ? showsSidebar : nil)
                 Divider()
                 StallBanner()
                 FolderAccessBanner()
@@ -128,6 +131,7 @@ struct RootView: View {
             .ignoresSafeArea(.container, edges: .top)
             .themedBackground()
         }
+        .background(FullScreenReader { isFullScreen = $0 })
         .sheet(item: $navigation.reviewRequest) { MatchReviewSheet(request: $0).themedBackground() }
         .sheet(item: $navigation.localMatchRequest) { LocalMatchPickerSheet(request: $0).themedBackground() }
         .sheet(item: $navigation.organizeRequest) { OrganizeSheet(request: $0).themedBackground() }
@@ -158,6 +162,65 @@ struct RootView: View {
         }
         .environmentObject(navigation)
         .frame(minWidth: 1040, minHeight: 640)
+    }
+
+    private var showsSidebar: Binding<Bool> {
+        Binding {
+            sidebarVisibility != .detailOnly
+        } set: { shows in
+            withAnimation { sidebarVisibility = shows ? .all : .detailOnly }
+        }
+    }
+}
+
+/// SwiftUI 沒有全螢幕的環境值，從視窗的通知讀。一開始進入就回報，過場動畫裡才不會同時有兩顆側欄按鈕
+private struct FullScreenReader: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.onChange = onChange
+        return probe
+    }
+
+    func updateNSView(_ probe: Probe, context: Context) {
+        probe.onChange = onChange
+    }
+
+    final class Probe: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var tokens = [NSObjectProtocol]()
+
+        deinit {
+            tokens.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+
+        // 墊在整個視窗後面，不能擋到拖曳視窗與點擊
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            tokens.forEach { NotificationCenter.default.removeObserver($0) }
+            tokens = []
+            guard let window else { return }
+            // 離開時要等動畫結束才回報：過場中把側欄按鈕放回工具列，視窗會卡在全螢幕大小，App 也停止回應計時器
+            let states: [(Notification.Name, Bool?)] = [
+                (NSWindow.willEnterFullScreenNotification, true),
+                // 進出失敗時，以結束後視窗實際的狀態為準
+                (NSWindow.didEnterFullScreenNotification, nil),
+                (NSWindow.didExitFullScreenNotification, nil),
+            ]
+            tokens = states.map { name, state in
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
+                    self?.onChange?(state ?? window?.styleMask.contains(.fullScreen) ?? false)
+                }
+            }
+            // 還原成全螢幕啟動時不會收到通知。不能在更新畫面途中改狀態，排到下一輪
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let window else { return }
+                self?.onChange?(window.styleMask.contains(.fullScreen))
+            }
+        }
     }
 }
 
@@ -368,6 +431,8 @@ struct SidebarView: View {
     @EnvironmentObject private var library: LocalLibrary
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var inbox: InboxModel
+    /// 側欄頂端被標題列佔去的高度。全螢幕時是 0，搜尋欄會直接貼在側欄圓角面板的上緣
+    @State private var topSafeArea: CGFloat = 0
 
     var body: some View {
         List(selection: selectionBinding) {
@@ -434,10 +499,13 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
+            // 左右和列表的選取底色、設定鍵對齊；上面沒有標題列時，離面板上緣也留同樣的距離
             SidebarSearchField(text: $navigation.searchText)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 8)
+                .padding(.top, topSafeArea < 1 ? 8 : 0)
                 .padding(.bottom, 6)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         // 主題的側欄是由上到下的漸層，像參考色票的色條；預設主題保留系統的側欄材質
         .scrollContentBackground(Theme.isThemed ? .hidden : .automatic)
@@ -549,7 +617,7 @@ struct SidebarSearchField: View {
                 .accessibilityLabel("清除搜尋")
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .frame(height: 28)
         .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .background {

@@ -2964,6 +2964,26 @@
         }
       }
     },
+    "顯示側邊欄": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Sidebar"
+          }
+        }
+      }
+    },
+    "隱藏側邊欄": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Sidebar"
+          }
+        }
+      }
+    },
     "很可能": {
       "localizations": {
         "en": {

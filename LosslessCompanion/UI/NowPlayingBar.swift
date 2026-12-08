@@ -11,31 +11,29 @@ import SwiftUI
 struct NowPlayingBar: View {
     @Binding var showsQueue: Bool
     var leadingInset: CGFloat = 0
+    /// 有值時在傳輸鍵左邊放側欄按鈕。全螢幕時系統的側欄按鈕在另一個工具列視窗裡，會疊在傳輸鍵上
+    var showsSidebar: Binding<Bool>?
 
     private static let height: CGFloat = 96
 
     var body: some View {
         NowPlayingBarLayout(gap: 18) {
-            TransportControls()
+            HStack(spacing: 18) {
+                if let showsSidebar {
+                    BarToggleButton(isOn: showsSidebar, symbol: "sidebar.left",
+                                    title: showsSidebar.wrappedValue ? "隱藏側邊欄" : "顯示側邊欄")
+                }
+                TransportControls()
+            }
             NowPlayingDisplay()
             HStack(spacing: 14) {
                 SignalStatus()
                 VolumeControl()
-                Button {
-                    showsQueue.toggle()
-                } label: {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(showsQueue ? Theme.ink : Theme.secondaryInk)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("待播清單")
-                .accessibilityLabel("待播清單")
+                BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單")
             }
         }
-        .padding(.leading, 18 + leadingInset)
+        // 側欄按鈕與右端的待播清單鍵同樣大小，兩端的邊距也一樣
+        .padding(.leading, (showsSidebar == nil ? 18 : 14) + leadingInset)
         .padding(.trailing, 14)
         .frame(height: Self.height)
         .background {
@@ -43,6 +41,28 @@ struct NowPlayingBar: View {
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
         }
+    }
+}
+
+/// 播放列兩端的開關：左邊的側欄、右邊的待播清單，打開時用主要文字色
+private struct BarToggleButton: View {
+    @Binding var isOn: Bool
+    let symbol: String
+    let title: LocalizedStringKey
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
