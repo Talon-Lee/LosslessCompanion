@@ -640,11 +640,12 @@ struct OrganizeHistorySection: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        Section("檔案整理紀錄") {
+        Section(SettingsItem.organizeHistory.title) {
             if organizer.history.isEmpty {
                 Text("還沒有整理過檔案")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .settingsAnchor(.organizeHistory)
             }
             ForEach(organizer.history) { record in
                 HStack {
@@ -660,6 +661,8 @@ struct OrganizeHistorySection: View {
                         model.undo(record) { error in errorMessage = error?.localizedDescription }
                     }
                 }
+                // 搜尋「檔案整理紀錄」時捲到第一筆
+                .settingsAnchor(record.id == organizer.history.first?.id ? SettingsItem.organizeHistory.rawValue : "organize.\(record.id)")
             }
             if let errorMessage {
                 Text(errorMessage)

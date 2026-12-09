@@ -3,6 +3,7 @@
 //  LosslessCompanion
 //
 //  設定是主視窗裡的一頁：全螢幕時另開視窗會跳到別的桌面。
+//  左邊是分類目錄，上面的搜尋欄可以跨分類找設定；右邊是選到的分類。
 //
 
 import AppKit
@@ -18,39 +19,177 @@ struct SettingsView: View {
 
     @State private var devices = [OutputDeviceInfo]()
     @State private var isConfirmingClear = false
+    @State private var query = PreviewSettings.query
+    /// 目錄裡選到的搜尋結果
+    @State private var revealed: String?
+    /// 正在短暫標出的那一列
+    @State private var highlighted: String?
+    @State private var revealCount = 0
 
-    private static let maxWidth: CGFloat = 760
+    private static let directoryWidth: CGFloat = 220
+    private static let contentMaxWidth: CGFloat = 640
+    /// 分組表單的卡片離表單邊緣的距離，分類標題要和卡片對齊
+    private static let formInset: CGFloat = 20
+    private static let highlightDuration: Duration = .seconds(1.6)
     private static let contactEmail = "talonlee218@gmail.com"
 
     private var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     }
 
+    private var category: SettingsCategory { navigation.settingsCategory }
+    private var hasOutputDevice: Bool { model.routing.currentUID != nil }
+    private var isSearching: Bool { !SearchText.tokens(of: query).isEmpty }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
             PageTitle(title: String(localized: "設定"))
                 .padding([.horizontal, .top], Theme.pagePadding)
-            Form {
-                foldersSection
-                appearanceSection
-                outputSection
-                deviceSection
-                reviewSection
-                OrganizeHistorySection()
-                artworkSection
-                appleMusicSection
-                shortcutsSection
-                aboutSection
+            HStack(alignment: .top, spacing: 8) {
+                directory
+                    .frame(width: Self.directoryWidth)
+                content
+                    .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .frame(maxWidth: Self.maxWidth)
-            .padding(.horizontal, Theme.pagePadding - 20)
+            // 目錄選取底色的左緣要和頁面標題對齊
+            .padding(.leading, Theme.pagePadding - Theme.selectionInset)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             devices = OutputDeviceInfo.all()
             model.refreshDeviceVolume()
+            if let id = PreviewSettings.revealed, let entry = SettingsCatalog.entry(id: id) { reveal(entry) }
+        }
+    }
+
+    // MARK: - 目錄
+
+    private var directory: some View {
+        VStack(spacing: 6) {
+            SidebarSearchField(text: $query, prompt: "搜尋設定", focusesOnCommandF: false)
+                .padding(.horizontal, Theme.selectionInset)
+            List(selection: directorySelection) {
+                if !isSearching {
+                    ForEach(SettingsCategory.allCases) { category in
+                        Label(category.title, systemImage: category.systemImage)
+                            .selectableRow(SettingsDirectoryItem.category(category), selection: directorySelection.wrappedValue,
+                                           iconTint: Theme.accent)
+                    }
+                }
+                else if results.isEmpty {
+                    Text("沒有符合的設定")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.solidSecondaryInk)
+                        .selectionDisabled()
+                }
+                else {
+                    ForEach(resultGroups, id: \.category) { group in
+                        Section(group.category.title) {
+                            ForEach(group.entries) { entry in
+                                SettingsResultRow(entry: entry, query: query)
+                                    .selectableRow(SettingsDirectoryItem.entry(entry.id), selection: directorySelection.wrappedValue)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            // 這裡不在側欄的材質上，文字要用實色，預設主題才不會淡掉
+            .foregroundStyle(Theme.solidInk)
+        }
+    }
+
+    private var results: [SettingsEntry] {
+        SettingsCatalog.search(query, hasOutputDevice: hasOutputDevice)
+    }
+
+    private var resultGroups: [(category: SettingsCategory, entries: [SettingsEntry])] {
+        let results = results
+        return SettingsCategory.allCases.compactMap { category in
+            let entries = results.filter { $0.category == category }
+            return entries.isEmpty ? nil : (category, entries)
+        }
+    }
+
+    private var directorySelection: Binding<SettingsDirectoryItem?> {
+        Binding {
+            if isSearching { return revealed.map { .entry($0) } }
+            return .category(category)
+        } set: { item in
+            switch item {
+            case .category(let category):
+                revealed = nil
+                navigation.settingsCategory = category
+            case .entry(let id):
+                if let entry = SettingsCatalog.entry(id: id) { reveal(entry) }
+            case nil:
+                break
+            }
+        }
+    }
+
+    /// 打開這一項所在的分類，捲到那一列並短暫標出
+    private func reveal(_ entry: SettingsEntry) {
+        revealed = entry.id
+        navigation.settingsCategory = entry.category
+        revealCount += 1
+    }
+
+    // MARK: - 內容
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(category.title)
+                .font(.system(size: 20, weight: .bold))
+                .frame(height: Theme.selectionHeight)
+                .padding(.horizontal, Self.formInset)
+            ScrollViewReader { proxy in
+                Form {
+                    sections(for: category)
+                }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .environment(\.settingsHighlight, highlighted)
+                // 換分類時從頂端開始
+                .id(category)
+                .task(id: revealCount) {
+                    guard revealCount > 0, let id = revealed else { return }
+                    // 新分類的列要先排好才捲得到。又選了另一項時這一輪會被取消，不能再動標記
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+                    withAnimation(.easeOut(duration: 0.15)) { highlighted = id }
+                    guard !PreviewSettings.keepsHighlight else { return }
+                    do { try await Task.sleep(for: Self.highlightDuration) } catch { return }
+                    withAnimation(.easeOut(duration: 0.6)) { highlighted = nil }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sections(for category: SettingsCategory) -> some View {
+        switch category {
+        case .library:
+            foldersSection
+            artworkSection
+        case .appearance:
+            appearanceSection
+        case .playback:
+            outputSection
+            deviceSection
+        case .meters:
+            metersSection
+        case .appleMusic:
+            appleMusicSection
+        case .review:
+            reviewSection
+            OrganizeHistorySection()
+        case .shortcuts:
+            shortcutsSection
+        case .about:
+            aboutSection
         }
     }
 
@@ -73,18 +212,32 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            .settingsAnchor(.folders)
         } header: {
-            Text("本地音樂資料夾")
+            Text(SettingsItem.folders.title)
         } footer: {
-            Text("會讀取這些資料夾與裡面所有子資料夾的音檔。不能以 Bit-Perfect 播放的檔案會隱藏。")
+            Text(SettingsItem.folders.detail ?? "")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
     }
 
+    private var artworkSection: some View {
+        Section("封面") {
+            HStack {
+                Button(SettingsItem.artwork.title) { ArtworkStore.shared.clearCache() }
+                Spacer()
+                Text(SettingsItem.artwork.detail ?? "")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .settingsAnchor(.artwork)
+        }
+    }
+
     private var appearanceSection: some View {
-        Section("外觀與語言") {
-            LabeledContent("主題") {
+        Section {
+            LabeledContent(SettingsItem.theme.title) {
                 HStack(spacing: 14) {
                     ForEach(ColorTheme.allCases) { theme in
                         ThemeSwatch(theme: theme, isSelected: settings.colorTheme == theme) {
@@ -94,21 +247,24 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 4)
             }
-            Picker("配色", selection: $settings.appearance) {
+            .settingsAnchor(.theme)
+            Picker(SettingsItem.colorScheme.title, selection: $settings.appearance) {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-            Text("每個主題都有淺色與深色版本，用「配色」切換。")
+            .settingsAnchor(.colorScheme)
+            Text(SettingsItem.theme.detail ?? "")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Picker("語言", selection: $settings.language) {
+            Picker(SettingsItem.language.title, selection: $settings.language) {
                 ForEach(AppLanguage.allCases) { language in
                     Text(language.title).tag(language)
                 }
             }
             .pickerStyle(.segmented)
+            .settingsAnchor(.language)
             if settings.language != settings.launchLanguage {
                 HStack {
                     Text("重新開啟 App 後才會換成新的語言，目前的播放會停止。")
@@ -122,41 +278,26 @@ struct SettingsView: View {
     }
 
     private var outputSection: some View {
-        Section(String(localized: "section.playback", defaultValue: "播放")) {
-            Picker("獨佔輸出裝置", selection: $settings.deviceUID) {
+        Section {
+            Picker(SettingsItem.outputDevice.title, selection: $settings.deviceUID) {
                 Text("跟隨系統預設").tag(String?.none)
                 ForEach(devices) { device in
                     Text(device.name).tag(String?.some(device.uid))
                 }
             }
-            Picker("預設播放來源", selection: $settings.defaultPreference) {
+            .settingsAnchor(.outputDevice)
+            Picker(SettingsItem.defaultSource.title, selection: $settings.defaultPreference) {
                 ForEach(RoutePreference.allCases) { option in
                     Text(option.title).tag(option)
                 }
             }
+            .settingsAnchor(.defaultSource)
             Text(settings.defaultPreference.detail)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Toggle("關閉視窗後繼續在背景執行", isOn: $settings.keepsRunningInBackground)
-            Text("開啟時，Apple Music 播放串流仍會自動切換 DAC 取樣率。關閉後，關掉視窗就會結束 App。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Toggle("顯示響度波形", isOn: $settings.showsWaveform)
-            Toggle("顯示 VU 錶", isOn: $settings.showsVUMeter)
-            Text("本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Picker("VU 錶 0 VU 基準", selection: $settings.vuReference) {
-                ForEach(VUReference.allChoices) { choice in
-                    Text(choice.title).tag(choice)
-                }
-            }
-            .disabled(!settings.showsVUMeter)
-            Text("依歌曲校準：0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準：指針代表實際電平，可以比較不同歌曲哪首比較大聲；母帶很大聲的歌在 −18 dBFS 會常頂到 +3。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Toggle("驗證串流樣本", isOn: $settings.verifiesStreamSamples)
-            Text("檢查 Music 的輸出有沒有被改動。需要系統音訊錄音權限，只計算，不儲存音訊。")
+            Toggle(SettingsItem.keepsRunning.title, isOn: $settings.keepsRunningInBackground)
+                .settingsAnchor(.keepsRunning)
+            Text(SettingsItem.keepsRunning.detail ?? "")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -167,20 +308,23 @@ struct SettingsView: View {
     private var deviceSection: some View {
         if let uid = model.routing.currentUID {
             Section("\(model.outputDeviceName) 的獨佔設定") {
-                Picker("切換取樣率後等待", selection: option(\.lockInSeconds, uid: uid)) {
+                Picker(SettingsItem.lockIn.title, selection: option(\.lockInSeconds, uid: uid)) {
                     ForEach(OutputOptions.lockInChoices, id: \.self) { seconds in
                         Text(seconds == OutputOptions.defaultLockIn ? "\(seconds.formatted()) 秒（預設）" : "\(seconds.formatted()) 秒")
                             .tag(seconds)
                     }
                 }
-                Text("歌曲開頭被切掉時調長。這段靜音送在音樂之前，不影響 Bit-Perfect。")
+                .settingsAnchor(.lockIn)
+                Text(SettingsItem.lockIn.detail ?? "")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                LabeledContent("DAC 音量", value: Format.deviceVolume(model.deviceVolume))
-                Toggle("播放時固定為 100%", isOn: option(\.forcesMaxVolume, uid: uid))
+                LabeledContent(SettingsItem.dacVolume.title, value: Format.deviceVolume(model.deviceVolume))
+                    .settingsAnchor(.dacVolume)
+                Toggle(SettingsItem.forcesMaxVolume.title, isOn: option(\.forcesMaxVolume, uid: uid))
                     .disabled(model.deviceVolume == nil)
-                Text("macOS 音量滑桿控制的是 DAC 自己的音量，不是 100% 時 DAC 可能會縮放數位訊號。開啟後本地與 Apple Music 播放時都拉到最大，停止時還原；串流的大小聲用播放列的滑桿調整。DAC 直接推耳機或主動喇叭時聲音會突然變大，請先確認後級音量。")
+                    .settingsAnchor(.forcesMaxVolume)
+                Text(SettingsItem.forcesMaxVolume.detail ?? "")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -197,8 +341,30 @@ struct SettingsView: View {
         }
     }
 
+    private var metersSection: some View {
+        Section {
+            Toggle(SettingsItem.waveform.title, isOn: $settings.showsWaveform)
+                .settingsAnchor(.waveform)
+            Toggle(SettingsItem.vuMeter.title, isOn: $settings.showsVUMeter)
+                .settingsAnchor(.vuMeter)
+            Text(SettingsItem.waveform.detail ?? "")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Picker(SettingsItem.vuReference.title, selection: $settings.vuReference) {
+                ForEach(VUReference.allChoices) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            .disabled(!settings.showsVUMeter)
+            .settingsAnchor(.vuReference)
+            Text(SettingsItem.vuReference.detail ?? "")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var reviewSection: some View {
-        Section("未匹配校閱") {
+        Section(SettingsItem.review.title) {
             LabeledContent("手動連結", value: String(localized: "\(review.decisions.links.count) 首"))
             LabeledContent("標記為僅本地", value: String(localized: "\(review.decisions.localOnly.count) 首"))
             HStack {
@@ -206,6 +372,7 @@ struct SettingsView: View {
                 Button("清除所有校閱…") { isConfirmingClear = true }
                     .disabled(review.decisions.isEmpty)
             }
+            .settingsAnchor(.review)
             .confirmationDialog("清除所有手動連結與「僅本地」標記？", isPresented: $isConfirmingClear) {
                 Button("清除", role: .destructive) { review.clearAll() }
             } message: {
@@ -214,22 +381,10 @@ struct SettingsView: View {
         }
     }
 
-    private var artworkSection: some View {
-        Section("封面") {
-            HStack {
-                Button("重新讀取所有封面") { ArtworkStore.shared.clearCache() }
-                Spacer()
-                Text("更換過檔案裡的封面後使用")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private var appleMusicSection: some View {
-        Section("Apple Music") {
+        Section {
             HStack {
-                Button("立即同步播放列表") { playlists.sync() }
+                Button(SettingsItem.sync.title) { playlists.sync() }
                     .disabled(playlists.syncState == .syncing)
                 Spacer()
                 if let lastSynced = playlists.lastSynced {
@@ -238,13 +393,15 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .settingsAnchor(.sync)
             if case .failed(let reason) = playlists.syncState {
                 Text(reason)
                     .font(.footnote)
                     .foregroundStyle(.orange)
             }
-            Toggle("Hog 模式", isOn: $settings.usesHogBridge)
+            Toggle(SettingsItem.hogMode.title, isOn: $settings.usesHogBridge)
                 .disabled(!StreamBridgeClient.isInstalled)
+                .settingsAnchor(.hogMode)
             Text(hogModeDetail)
                 .font(.footnote)
                 .foregroundStyle(model.bridgeProblem == nil ? Theme.secondaryInk : Color.orange)
@@ -253,6 +410,11 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            Toggle(SettingsItem.verifiesStream.title, isOn: $settings.verifiesStreamSamples)
+                .settingsAnchor(.verifiesStream)
+            Text(SettingsItem.verifiesStream.detail ?? "")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -266,29 +428,22 @@ struct SettingsView: View {
         if let status = model.bridgeStatus {
             return String(localized: "橋接中：\(Format.sampleRate(status.sampleRate))，四捨五入到 \(status.sourceBits)-bit。")
         }
-        return String(localized: "Apple Music 輸出到虛擬裝置，由本 App 獨佔 DAC 原樣轉送，取樣率跟著每首歌切換。Music 停止 10 分鐘後交還 DAC。")
+        return SettingsItem.hogMode.detail ?? ""
     }
 
-    private static let shortcuts: [(title: LocalizedStringKey, keys: String)] = [
-        ("播放／暫停", "空白鍵"), ("下一首", "⌘→"), ("上一首", "⌘←"),
-        ("快轉 10 秒", "⌥⌘→"), ("倒轉 10 秒", "⌥⌘←"), ("停止", "⌘."),
-        ("切換重複模式", "⌘R"), ("前往目前歌曲", "⌘L"), ("顯示／隱藏佇列", "⌥⌘U"),
-        ("首頁", "⌘1"), ("歌手", "⌘2"), ("專輯", "⌘3"), ("歌曲", "⌘4"), ("收件匣", "⌘5"),
-        ("搜尋", "⌘F"), ("返回", "⌘["), ("設定", "⌘,"),
-    ]
-
     private var shortcutsSection: some View {
-        Section("快捷鍵") {
-            ForEach(Array(Self.shortcuts.enumerated()), id: \.offset) { _, shortcut in
-                LabeledContent(shortcut.title) {
-                    Text(LocalizedStringKey(shortcut.keys)).foregroundStyle(.secondary).monospaced()
+        Section {
+            ForEach(Array(SettingsCatalog.shortcuts.enumerated()), id: \.offset) { index, shortcut in
+                LabeledContent(String(localized: shortcut.title)) {
+                    Text(String(localized: shortcut.keys)).foregroundStyle(.secondary).monospaced()
                 }
+                .settingsAnchor(SettingsCatalog.shortcutID(index))
             }
         }
     }
 
     private var aboutSection: some View {
-        Section("關於") {
+        Section {
             VStack(alignment: .leading, spacing: 10) {
                 BrandBanner()
                     .clipShape(RoundedRectangle(cornerRadius: Theme.artworkRadius, style: .continuous))
@@ -298,6 +453,7 @@ struct SettingsView: View {
                 Link(Self.contactEmail, destination: URL(string: "mailto:\(Self.contactEmail)")!)
                     .font(.footnote)
             }
+            .settingsAnchor(.about)
         }
     }
 
@@ -311,6 +467,303 @@ struct SettingsView: View {
         guard panel.runModal() == .OK else { return }
         let added = panel.urls.map(\.path).filter { !library.folders.contains($0) }
         if !added.isEmpty { library.setFolders(library.folders + added) }
+    }
+}
+
+// MARK: - 目錄與搜尋
+
+/// 設定的分類，順序就是目錄的順序
+enum SettingsCategory: String, CaseIterable, Identifiable {
+    case library
+    case appearance
+    case playback
+    case meters
+    case appleMusic
+    case review
+    case shortcuts
+    case about
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .library: return String(localized: "音樂庫")
+        case .appearance: return String(localized: "外觀與語言")
+        case .playback: return String(localized: "播放與輸出")
+        case .meters: return String(localized: "波形與 VU 錶")
+        case .appleMusic: return String(localized: "Apple Music")
+        case .review: return String(localized: "校閱與整理")
+        case .shortcuts: return String(localized: "快捷鍵")
+        case .about: return String(localized: "關於")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .library: return "music.note.house"
+        case .appearance: return "paintpalette"
+        case .playback: return "hifispeaker"
+        case .meters: return "waveform"
+        case .appleMusic: return "music.note"
+        case .review: return "checklist"
+        case .shortcuts: return "keyboard"
+        case .about: return "info.circle"
+        }
+    }
+}
+
+/// 可以搜尋、可以捲到的設定。標題與說明只寫在這裡，畫面和搜尋共用同一份文字
+enum SettingsItem: String, CaseIterable {
+    case folders, artwork
+    case theme, colorScheme, language
+    case outputDevice, defaultSource, keepsRunning, lockIn, dacVolume, forcesMaxVolume
+    case waveform, vuMeter, vuReference
+    case sync, hogMode, verifiesStream
+    case review, organizeHistory
+    case about
+
+    var category: SettingsCategory {
+        switch self {
+        case .folders, .artwork: return .library
+        case .theme, .colorScheme, .language: return .appearance
+        case .outputDevice, .defaultSource, .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume: return .playback
+        case .waveform, .vuMeter, .vuReference: return .meters
+        case .sync, .hogMode, .verifiesStream: return .appleMusic
+        case .review, .organizeHistory: return .review
+        case .about: return .about
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .folders: return String(localized: "本地音樂資料夾")
+        case .artwork: return String(localized: "重新讀取所有封面")
+        case .theme: return String(localized: "主題")
+        case .colorScheme: return String(localized: "配色")
+        case .language: return String(localized: "語言")
+        case .outputDevice: return String(localized: "獨佔輸出裝置")
+        case .defaultSource: return String(localized: "預設播放來源")
+        case .keepsRunning: return String(localized: "關閉視窗後繼續在背景執行")
+        case .lockIn: return String(localized: "切換取樣率後等待")
+        case .dacVolume: return String(localized: "DAC 音量")
+        case .forcesMaxVolume: return String(localized: "播放時固定為 100%")
+        case .waveform: return String(localized: "顯示響度波形")
+        case .vuMeter: return String(localized: "顯示 VU 錶")
+        case .vuReference: return String(localized: "VU 錶 0 VU 基準")
+        case .sync: return String(localized: "立即同步播放列表")
+        case .hogMode: return String(localized: "Hog 模式")
+        case .verifiesStream: return String(localized: "驗證串流樣本")
+        case .review: return String(localized: "未匹配校閱")
+        case .organizeHistory: return String(localized: "檔案整理紀錄")
+        case .about: return String(localized: "關於")
+        }
+    }
+
+    /// 畫面上寫在這一項下面的說明
+    var detail: String? {
+        switch self {
+        case .folders:
+            return String(localized: "會讀取這些資料夾與裡面所有子資料夾的音檔。不能以 Bit-Perfect 播放的檔案會隱藏。")
+        case .artwork:
+            return String(localized: "更換過檔案裡的封面後使用")
+        case .theme:
+            return String(localized: "每個主題都有淺色與深色版本，用「配色」切換。")
+        case .keepsRunning:
+            return String(localized: "開啟時，Apple Music 播放串流仍會自動切換 DAC 取樣率。關閉後，關掉視窗就會結束 App。")
+        case .lockIn:
+            return String(localized: "歌曲開頭被切掉時調長。這段靜音送在音樂之前，不影響 Bit-Perfect。")
+        case .forcesMaxVolume:
+            return String(localized: "macOS 音量滑桿控制的是 DAC 自己的音量，不是 100% 時 DAC 可能會縮放數位訊號。開啟後本地與 Apple Music 播放時都拉到最大，停止時還原；串流的大小聲用播放列的滑桿調整。DAC 直接推耳機或主動喇叭時聲音會突然變大，請先確認後級音量。")
+        case .waveform, .vuMeter:
+            return String(localized: "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。")
+        case .vuReference:
+            return String(localized: "依歌曲校準：0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準：指針代表實際電平，可以比較不同歌曲哪首比較大聲；母帶很大聲的歌在 −18 dBFS 會常頂到 +3。")
+        case .hogMode:
+            return String(localized: "Apple Music 輸出到虛擬裝置，由本 App 獨佔 DAC 原樣轉送，取樣率跟著每首歌切換。Music 停止 10 分鐘後交還 DAC。")
+        case .verifiesStream:
+            return String(localized: "檢查 Music 的輸出有沒有被改動。需要系統音訊錄音權限，只計算，不儲存音訊。")
+        case .colorScheme, .language, .outputDevice, .defaultSource, .dacVolume, .sync, .review, .organizeHistory, .about:
+            return nil
+        }
+    }
+
+    /// 不顯示在說明裡、但搜尋得到的文字：選項名稱、按鈕與只在特定情況出現的提示
+    var keywords: [String] {
+        switch self {
+        case .folders: return [String(localized: "加入資料夾…"), String(localized: "重新掃描")]
+        case .artwork: return [String(localized: "封面")]
+        case .theme: return ColorTheme.allCases.map(\.title)
+        case .colorScheme: return AppearanceMode.allCases.map(\.title)
+        case .language:
+            return AppLanguage.allCases.map(\.title) + [String(localized: "重新開啟 App 後才會換成新的語言，目前的播放會停止。")]
+        case .outputDevice: return [String(localized: "跟隨系統預設")]
+        case .defaultSource: return RoutePreference.allCases.flatMap { [$0.title, $0.detail] }
+        case .vuReference: return VUReference.allChoices.map(\.title)
+        case .hogMode:
+            return [String(localized: "需要先安裝 LosslessCompanion Bridge 虛擬裝置。"),
+                    String(localized: "LosslessSwitcher 正在執行，串流的取樣率切換交給它處理。")]
+        case .review:
+            return [String(localized: "手動連結"), String(localized: "標記為僅本地"), String(localized: "前往校閱"),
+                    String(localized: "清除所有校閱…")]
+        case .organizeHistory: return [String(localized: "復原")]
+        case .about: return ["LosslessCompanion"]
+        case .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume, .waveform, .vuMeter, .sync, .verifiesStream:
+            return []
+        }
+    }
+
+    /// 獨佔設定跟著目前的輸出裝置，沒有裝置時這幾列不存在
+    var needsOutputDevice: Bool {
+        [.lockIn, .dacVolume, .forcesMaxVolume].contains(self)
+    }
+}
+
+/// 目錄搜尋的一筆結果，也是設定頁捲動的目標
+struct SettingsEntry: Identifiable, Hashable {
+    let id: String
+    let category: SettingsCategory
+    let title: String
+    let detail: String?
+    let keywords: [String]
+    let needsOutputDevice: Bool
+    /// 標題、說明、關鍵字與分類名稱正規化後的文字
+    let searchKey: String
+    let titleKey: String
+
+    init(id: String, category: SettingsCategory, title: String, detail: String?, keywords: [String] = [],
+         needsOutputDevice: Bool = false) {
+        self.id = id
+        self.category = category
+        self.title = title
+        self.detail = detail
+        self.keywords = keywords
+        self.needsOutputDevice = needsOutputDevice
+        titleKey = SearchText.normalize(title)
+        searchKey = SearchText.normalize(([title, detail ?? "", category.title] + keywords).joined(separator: "\n"))
+    }
+}
+
+enum SettingsDirectoryItem: Hashable {
+    case category(SettingsCategory)
+    case entry(String)
+}
+
+enum SettingsCatalog {
+    static let shortcuts: [(title: String.LocalizationValue, keys: String.LocalizationValue)] = [
+        ("播放／暫停", "空白鍵"), ("下一首", "⌘→"), ("上一首", "⌘←"),
+        ("快轉 10 秒", "⌥⌘→"), ("倒轉 10 秒", "⌥⌘←"), ("停止", "⌘."),
+        ("切換重複模式", "⌘R"), ("前往目前歌曲", "⌘L"), ("顯示／隱藏佇列", "⌥⌘U"),
+        ("首頁", "⌘1"), ("歌手", "⌘2"), ("專輯", "⌘3"), ("歌曲", "⌘4"), ("收件匣", "⌘5"),
+        ("搜尋", "⌘F"), ("返回", "⌘["), ("設定", "⌘,"),
+    ]
+
+    static func shortcutID(_ index: Int) -> String { "shortcut.\(index)" }
+
+    /// 依目錄順序排好。語言要重新開啟 App 才會換，文字算一次就好
+    static let entries: [SettingsEntry] = SettingsCategory.allCases.flatMap { category -> [SettingsEntry] in
+        let items = SettingsItem.allCases.filter { $0.category == category }.map { item in
+            SettingsEntry(id: item.rawValue, category: category, title: item.title, detail: item.detail,
+                          keywords: item.keywords, needsOutputDevice: item.needsOutputDevice)
+        }
+        guard category == .shortcuts else { return items }
+        return items + shortcuts.enumerated().map { index, shortcut in
+            let keys = String(localized: shortcut.keys)
+            return SettingsEntry(id: shortcutID(index), category: .shortcuts, title: String(localized: shortcut.title),
+                                 detail: nil, keywords: [keys])
+        }
+    }
+
+    private static let entriesByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+
+    static func entry(id: String) -> SettingsEntry? { entriesByID[id] }
+
+    /// 每個詞都要出現在標題、說明、關鍵字或分類名稱裡，規則和側欄搜尋相同。結果依目錄順序
+    static func search(_ query: String, hasOutputDevice: Bool) -> [SettingsEntry] {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.isEmpty else { return [] }
+        return entries.filter { entry in
+            (hasOutputDevice || !entry.needsOutputDevice) && tokens.allSatisfy(entry.searchKey.contains)
+        }
+    }
+}
+
+/// 搜尋結果的一列：標題沒有包含所有詞時，下面多一行說明，看得出是哪裡符合
+private struct SettingsResultRow: View {
+    let entry: SettingsEntry
+    let query: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(entry.title)
+                .lineLimit(1)
+            if let context {
+                Text(context)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.solidSecondaryInk)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, context == nil ? 0 : 3)
+    }
+
+    private var context: String? {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.allSatisfy(entry.titleKey.contains) else { return nil }
+        let candidates = [entry.detail].compactMap { $0 } + entry.keywords
+        return candidates.first { text in
+            let key = SearchText.normalize(text)
+            return tokens.contains(where: key.contains)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// 設定頁正在短暫標出的那一列
+    @Entry var settingsHighlight: String? = nil
+}
+
+extension View {
+    /// 設定頁的一列：搜尋結果捲到這裡，並短暫畫上選取底色
+    func settingsAnchor(_ item: SettingsItem) -> some View {
+        settingsAnchor(item.rawValue)
+    }
+
+    func settingsAnchor(_ id: String) -> some View {
+        modifier(SettingsAnchor(id: id))
+    }
+}
+
+private struct SettingsAnchor: ViewModifier {
+    let id: String
+
+    @Environment(\.settingsHighlight) private var highlighted
+
+    func body(content: Content) -> some View {
+        content
+            .id(id)
+            .background {
+                RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
+                    .fill(Theme.selection)
+                    .padding(.horizontal, -6)
+                    .padding(.vertical, -4)
+                    .opacity(highlighted == id ? 1 : 0)
+            }
+    }
+}
+
+/// Debug 預覽用：LC_PREVIEW_SETTINGS_QUERY 預先填入設定搜尋，LC_PREVIEW_SETTINGS_REVEAL 捲到並標出某一項。正式版沒有作用
+enum PreviewSettings {
+    static var query: String { value("LC_PREVIEW_SETTINGS_QUERY") ?? "" }
+    static var revealed: String? { value("LC_PREVIEW_SETTINGS_REVEAL") }
+    /// 截圖要在標記淡出前拍到
+    static var keepsHighlight: Bool { revealed != nil }
+
+    private static func value(_ name: String) -> String? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment[name]
+        #else
+        return nil
+        #endif
     }
 }
 

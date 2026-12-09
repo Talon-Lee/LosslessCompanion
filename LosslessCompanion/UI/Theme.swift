@@ -44,24 +44,30 @@ enum ColorTheme: String, CaseIterable, Identifiable {
         // 月霧：石板藍灰配月光米白
         case (.moonHaze, false):
             return ThemePalette(background: 0xF2EEE7, sidebarTop: 0xEAE4D9, sidebarBottom: 0xDFD6C6, ink: 0x232836,
-                                accent: 0x3A404E, onAccent: 0xF2EEE7, backdropTop: 0xEDE7DD, backdropBottom: 0xD9D1C3)
+                                accent: 0x3A404E, onAccent: 0xF2EEE7, backdropTop: 0xEDE7DD, backdropBottom: 0xD9D1C3,
+                                selection: 0xC9C2B6)
         case (.moonHaze, true):
             return ThemePalette(background: 0x232836, sidebarTop: 0x343A49, sidebarBottom: 0x292E3C, ink: 0xE2D8C7,
-                                accent: 0xE2D8C7, onAccent: 0x232836, backdropTop: 0x3A404E, backdropBottom: 0x1C202B)
+                                accent: 0xE2D8C7, onAccent: 0x232836, backdropTop: 0x3A404E, backdropBottom: 0x1C202B,
+                                selection: 0x4F5464)
         // 港灣黎明：深海軍藍，往下透出黎明的玫瑰色
         case (.harborDawn, false):
             return ThemePalette(background: 0xF8F0EC, sidebarTop: 0xF2E5E0, sidebarBottom: 0xE6CCC2, ink: 0x0F1A30,
-                                accent: 0x263953, onAccent: 0xF8F0EC, backdropTop: 0xF1E2DC, backdropBottom: 0xE0BFB4)
+                                accent: 0x263953, onAccent: 0xF8F0EC, backdropTop: 0xF1E2DC, backdropBottom: 0xE0BFB4,
+                                selection: 0xD9B6AB)
         case (.harborDawn, true):
             return ThemePalette(background: 0x0F1A30, sidebarTop: 0x17253E, sidebarBottom: 0x38344F, ink: 0xF1E3DC,
-                                accent: 0xD9AB9E, onAccent: 0x0F1A30, backdropTop: 0x0F1A30, backdropBottom: 0x3B3550)
+                                accent: 0xD9AB9E, onAccent: 0x0F1A30, backdropTop: 0x0F1A30, backdropBottom: 0x3B3550,
+                                selection: 0x524A5E)
         // 雪國：帶一點藍的冷灰
         case (.snowCountry, false):
             return ThemePalette(background: 0xF1F3F5, sidebarTop: 0xE7EAEE, sidebarBottom: 0xD6DADF, ink: 0x252A32,
-                                accent: 0x2F353F, onAccent: 0xF1F3F5, backdropTop: 0xEBEEF1, backdropBottom: 0xD2D7DD)
+                                accent: 0x2F353F, onAccent: 0xF1F3F5, backdropTop: 0xEBEEF1, backdropBottom: 0xD2D7DD,
+                                selection: 0xBFC5CD)
         case (.snowCountry, true):
             return ThemePalette(background: 0x1F232A, sidebarTop: 0x2C313A, sidebarBottom: 0x252A32, ink: 0xD6DADF,
-                                accent: 0xC7CDD4, onAccent: 0x1F232A, backdropTop: 0x2C313A, backdropBottom: 0x171A1F)
+                                accent: 0xC7CDD4, onAccent: 0x1F232A, backdropTop: 0x2C313A, backdropBottom: 0x171A1F,
+                                selection: 0x454C57)
         }
     }
 }
@@ -79,6 +85,8 @@ struct ThemePalette {
     /// 播放頁封面色塊底下的漸層
     let backdropTop: UInt32
     let backdropBottom: UInt32
+    /// 側欄與設定目錄的選取底色，介於側欄漸層和強調色之間。上面的文字與圖示用 ink，對比至少 4.5:1
+    let selection: UInt32
 }
 
 enum Theme {
@@ -99,12 +107,28 @@ enum Theme {
     static var ink: Color { isThemed ? colors.ink : .primary }
     /// 取代 Theme.secondaryInk
     static var secondaryInk: Color { isThemed ? colors.secondaryInk : .secondary }
+    /// 不帶鮮明效果的文字色。側欄樣式的列表放在內容區時底下沒有材質，預設主題的 .primary 會畫得很淡
+    static var solidInk: Color { isThemed ? colors.ink : Color(nsColor: .labelColor) }
+    static var solidSecondaryInk: Color { isThemed ? colors.secondaryInk : Color(nsColor: .secondaryLabelColor) }
     static var sidebarGradient: LinearGradient {
         LinearGradient(colors: [colors.sidebarTop, colors.sidebarBottom], startPoint: .top, endPoint: .bottom)
     }
     static var backdropGradient: LinearGradient {
         LinearGradient(colors: [colors.backdropTop, colors.backdropBottom], startPoint: .top, endPoint: .bottom)
     }
+    /// 側欄、設定目錄選取的列與「設定」鍵的底色。上面的文字與圖示一律用 ink
+    static var selection: Color { Color(nsColor: colors.selection) }
+    /// 列表的選取底色畫在 AppKit 的列裡，要 NSColor
+    static var selectionNSColor: NSColor { colors.selection }
+
+    /// 側欄的搜尋欄、選取底色與「設定」鍵離列表左右邊緣的距離，三者要一樣寬
+    static let selectionInset: CGFloat = 8
+    static let selectionRadius: CGFloat = 7
+    static let selectionHeight: CGFloat = 28
+    /// 搜尋欄與「設定」鍵自己排圖示和文字，要和列表的列對齊：圖示欄寬 20 點、離底色左緣 10 點，文字再隔 8 點
+    static let sidebarIconLeading: CGFloat = 10
+    static let sidebarIconWidth: CGFloat = 20
+    static let sidebarIconSpacing: CGFloat = 8
 
     static let artworkRadius: CGFloat = 8
     static let smallArtworkRadius: CGFloat = 4
@@ -125,14 +149,18 @@ enum Theme {
 private struct ThemeColors {
     let accent, onAccent, background, ink, secondaryInk: Color
     let sidebarTop, sidebarBottom, backdropTop, backdropBottom: Color
+    let selection: NSColor
 
     init(_ theme: ColorTheme) {
-        func token(_ value: KeyPath<ThemePalette, UInt32>, alpha: CGFloat = 1, standard: @escaping (Bool) -> NSColor) -> Color {
-            Color(nsColor: NSColor(name: nil) { appearance in
+        func dynamic(_ value: KeyPath<ThemePalette, UInt32>, alpha: CGFloat = 1, standard: @escaping (Bool) -> NSColor) -> NSColor {
+            NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 guard let palette = theme.palette(isDark: isDark) else { return standard(isDark) }
                 return Theme.color(palette[keyPath: value]).withAlphaComponent(alpha)
-            })
+            }
+        }
+        func token(_ value: KeyPath<ThemePalette, UInt32>, alpha: CGFloat = 1, standard: @escaping (Bool) -> NSColor) -> Color {
+            Color(nsColor: dynamic(value, alpha: alpha, standard: standard))
         }
         accent = token(\.accent) { Theme.color($0 ? 0xECE9E3 : 0x2A2A2C) }
         onAccent = token(\.onAccent) { Theme.color($0 ? 0x1B1B1D : 0xF7F5F1) }
@@ -143,6 +171,8 @@ private struct ThemeColors {
         sidebarBottom = token(\.sidebarBottom) { _ in .clear }
         backdropTop = token(\.backdropTop) { _ in .windowBackgroundColor }
         backdropBottom = token(\.backdropBottom) { _ in .windowBackgroundColor }
+        // 預設主題的側欄是系統材質，用半透明的文字色，淺色時是淡灰、深色時是淡白
+        selection = dynamic(\.selection) { NSColor(white: $0 ? 1 : 0, alpha: $0 ? 0.12 : 0.08) }
     }
 }
 

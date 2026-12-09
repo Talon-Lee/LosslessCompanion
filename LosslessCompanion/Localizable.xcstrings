@@ -992,6 +992,146 @@
         }
       }
     },
+    "VU 錶 0 VU 基準": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VU Meter 0 VU Reference"
+          }
+        }
+      }
+    },
+    "主題": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme"
+          }
+        }
+      }
+    },
+    "依歌曲校準": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per Song"
+          }
+        }
+      }
+    },
+    "依歌曲校準：0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準：指針代表實際電平，可以比較不同歌曲哪首比較大聲；母帶很大聲的歌在 −18 dBFS 會常頂到 +3。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per song: 0 VU sits 2 dB above each song's chorus, so you can see the dynamics within a song but cannot compare songs. Fixed reference: the needle shows the actual level, so you can tell which song is louder. Loudly mastered songs often hit +3 at −18 dBFS."
+          }
+        }
+      }
+    },
+    "固定 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed %@"
+          }
+        }
+      }
+    },
+    "固定 %@（大聲母帶）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed %@ (Loud Masters)"
+          }
+        }
+      }
+    },
+    "固定 %@（錄音室標準）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed %@ (Studio Standard)"
+          }
+        }
+      }
+    },
+    "搜尋設定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Settings"
+          }
+        }
+      }
+    },
+    "播放與輸出": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playback and Output"
+          }
+        }
+      }
+    },
+    "月霧": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moon Haze"
+          }
+        }
+      }
+    },
+    "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The first time a local song plays, its loudness is analyzed from the file in the background without affecting playback, and the result is cached. Apple Music streams have no waveform, and the VU meter needs system audio recording permission."
+          }
+        }
+      }
+    },
+    "校閱與整理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review and Organize"
+          }
+        }
+      }
+    },
+    "每個主題都有淺色與深色版本，用「配色」切換。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each theme has a light and a dark version. Switch between them with Appearance."
+          }
+        }
+      }
+    },
+    "沒有符合的設定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Matching Settings"
+          }
+        }
+      }
+    },
     "沒有讀取音樂資料夾的權限": {
       "localizations": {
         "en": {
@@ -1472,23 +1612,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "The macOS volume slider controls the DAC's own volume. Below 100%, the DAC may scale the digital signal. When this is on, the volume goes to maximum during local and Apple Music playback and is restored when playback stops. Use the slider in the playback bar to adjust streaming loudness. If the DAC drives headphones or active speakers directly, the sound can suddenly get louder, so check your downstream volume first."
-          }
-        }
-      }
-    },
-    "section.playback": {
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Playback"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "new",
-            "value": "播放"
           }
         }
       }
@@ -2960,6 +3083,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "Queue"
+          }
+        }
+      }
+    },
+    "波形與 VU 錶": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waveform and VU Meter"
+          }
+        }
+      }
+    },
+    "港灣黎明": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harbor Dawn"
+          }
+        }
+      }
+    },
+    "雪國": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snow Country"
+          }
+        }
+      }
+    },
+    "音樂庫": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Library"
+          }
+        }
+      }
+    },
+    "預設": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default"
+          }
+        }
+      }
+    },
+    "顯示 VU 錶": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show VU Meter"
           }
         }
       }
@@ -6282,6 +6465,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Show Queue"
+          }
+        }
+      }
+    },
+    "顯示響度波形": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Loudness Waveform"
           }
         }
       }

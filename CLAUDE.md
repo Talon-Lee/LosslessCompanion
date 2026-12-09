@@ -38,6 +38,7 @@ Ask the user first. The app is their everyday player.
    ```
    The certificate is "LosslessCompanion Local Signing" in the login keychain. Signing can wait on a keychain prompt; the user should choose 永遠允許. Check `codesign -dr - dist/LosslessCompanion.app` shows `certificate leaf`.
 5. Relaunch with `open dist/LosslessCompanion.app`.
+6. Check the Dock. If the kept-in-Dock tile has no running dot (a second LosslessCompanion icon appears instead), the Dock missed the swapped bundle: unregister build copies in `/tmp` with `lsregister -u <path>` (lsregister lives in `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/`; `lsregister -dump` lists them) and run `killall Dock`.
 
 ## Conventions
 

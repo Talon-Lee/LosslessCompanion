@@ -55,6 +55,8 @@ final class NavigationModel: ObservableObject {
     @Published var exportRequest: ExportSheetRequest?
     @Published var showsPlayer = false
     @Published var revealRequest: PlaylistReveal?
+    /// 設定頁上次看的分類，App 開著的期間都記得
+    @Published var settingsCategory = SettingsCategory.library
     @Published var searchText = "" {
         didSet { if !searchText.isEmpty { path = [] } }
     }
@@ -434,41 +436,46 @@ struct SidebarView: View {
     /// 側欄頂端被標題列佔去的高度。全螢幕時是 0，搜尋欄會直接貼在側欄圓角面板的上緣
     @State private var topSafeArea: CGFloat = 0
 
+    /// 分組標題列比內容列往右延伸得多，+ 要往內收這麼多才會和右邊的數字對齊
+    private static let headerTrailingInset: CGFloat = 17
+    /// 底部的狀態文字和分組標題的文字對齊
+    private static let footerTextLeading: CGFloat = 6
+
     var body: some View {
         List(selection: selectionBinding) {
             Label("首頁", systemImage: "house")
-                .tag(SidebarItem.home)
+                .selectableRow(SidebarItem.home, selection: navigation.selection)
 
             Section {
                 Label("最近加入", systemImage: "clock")
-                    .tag(SidebarItem.recentlyAdded)
+                    .selectableRow(SidebarItem.recentlyAdded, selection: navigation.selection)
                 Label("歌手", systemImage: "music.microphone")
-                    .tag(SidebarItem.artists)
+                    .selectableRow(SidebarItem.artists, selection: navigation.selection)
                 Label("專輯", systemImage: "square.stack")
-                    .tag(SidebarItem.albums)
+                    .selectableRow(SidebarItem.albums, selection: navigation.selection)
                 Label("歌曲", systemImage: "music.note")
-                    .tag(SidebarItem.songs)
+                    .selectableRow(SidebarItem.songs, selection: navigation.selection)
                 Label("類型", systemImage: "guitars")
-                    .tag(SidebarItem.genres)
+                    .selectableRow(SidebarItem.genres, selection: navigation.selection)
                 Label("作曲者", systemImage: "music.quarternote.3")
-                    .tag(SidebarItem.composers)
+                    .selectableRow(SidebarItem.composers, selection: navigation.selection)
                 Label("合輯", systemImage: "person.2")
-                    .tag(SidebarItem.compilations)
+                    .selectableRow(SidebarItem.compilations, selection: navigation.selection)
                 Label("未匹配曲目／專輯", systemImage: "questionmark.circle")
                     .badge(model.index.unmatchedTracks.count)
                     .lineLimit(1)
-                    .tag(SidebarItem.unmatched)
+                    .selectableRow(SidebarItem.unmatched, selection: navigation.selection)
                 Label("僅本地", systemImage: "internaldrive")
                     .badge(model.localOnlyTracks.count)
                     .lineLimit(1)
-                    .tag(SidebarItem.localOnly)
+                    .selectableRow(SidebarItem.localOnly, selection: navigation.selection)
                 Label("收件匣", systemImage: "tray.and.arrow.down")
                     .badge(inbox.reviewCount)
-                    .tag(SidebarItem.inbox)
+                    .selectableRow(SidebarItem.inbox, selection: navigation.selection)
                 ForEach(folderPlaylists.playlists) { playlist in
                     Label(playlist.name, systemImage: "folder")
                         .lineLimit(1)
-                        .tag(SidebarItem.folderPlaylist(playlist.id))
+                        .selectableRow(SidebarItem.folderPlaylist(playlist.id), selection: navigation.selection)
                         .contextMenu {
                             Button("移除播放列表") { model.removeFolderPlaylist(playlist) }
                         }
@@ -485,15 +492,17 @@ struct SidebarView: View {
                     .help("把資料夾加入成播放列表")
                     .accessibilityLabel("把資料夾加入成播放列表")
                 }
+                // 標題列比內容列寬，右緣幾乎貼著側欄；+ 收回到和右邊的數字同一條線
+                .padding(.trailing, Self.headerTrailingInset)
             }
 
             Section("Apple Music") {
                 Label("最近加入", systemImage: "clock")
-                    .tag(SidebarItem.musicRecent)
+                    .selectableRow(SidebarItem.musicRecent, selection: navigation.selection)
                 ForEach(playlists.playlists) { playlist in
                     Label(playlist.name, systemImage: playlist.isSmart ? "gearshape" : "music.note.list")
                         .lineLimit(1)
-                        .tag(SidebarItem.playlist(playlist.id))
+                        .selectableRow(SidebarItem.playlist(playlist.id), selection: navigation.selection)
                 }
             }
         }
@@ -501,8 +510,8 @@ struct SidebarView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             // 左右和列表的選取底色、設定鍵對齊；上面沒有標題列時，離面板上緣也留同樣的距離
             SidebarSearchField(text: $navigation.searchText)
-                .padding(.horizontal, 8)
-                .padding(.top, topSafeArea < 1 ? 8 : 0)
+                .padding(.horizontal, Theme.selectionInset)
+                .padding(.top, topSafeArea < 1 ? Theme.selectionInset : 0)
                 .padding(.bottom, 6)
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
@@ -560,44 +569,63 @@ struct SidebarView: View {
                 Spacer(minLength: 0)
             }
             .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
+            .foregroundStyle(Theme.secondaryInk)
+            .padding(.horizontal, Self.footerTextLeading)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Theme.selectionInset)
         .padding(.top, 6)
         .padding(.bottom, 10)
     }
 
+    /// 和列表選到的列同一個底色、高度與內距
     private var settingsButton: some View {
-        Button {
+        let isSelected = navigation.selection == .settings
+        return Button {
             navigation.open(.settings)
         } label: {
             Label("設定", systemImage: "gearshape")
+                .labelStyle(SidebarLabelStyle())
                 .font(.system(size: 13))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .foregroundStyle(Theme.ink)
+                .padding(.leading, Theme.sidebarIconLeading)
+                .frame(maxWidth: .infinity, minHeight: Theme.selectionHeight, alignment: .leading)
                 .background {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(navigation.selection == .settings ? Theme.ink.opacity(0.1) : .clear)
+                    RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
+                        .fill(isSelected ? Theme.selection : .clear)
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-/// 工具列隱藏後系統的搜尋欄不一定還在，自己畫一個行為才固定
+/// 側欄列表外的圖示加文字：圖示放在固定寬的欄裡，和列表的列對齊
+struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: Theme.sidebarIconSpacing) {
+            configuration.icon
+                .frame(width: Theme.sidebarIconWidth)
+            configuration.title
+        }
+    }
+}
+
+/// 工具列隱藏後系統的搜尋欄不一定還在，自己畫一個行為才固定。設定頁的目錄也用它
 struct SidebarSearchField: View {
     @Binding var text: String
+    var prompt: LocalizedStringKey = "搜尋"
+    /// ⌘F 只能給一個搜尋欄，留給側欄
+    var focusesOnCommandF = true
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Theme.sidebarIconSpacing) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-            TextField("搜尋", text: $text)
+                .frame(width: Theme.sidebarIconWidth)
+            TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($isFocused)
@@ -617,13 +645,16 @@ struct SidebarSearchField: View {
                 .accessibilityLabel("清除搜尋")
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.leading, Theme.sidebarIconLeading)
+        .padding(.trailing, 8)
+        .frame(height: Theme.selectionHeight)
+        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous))
         .background {
-            Button("") { isFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .opacity(0)
+            if focusesOnCommandF {
+                Button("") { isFocused = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .opacity(0)
+            }
         }
     }
 }

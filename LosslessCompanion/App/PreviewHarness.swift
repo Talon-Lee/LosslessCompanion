@@ -26,6 +26,10 @@ enum PreviewHarness {
         NSApp.setActivationPolicy(.accessory)
         let usesRealWindow = environment["LC_PREVIEW_ROOT"] != nil
         if usesRealWindow {
+            // 不改配色設定：那會寫進和正式版共用的偏好設定
+            if let appearance = environment["LC_PREVIEW_APPEARANCE"] {
+                NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+            }
             // 真實視窗畫不成圖片，這個模式只用來檢查版面會不會空轉。螢幕外的視窗輔助使用讀不到，要操作時排到最後面
             if environment["LC_PREVIEW_AX"] != nil { NSApp.windows.first?.orderBack(nil) }
             else { NSApp.windows.first?.setFrameOrigin(NSPoint(x: -3000, y: 200)) }
@@ -137,7 +141,10 @@ enum PreviewHarness {
                 navigation.open(.musicRecent)
                 navigation.open(.musicAlbum(model.index.recentMusic[index]))
             }
-        case "settings": navigation.open(.settings)
+        case "settings":
+            // 參數是分類，例如 settings:playback
+            if let category = SettingsCategory(rawValue: argument) { navigation.settingsCategory = category }
+            navigation.open(.settings)
         case "review":
             navigation.open(.unmatched)
             // 比對要幾秒才跑完，太早開佇列是空的
