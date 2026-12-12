@@ -218,6 +218,17 @@ enum MusicScripts {
         """
     }
 
+    /// 自動播放的串流歌曲不在資料庫裡，封面只能從目前的歌讀。先確認 Music 還在播同一首，否則會拿到下一首的封面
+    static func currentArtwork(trackID: String) throws -> String {
+        guard isIdentifier(trackID) else { throw MusicScriptError.invalidIdentifier }
+        return """
+        tell application "Music"
+            if persistent ID of current track is not "\(trackID)" then error number -1728
+            return raw data of artwork 1 of current track
+        end tell
+        """
+    }
+
     static func seek(to seconds: TimeInterval) -> String {
         "tell application \"Music\" to set player position to \(String(format: "%.3f", max(0, seconds)))"
     }
@@ -242,6 +253,29 @@ enum MusicScripts {
     static let playerPosition = "tell application \"Music\" to get player position"
     /// 只看通知不夠：自動播放接上的歌曲，通知裡沒有 PersistentID
     static let playerProgress = "tell application \"Music\" to get {player position, persistent ID of current track}"
+    /// 自動播放接上的歌只能從 current track 讀。不是每種歌曲都有歌手、專輯或長度，讀不到就留空
+    static let currentTrack = """
+    tell application "Music"
+        if player state is stopped then return {}
+        set theTrack to current track
+        set trackArtist to ""
+        set trackAlbum to ""
+        set trackDuration to 0
+        try
+            set trackArtist to artist of theTrack
+        end try
+        try
+            set trackAlbum to album of theTrack
+        end try
+        try
+            set trackDuration to duration of theTrack
+        end try
+        set currentPosition to player position
+        set isPlaying to player state is playing
+        return {persistent ID of theTrack, name of theTrack, trackArtist, trackAlbum, trackDuration, currentPosition, isPlaying}
+    end tell
+    """
+    static let nextTrack = "tell application \"Music\" to next track"
     static let volume = "tell application \"Music\" to get sound volume"
     /// 沒有目前歌曲時單曲欄位讀不到，要分開處理
     static let processing = """

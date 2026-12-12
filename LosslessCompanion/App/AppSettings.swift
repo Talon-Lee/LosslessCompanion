@@ -120,6 +120,7 @@ final class AppSettings: ObservableObject {
         static let keepsRunningInBackground = "keepsRunningInBackground"
         static let outputOptions = "outputOptions"
         static let verifiesStreamSamples = "verifiesStreamSamples"
+        static let followsMusicAutoplay = "followsMusicAutoplay"
         static let usesHogBridge = "usesHogBridge"
         static let processesInbox = "processesInbox"
         static let showsVUMeter = "showsVUMeter"
@@ -183,6 +184,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(keepsRunningInBackground, forKey: Key.keepsRunningInBackground) }
     }
 
+    /// 佇列播完後 Apple Music 接上的自動播放：開啟時跟著顯示，關閉時暫停 Music。預設和 Music 本身的行為一樣繼續播
+    @Published var followsMusicAutoplay: Bool {
+        didSet { defaults.set(followsMusicAutoplay, forKey: Key.followsMusicAutoplay) }
+    }
+
     /// 需要系統音訊錄音權限，所以預設關閉
     @Published var verifiesStreamSamples: Bool {
         didSet { defaults.set(verifiesStreamSamples, forKey: Key.verifiesStreamSamples) }
@@ -242,6 +248,7 @@ final class AppSettings: ObservableObject {
         language = launchLanguage
         keepsRunningInBackground = defaults.object(forKey: Key.keepsRunningInBackground) as? Bool ?? true
         verifiesStreamSamples = defaults.bool(forKey: Key.verifiesStreamSamples)
+        followsMusicAutoplay = defaults.object(forKey: Key.followsMusicAutoplay) as? Bool ?? true
         usesHogBridge = defaults.object(forKey: Key.usesHogBridge) as? Bool ?? true
         processesInbox = defaults.object(forKey: Key.processesInbox) as? Bool ?? true
         showsVUMeter = defaults.object(forKey: Key.showsVUMeter) as? Bool ?? true

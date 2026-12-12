@@ -68,6 +68,20 @@ struct QueueItem: Identifiable, Hashable {
     let route: PlaybackRoute
     let local: LibraryTrack?
     let stream: StreamReference?
+    /// 佇列播完後 Music 自己接上的歌。不在任何歌單裡，只有正在播時才留在佇列中
+    var isAutoplay = false
+}
+
+/// Music 目前在播的歌。自動播放接上的串流歌曲不在任何歌單裡，只能這樣讀到
+struct MusicCurrentTrack: Equatable {
+    let trackID: String
+    let title: String
+    let artist: String
+    let album: String
+    /// 讀不到長度時是 0
+    let duration: TimeInterval
+    let position: TimeInterval
+    let isPlaying: Bool
 }
 
 extension QueueItem {
@@ -80,6 +94,14 @@ extension QueueItem {
         self.init(id: "\(playlistID)-\(entry.id)", title: entry.title, artist: entry.artist, album: entry.album,
                   duration: entry.duration, route: route, local: match,
                   stream: StreamReference(playlistID: playlistID, trackID: entry.trackID))
+    }
+
+    init(autoplay track: MusicCurrentTrack) {
+        self.init(id: "autoplay:" + track.trackID,
+                  title: track.title.isEmpty ? String(localized: "Apple Music 自動播放") : track.title,
+                  artist: track.artist, album: track.album, duration: track.duration, route: .appleMusic, local: nil,
+                  stream: StreamReference(playlistID: MusicScripts.libraryPlaylistID, trackID: track.trackID),
+                  isAutoplay: true)
     }
 }
 
@@ -198,4 +220,8 @@ protocol StreamTransport: AnyObject {
     func pauseIfPlaying(completion: @escaping () -> Void)
     func seek(to seconds: TimeInterval)
     func setPositionPolling(_ enabled: Bool)
+    /// 讀 Music 目前的歌；沒有在播或讀不到時是 nil
+    func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void)
+    /// 讓 Music 自己換到下一首。自動播放的歌沒有佇列可以跳
+    func skipToNextTrack()
 }

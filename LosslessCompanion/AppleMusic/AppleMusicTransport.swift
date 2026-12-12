@@ -155,6 +155,25 @@ final class AppleMusicTransport: NSObject, StreamTransport {
         pollTimer = timer
     }
 
+    func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void) {
+        guard runner.isMusicRunning else { return completion(nil) }
+        runner.run(MusicScripts.currentTrack) { result in
+            guard case .success(let list) = result, list.numberOfItems == 7,
+                  let trackID = list.atIndex(1)?.stringValue, MusicScripts.isIdentifier(trackID) else { return completion(nil) }
+            completion(MusicCurrentTrack(trackID: trackID,
+                                         title: list.atIndex(2)?.stringValue ?? "",
+                                         artist: list.atIndex(3)?.stringValue ?? "",
+                                         album: list.atIndex(4)?.stringValue ?? "",
+                                         duration: max(0, list.atIndex(5)?.doubleValue ?? 0),
+                                         position: max(0, list.atIndex(6)?.doubleValue ?? 0),
+                                         isPlaying: list.atIndex(7)?.booleanValue ?? true))
+        }
+    }
+
+    func skipToNextTrack() {
+        runner.run(MusicScripts.nextTrack) { _ in }
+    }
+
     private func poll() {
         // Music 被關掉時不會送出通知
         guard runner.isMusicRunning else {

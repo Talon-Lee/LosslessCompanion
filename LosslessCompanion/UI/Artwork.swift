@@ -18,6 +18,8 @@ enum ArtworkSource: Hashable {
     case localThenStream(LibraryTrack, StreamReference)
     /// Music 資料庫裡不一定在任何歌單中的歌曲
     case musicLibrary(trackID: String)
+    /// 自動播放接上的歌：不一定在資料庫裡，向 Music 要目前這首的封面，要不到再查 Apple Music 目錄
+    case nowPlaying(trackID: String, title: String, artist: String)
     case none
 
     /// 同一張專輯共用一張圖；同一個資料夾可能混放不同專輯，所以連專輯名稱一起算
@@ -25,7 +27,7 @@ enum ArtworkSource: Hashable {
         switch self {
         case .local(let track), .localThenStream(let track, _): return "local:\(track.folder)\n\(track.album)"
         case .stream(let reference): return "stream:" + reference.trackID
-        case .musicLibrary(let trackID): return "stream:" + trackID
+        case .musicLibrary(let trackID), .nowPlaying(let trackID, _, _): return "stream:" + trackID
         case .none: return nil
         }
     }
@@ -38,6 +40,7 @@ struct ArtworkRequest: Hashable {
 
 extension QueueItem {
     var artworkSource: ArtworkSource {
+        if isAutoplay, let stream { return .nowPlaying(trackID: stream.trackID, title: title, artist: artist) }
         switch (local, stream) {
         case (let local?, let stream?): return .localThenStream(local, stream)
         case (let local?, nil): return .local(local)
@@ -121,9 +124,28 @@ final class ArtworkStore: ObservableObject {
             return await fetch(.stream(reference))
         case .musicLibrary(let trackID):
             return await readFromMusic(try? MusicScripts.libraryArtwork(trackID: trackID))
+        case .nowPlaying(let trackID, let title, let artist):
+            if let data = await readFromMusic(try? MusicScripts.currentArtwork(trackID: trackID)) { return data }
+            if let data = await readFromMusic(try? MusicScripts.libraryArtwork(trackID: trackID)) { return data }
+            return await catalogArtwork(title: title, artist: artist)
         case .none:
             return nil
         }
+    }
+
+    /// 只採用歌名與歌手都相同的結果，寧可沒有封面也不要放錯
+    private func catalogArtwork(title: String, artist: String) async -> Data? {
+        guard AppRuntime.current.isLive, !title.isEmpty, !artist.isEmpty,
+              let request = CatalogSearch.request(term: artist + " " + title, kind: .song,
+                                                  country: CatalogSearchService.defaultCountry),
+              let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let match = CatalogSearch.decode(data, kind: .song).first {
+            $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame
+                && $0.subtitle.localizedCaseInsensitiveCompare(artist) == .orderedSame
+        }
+        guard let url = match?.artworkURL, let (image, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        return Self.stored(from: image)
     }
 
     private func readFromMusic(_ script: String?) async -> Data? {

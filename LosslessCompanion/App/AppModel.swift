@@ -183,6 +183,7 @@ final class AppModel: ObservableObject {
 
         player.onFolderAccessDenied = { [weak self] in self?.folderAccessDenied = true }
         player.onLocalPlayCounted = { [playCounts] track in playCounts.recordPlay(of: track.path) }
+        player.followsAutoplay = { [settings] in settings.followsMusicAutoplay }
         inbox.libraryTracks = { [library] in library.tracks }
         inbox.musicLibrary = { [playlists] in playlists.library }
         inbox.isMusicLibraryReady = { [playlists] in playlists.lastSynced != nil || !playlists.library.isEmpty }
@@ -334,6 +335,13 @@ final class AppModel: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] _ in self?.streamFormat = nil }
             .store(in: &cancellables)
+        // 自動播放的歌是 Music 先開始播、這裡才跟上，規格可能已經到了，要取回 Music 這首的紀錄。
+        // 接連兩首自動播放時佇列位置不變，上面不會清掉，所以這裡一律重設
+        player.onAutoplayFollowed = { [weak self] in
+            guard let self else { return }
+            self.streamFormat = self.rateMatcher?.currentTrackFormat
+            self.refreshStreamPath()
+        }
 
         settings.$deviceUID
             .dropFirst()
@@ -1037,6 +1045,8 @@ final class InertStreamTransport: StreamTransport {
     func pauseIfPlaying(completion: @escaping () -> Void) { completion() }
     func seek(to seconds: TimeInterval) {}
     func setPositionPolling(_ enabled: Bool) {}
+    func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void) { completion(nil) }
+    func skipToNextTrack() {}
 }
 
 /// Debug 預覽用：LC_PREVIEW_QUERY 可以預先填入頁內搜尋框。正式版永遠是空的

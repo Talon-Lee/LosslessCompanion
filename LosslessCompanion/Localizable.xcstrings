@@ -6528,6 +6528,36 @@
           }
         }
       }
+    },
+    "跟隨 Apple Music 自動播放": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow Apple Music Autoplay"
+          }
+        }
+      }
+    },
+    "開啟時，佇列的最後一首播完後，Apple Music 自動接著播的歌會顯示在播放列，DAC 取樣率照樣跟著每首歌切換。關閉時，最後一首播完就暫停 Apple Music。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When on, songs Apple Music autoplays after the last song in the queue appear in the play bar, and the DAC sample rate still follows each song. When off, Apple Music pauses as soon as the last song finishes."
+          }
+        }
+      }
+    },
+    "Apple Music 自動播放": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music Autoplay"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

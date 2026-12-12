@@ -109,6 +109,22 @@ final class FakeStream: StreamTransport {
     }
     func seek(to seconds: TimeInterval) { seeks.append(seconds) }
     func setPositionPolling(_ enabled: Bool) { polling = enabled }
+    var currentTrackReads = 0
+    var currentTrackCompletion: ((MusicCurrentTrack?) -> Void)?
+    var skips = 0
+    func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void) {
+        currentTrackReads += 1
+        currentTrackCompletion = completion
+    }
+    func skipToNextTrack() {
+        log("stream.next")
+        skips += 1
+    }
+    func finishRead(_ track: MusicCurrentTrack?) {
+        let completion = currentTrackCompletion
+        currentTrackCompletion = nil
+        completion?(track)
+    }
     func finishPlay(_ error: Error? = nil) {
         let completion = playCompletion
         playCompletion = nil

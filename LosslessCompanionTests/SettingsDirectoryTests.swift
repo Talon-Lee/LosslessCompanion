@@ -62,7 +62,7 @@ final class SettingsDirectoryTests: XCTestCase {
     func testCategoryNameMatchesItsSettingsInDirectoryOrder() {
         let results = SettingsCatalog.search(SettingsCategory.appleMusic.title, hasOutputDevice: true)
         let appleMusic = results.filter { $0.category == .appleMusic }.map(\.id)
-        XCTAssertEqual(appleMusic, [SettingsItem.sync, .hogMode, .verifiesStream].map(\.rawValue))
+        XCTAssertEqual(appleMusic, [SettingsItem.sync, .autoplay, .hogMode, .verifiesStream].map(\.rawValue))
         let order = results.map { SettingsCategory.allCases.firstIndex(of: $0.category)! }
         XCTAssertEqual(order, order.sorted())
     }

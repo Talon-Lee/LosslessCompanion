@@ -1134,6 +1134,195 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(player.status, .idle)
         XCTAssertEqual(player.queue.count, 2)
     }
+
+    // MARK: - Autoplay after the queue ends
+
+    private func autoplayTrack(_ id: String, title: String = "Next Song", position: TimeInterval = 0.5) -> MusicCurrentTrack {
+        MusicCurrentTrack(trackID: id, title: title, artist: "X", album: "Y", duration: 100, position: position, isPlaying: true)
+    }
+
+    /// 開啟跟隨：最後一首不暫停，Music 接上的歌讀回來後接在佇列後面顯示
+    func testFollowsAutoplayAfterLastTrack() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        let scheduled = timers.count
+
+        stream.onProgress?(99, "A")
+        XCTAssertEqual(timers.count, scheduled)
+
+        stream.onProgress?(0.5, "C1")
+        stream.onProgress?(1.5, "C1")
+        XCTAssertEqual(stream.currentTrackReads, 1)
+        stream.finishRead(autoplayTrack("C1"))
+
+        XCTAssertFalse(events.contains("stream.pause"))
+        XCTAssertEqual(player.queue.map(\.title), ["a", "Next Song"])
+        XCTAssertEqual(player.currentIndex, 1)
+        XCTAssertEqual(player.currentItem?.isAutoplay, true)
+        XCTAssertEqual(player.currentItem?.artist, "X")
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.clock.elapsed, 0.5)
+        XCTAssertEqual(player.clock.duration, 100)
+        XCTAssertTrue(stream.polling)
+
+        stream.onProgress?(10, "C1")
+        XCTAssertEqual(player.clock.elapsed, 10)
+        XCTAssertEqual(player.status, .playing)
+    }
+
+    /// Music 在最後一首結尾送出停止，接著才開始自動播放：仍然跟上
+    func testFollowsAutoplayThatStartsAfterMusicStopped() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(98, "A")
+
+        stream.onEvent?(.stopped)
+        XCTAssertEqual(player.status, .idle)
+
+        stream.onEvent?(.playing(trackID: nil))
+        stream.finishRead(autoplayTrack("C1"))
+
+        XCTAssertFalse(events.contains("stream.pause"))
+        XCTAssertEqual(player.queue.map(\.title), ["a", "Next Song"])
+        XCTAssertEqual(player.currentItem?.isAutoplay, true)
+        XCTAssertEqual(player.status, .playing)
+    }
+
+    func testAutoplayTracksChain() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        stream.onProgress?(0.5, "C1")
+        stream.finishRead(autoplayTrack("C1", title: "one"))
+
+        stream.onProgress?(99, "C1")
+        stream.onProgress?(0.5, "C2")
+        stream.finishRead(autoplayTrack("C2", title: "two"))
+
+        XCTAssertEqual(player.queue.map(\.title), ["a", "two"])
+        XCTAssertEqual(player.currentItem?.title, "two")
+        XCTAssertFalse(events.contains("stream.pause"))
+    }
+
+    func testNextOnAutoplayTrackAsksMusicToSkip() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        stream.onProgress?(0.5, "C1")
+        stream.finishRead(autoplayTrack("C1", title: "one"))
+        stream.onProgress?(30, "C1")
+
+        player.next()
+        XCTAssertEqual(stream.skips, 1)
+        stream.onProgress?(0.2, "C2")
+        stream.finishRead(autoplayTrack("C2", title: "two", position: 0.2))
+
+        XCTAssertEqual(player.queue.map(\.title), ["a", "two"])
+        XCTAssertEqual(player.status, .playing)
+    }
+
+    func testPreviousFromAutoplayTrackReturnsToTheQueue() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        stream.onProgress?(0.5, "C1")
+        stream.finishRead(autoplayTrack("C1"))
+
+        player.previous()
+
+        XCTAssertEqual(player.queue.map(\.title), ["a"])
+        XCTAssertEqual(player.currentIndex, 0)
+        XCTAssertEqual(stream.played.last?.trackID, "A")
+    }
+
+    /// 開啟跟隨也不能把使用者在 Music 中途點的歌當成自動播放
+    func testOtherTrackMidSongIsNotFollowed() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(30, "A")
+
+        stream.onProgress?(1, "OTHER")
+
+        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(stream.currentTrackReads, 0)
+        XCTAssertFalse(events.contains("stream.pause"))
+    }
+
+    func testAutoplayIsNotFollowedWhileQueueHasMore() {
+        player.followsAutoplay = { true }
+        startStream([streamItem("a", trackID: "A", seconds: 100), streamItem("b", trackID: "B")])
+        stream.onProgress?(98.5, "A")
+
+        stream.onProgress?(1, "AUTOPLAY")
+
+        XCTAssertEqual(stream.currentTrackReads, 0)
+        XCTAssertEqual(stream.played.last?.trackID, "B")
+    }
+
+    /// 關閉跟隨：自動播放在暫停之前就開始了，也要馬上暫停
+    func testAutoplayBeforeTheEndTimerIsPausedWhenNotFollowing() {
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(98.5, "A")
+        events.removeAll()
+
+        stream.onProgress?(1, "C1")
+
+        XCTAssertEqual(events, ["stream.pause"])
+        XCTAssertEqual(player.status, .idle)
+        XCTAssertTrue(player.queue.isEmpty)
+        XCTAssertEqual(stream.currentTrackReads, 0)
+    }
+
+    /// 關閉跟隨：暫停之後才晚到的自動播放也要擋下，換取樣率的橋接也不能把它接回去
+    func testLateAutoplayIsPausedWhenNotFollowing() {
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        fireLastTimer()
+        events.removeAll()
+
+        stream.onEvent?(.playing(trackID: nil))
+
+        XCTAssertEqual(events, ["stream.pause"])
+        XCTAssertEqual(player.status, .idle)
+        XCTAssertFalse(player.canResumeAfterRateSwitch)
+    }
+
+    func testResumingTheLastTrackInMusicIsNotPaused() {
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        fireLastTimer()
+        events.removeAll()
+
+        stream.onEvent?(.playing(trackID: "A"))
+
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    func testAutoplayWatchEnds() {
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        fireLastTimer()
+        events.removeAll()
+        clock.advance(10)
+
+        stream.onEvent?(.playing(trackID: nil))
+
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertTrue(player.canResumeAfterRateSwitch)
+    }
+
+    func testStartingNewPlaybackEndsTheAutoplayWatch() {
+        startStream([streamItem("a", trackID: "A", seconds: 100)])
+        stream.onProgress?(99, "A")
+        fireLastTimer()
+        startStream([streamItem("b", trackID: "B", seconds: 100)])
+        events.removeAll()
+
+        stream.onEvent?(.playing(trackID: "B"))
+
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertEqual(player.status, .playing)
+    }
 }
 
 final class QueueBuilderTests: XCTestCase {
