@@ -245,6 +245,58 @@ final class DebugControl: NSObject {
             // 右鍵選單會卡住主執行緒直到關閉，先回覆，選單由輔助使用介面操作
             DispatchQueue.main.async { [weak self] in self?.rightClick(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0) }
             return
+        case "dockmenu":
+            // 走 Dock 實際呼叫的路徑：SwiftUI 的 delegate 轉給 CompanionDelegate
+            let menu = NSApp.delegate?.applicationDockMenu?(NSApp)
+            reply(["items": menu.map(Self.describe) ?? ["<nil>"]])
+            return
+        case "dockpress":
+            // 參數是以 / 分隔的標題路徑，例如 重複/單曲
+            let path = arguments.joined(separator: " ").split(separator: "/").map(String.init)
+            var menu = NSApp.delegate?.applicationDockMenu?(NSApp)
+            var found: NSMenuItem?
+            for title in path {
+                found = menu?.items.first { $0.title == title }
+                menu = found?.submenu
+            }
+            if let found, let action = found.action, found.isEnabled {
+                NSApp.sendAction(action, to: found.target, from: found)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+                reply(["pressed": found?.title ?? "<not found>", "enabled": found?.isEnabled ?? false,
+                       "repeat": player.repeatMode.rawValue, "status": "\(player.status)", "showsPlayer": model.navigation.showsPlayer,
+                       "items": NSApp.delegate?.applicationDockMenu?(NSApp).map(Self.describe) ?? ["<nil>"]])
+            }
+            return
+        case "notifystatus":
+            TrackChangeNotifier.shared?.refreshAuthorization()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+                let notifier = TrackChangeNotifier.shared
+                reply(["exists": notifier != nil, "authorization": notifier?.authorization.rawValue ?? -1,
+                       "denied": notifier?.isDenied ?? false, "enabled": model.settings.notifiesTrackChanges,
+                       "appActive": NSApp.isActive])
+            }
+            return
+        case "notifytest":
+            let title = arguments.isEmpty ? "LosslessCompanion 測試通知" : arguments.joined(separator: " ")
+            let item = player.currentItem ?? QueueItem(id: "debug-notification", title: title, artist: "LosslessCompanion",
+                                                       album: "Debug", duration: 0, route: .local, local: nil, stream: nil)
+            TrackChangeNotifier.shared?.post(item)
+            reply(["posted": item.title, "subtitle": TrackChangeNotifier.content(for: item)?.subtitle ?? ""])
+            return
+        case "bringforward":
+            MainWindow.bringForward()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                self.reply(["windows": NSApp.windows.map { "\(type(of: $0)) main=\($0.canBecomeMain) visible=\($0.isVisible)" },
+                            "active": NSApp.isActive])
+            }
+            return
+        case "closemain":
+            NSApp.windows.filter(\.canBecomeMain).forEach { $0.performClose(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.reply(["windows": NSApp.windows.map { "\(type(of: $0)) main=\($0.canBecomeMain) visible=\($0.isVisible)" }])
+            }
+            return
         case "quit":
             NSApp.terminate(nil)
             return
@@ -606,6 +658,15 @@ final class DebugControl: NSObject {
             "sheets": NSApp.windows.compactMap(\.attachedSheet).map { NSStringFromSize($0.frame.size) },
             "selection": "\(model.navigation.selection.map(String.init(describing:)) ?? "nil")"
         ]
+    }
+
+    /// 選單項目一行一個，子選單縮排；不能按的標 (disabled)，打勾的標 ✓
+    private static func describe(_ menu: NSMenu) -> [String] {
+        menu.items.flatMap { item -> [String] in
+            if item.isSeparatorItem { return ["----"] }
+            let line = (item.state == .on ? "✓ " : "") + item.title + (item.isEnabled ? "" : " (disabled)")
+            return [line] + (item.submenu.map { describe($0).map { "    " + $0 } } ?? [])
+        }
     }
 
     private func reply(_ object: [String: Any]) {

@@ -300,6 +300,14 @@ struct SettingsView: View {
             Text(SettingsItem.keepsRunning.detail ?? "")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            Toggle(SettingsItem.trackNotifications.title, isOn: $settings.notifiesTrackChanges)
+                .settingsAnchor(.trackNotifications)
+            Text(SettingsItem.trackNotifications.detail ?? "")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryInk)
+            if settings.notifiesTrackChanges, let notifier = TrackChangeNotifier.shared {
+                NotificationPermissionHint(notifier: notifier)
+            }
         }
     }
 
@@ -521,7 +529,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 enum SettingsItem: String, CaseIterable {
     case folders, artwork
     case theme, colorScheme, language
-    case outputDevice, defaultSource, keepsRunning, lockIn, dacVolume, forcesMaxVolume
+    case outputDevice, defaultSource, keepsRunning, trackNotifications, lockIn, dacVolume, forcesMaxVolume
     case waveform, vuMeter, vuReference
     case sync, autoplay, hogMode, verifiesStream
     case review, organizeHistory
@@ -531,7 +539,8 @@ enum SettingsItem: String, CaseIterable {
         switch self {
         case .folders, .artwork: return .library
         case .theme, .colorScheme, .language: return .appearance
-        case .outputDevice, .defaultSource, .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume: return .playback
+        case .outputDevice, .defaultSource, .keepsRunning, .trackNotifications, .lockIn, .dacVolume, .forcesMaxVolume:
+            return .playback
         case .waveform, .vuMeter, .vuReference: return .meters
         case .sync, .autoplay, .hogMode, .verifiesStream: return .appleMusic
         case .review, .organizeHistory: return .review
@@ -549,6 +558,7 @@ enum SettingsItem: String, CaseIterable {
         case .outputDevice: return String(localized: "獨佔輸出裝置")
         case .defaultSource: return String(localized: "預設播放來源")
         case .keepsRunning: return String(localized: "關閉視窗後繼續在背景執行")
+        case .trackNotifications: return String(localized: "背景播放時顯示歌曲通知")
         case .lockIn: return String(localized: "切換取樣率後等待")
         case .dacVolume: return String(localized: "DAC 音量")
         case .forcesMaxVolume: return String(localized: "播放時固定為 100%")
@@ -576,6 +586,8 @@ enum SettingsItem: String, CaseIterable {
             return String(localized: "每個主題都有淺色與深色版本，用「配色」切換。")
         case .keepsRunning:
             return String(localized: "開啟時，Apple Music 播放串流仍會自動切換 DAC 取樣率。關閉後，關掉視窗就會結束 App。")
+        case .trackNotifications:
+            return String(localized: "App 不在前景時，每換一首歌就在螢幕右上角顯示歌名、歌手與專輯封面，點一下回到 App。")
         case .lockIn:
             return String(localized: "歌曲開頭被切掉時調長。這段靜音送在音樂之前，不影響 Bit-Perfect。")
         case .forcesMaxVolume:
@@ -616,6 +628,7 @@ enum SettingsItem: String, CaseIterable {
         case .organizeHistory: return [String(localized: "復原")]
         case .about: return ["LosslessCompanion"]
         case .autoplay: return ["Autoplay"]
+        case .trackNotifications: return [String(localized: "macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")]
         case .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume, .waveform, .vuMeter, .sync, .verifiesStream:
             return []
         }
@@ -814,6 +827,28 @@ private struct FolderRow: View {
             .accessibilityLabel("在 Finder 中顯示")
             Button("移除", action: onRemove)
                 .disabled(!canRemove)
+        }
+    }
+}
+
+/// 開關打開了，但 macOS 的通知設定擋掉了本 App：說明原因並帶到系統設定
+private struct NotificationPermissionHint: View {
+    @ObservedObject var notifier: TrackChangeNotifier
+
+    var body: some View {
+        if notifier.isDenied {
+            HStack {
+                Text("macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.orange)
+                Spacer()
+                Button("打開通知設定") {
+                    let id = Bundle.main.bundleIdentifier ?? ""
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
         }
     }
 }

@@ -6558,6 +6558,117 @@
           }
         }
       }
+    },
+    "已暫停": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused"
+          }
+        }
+      }
+    },
+    "重複": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeat"
+          }
+        }
+      }
+    },
+    "dock.repeat.off": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "關閉"
+          }
+        }
+      }
+    },
+    "dock.repeat.all": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "dock.repeat.one": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "單曲"
+          }
+        }
+      }
+    },
+    "背景播放時顯示歌曲通知": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Song Notifications in the Background"
+          }
+        }
+      }
+    },
+    "App 不在前景時，每換一首歌就在螢幕右上角顯示歌名、歌手與專輯封面，點一下回到 App。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When the app isn't in front, each new song shows its title, artist and album artwork at the top right of the screen. Click it to return to the app."
+          }
+        }
+      }
+    },
+    "macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notifications for LosslessCompanion are turned off in macOS. Allow them in System Settings first."
+          }
+        }
+      }
+    },
+    "打開通知設定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Notification Settings"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

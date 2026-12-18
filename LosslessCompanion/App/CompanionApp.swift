@@ -84,6 +84,8 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
 
     private var appearanceObserver: AnyCancellable?
     private var spaceMonitor: SpaceKeyMonitor?
+    /// Dock 選單項目的目標，NSMenuItem 不會保留它
+    private lazy var dockMenuActions = DockMenuActions(player: AppModel.shared.player, navigation: AppModel.shared.navigation)
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         appearanceObserver = AppSettings.shared.$appearance.sink { NSApp.appearance = $0.nsAppearance }
@@ -102,6 +104,11 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
             spaceMonitor?.start()
             MusicAutomation.requestAccessIfNeeded()
             DispatchQueue.main.async(execute: bringWindowsOnScreen)
+        }
+        if case .testing = AppRuntime.current {} else {
+            // 預覽不問通知權限，只讓 Debug 指令讀得到狀態
+            TrackChangeNotifier.start(player: AppModel.shared.player, settings: AppSettings.shared,
+                                      requestsAuthorization: AppRuntime.current.isLive)
         }
         #if DEBUG
         DebugControl.shared.start()
@@ -123,6 +130,11 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
             }
             if !isReachable { window.center() }
         }
+    }
+
+    /// Dock 圖示的右鍵選單：目前的歌與播放控制，每次打開都依當下狀態重建
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        dockMenuActions.menu()
     }
 
     /// 取代 LosslessSwitcher 後，關掉視窗也要繼續切換取樣率，所以預設和 Apple Music 一樣留在背景

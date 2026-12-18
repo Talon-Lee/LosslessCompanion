@@ -68,6 +68,7 @@ The logo appears first, then macOS asks for a few permissions. Allow all of them
 | Media & Apple Music | Reading the Music library |
 | Microphone | Hog mode reads the input side of the Bridge virtual device. No real microphone is used and no audio is saved |
 | System audio recording (optional) | "Verify stream samples" checks in the background whether Music's output was changed |
+| Notifications | Shows the new song at the top right when the track changes while the app is in the background |
 
 > **Notes**
 > - The app is signed ad hoc, so macOS asks again after every rebuild.
@@ -140,13 +141,17 @@ Songs that match confidently are filed straight away. Songs that Apple Music can
 
 The inbox workflow is based on the music import steps of [NexTags](https://github.com/lumakes-apps/NexTags).
 
+### Dock menu and notifications
+
+Right-click the app's Dock icon for the current song, Repeat, Play/Pause, Next and Previous, like Apple Music's Dock menu. While the app is in the background, each new song shows a notification with its title, artist, album and artwork; clicking it brings the app back. Turn the notifications off in Settings › Playback.
+
 ### Settings
 
 Open Settings at the bottom left of the sidebar:
 
 - **Local Music Folders**: add, remove, rescan.
 - **Appearance and Language**: light/dark, Traditional Chinese/English (applies after relaunching).
-- **Playback**: exclusive output device, default playback source, keep running in the background after closing the window, verify stream samples.
+- **Playback**: exclusive output device, default playback source, keep running in the background after closing the window, song notifications in the background, verify stream samples.
 - **Exclusive settings per DAC**: the wait after a sample rate change (raise it if song starts get cut off), and whether to fix the DAC volume at 100% during playback.
 - **Apple Music**: sync playlists now, Hog mode on/off.
 
