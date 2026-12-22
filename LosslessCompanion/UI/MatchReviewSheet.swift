@@ -53,44 +53,34 @@ struct MatchReviewSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("本地音檔")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                 Text(track.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                 Text("\(track.artist) — \(track.album)")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                 Text("\(Format.time(track.duration))，\(Format.quality(rate: track.sampleRate, bits: track.bitsPerSample))，\(track.url.lastPathComponent)")
                     .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
             Text("第 \(position + 1) / \(request.tracks.count) 首")
-                .font(.system(size: 11.5))
+                .font(.system(size: 12))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
         }
         .padding(16)
     }
 
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            TextField("搜尋 Apple Music 資料庫", text: $query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-        }
-        .padding(.horizontal, 9)
-        .frame(height: 28)
-        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 6)
+        PlaylistSearchField(text: $query, prompt: "搜尋 Apple Music 資料庫", width: nil, clearsOnEscape: false)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -174,8 +164,6 @@ private struct CandidateRow: View {
     let currentFile: String?
     let onLink: () -> Void
 
-    @State private var isHovering = false
-
     private var entry: MusicPlaylistEntry { suggestion.entry }
 
     var body: some View {
@@ -187,24 +175,17 @@ private struct CandidateRow: View {
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
                     if suggestion.isLikely {
-                        Text("很可能")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .padding(.horizontal, 5)
-                            .frame(height: 15)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .strokeBorder(Theme.ink.opacity(0.42), lineWidth: 0.7)
-                            }
+                        OutlineTag(text: String(localized: "很可能"))
                     }
                 }
                 Text("\(entry.artist) — \(entry.album)")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                 if !suggestion.reasons.isEmpty {
                     Text(suggestion.reasons.joined(separator: String(localized: "、")))
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)
                 }
                 if let currentFile {
@@ -219,16 +200,13 @@ private struct CandidateRow: View {
             Text(Format.time(entry.duration))
                 .font(.system(size: 12))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
             Button("連結", action: onLink)
+                .buttonStyle(SecondaryPillStyle(isCompact: true))
                 .accessibilityLabel("連結到 \(entry.title)")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovering ? Theme.ink.opacity(0.06) : .clear)
-        }
-        .onHover { isHovering = $0 }
+        .hoverRow()
     }
 }

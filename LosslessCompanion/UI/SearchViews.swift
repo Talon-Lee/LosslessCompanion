@@ -30,12 +30,7 @@ struct SearchResultsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageHeader(title: String(localized: "搜尋結果")) {
-                    Picker("搜尋範圍", selection: $scope) {
-                        ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    SegmentedPicker("搜尋範圍", selection: $scope, options: SearchScope.allCases, label: \.title)
                 }
                 switch scope {
                 case .local: LocalSearchResults(query: query)
@@ -64,6 +59,7 @@ private struct CardSection<Content: View>: View {
                 HStack(alignment: .top, spacing: 22) { content() }
                     .padding(.vertical, 2)
             }
+            .scrollClipDisabled()
         }
     }
 }
@@ -230,7 +226,7 @@ private struct AppleMusicSearchResults: View {
                 if phase == .failed {
                     Text("無法連上 Apple Music 目錄，稍後再試。")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 if let catalog {
                     if !catalog.songs.isEmpty {
@@ -261,7 +257,7 @@ private struct AppleMusicSearchResults: View {
     private func subheading(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.secondaryInk)
     }
 
     private func catalogCards(_ items: [CatalogItem]) -> some View {
@@ -271,6 +267,7 @@ private struct AppleMusicSearchResults: View {
             }
             .padding(.vertical, 2)
         }
+        .scrollClipDisabled()
     }
 
     /// 停止打字 350 毫秒後才連線；換了搜尋字，上一個任務會被取消
@@ -331,7 +328,7 @@ private struct CatalogArtwork: View {
                 Theme.ink.opacity(0.08)
                 Image(systemName: symbol)
                     .font(.system(size: side * 0.3))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
             }
         }
         .frame(width: side, height: side)
@@ -342,8 +339,6 @@ private struct CatalogArtwork: View {
 private struct CatalogCard: View {
     let item: CatalogItem
 
-    private static let side: CGFloat = 170
-
     var body: some View {
         if item.kind == .artist {
             ArtistCard(artwork: nil, remoteArtwork: item.artworkURL, title: item.title, subtitle: item.subtitle) {
@@ -352,23 +347,15 @@ private struct CatalogCard: View {
             .contextMenu { CatalogMenu(item: item) }
         }
         else {
-            VStack(alignment: .leading, spacing: 6) {
-                CatalogArtwork(url: item.artworkURL, side: Self.side, radius: Theme.artworkRadius)
-                    .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-                Text(item.title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1)
-                Text([item.subtitle, item.detail].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            CoverCard(title: item.title, opensExternally: true) {
+                openInMusic(item)
+            } cover: {
+                CatalogArtwork(url: item.artworkURL, side: CoverCardMetrics.side, radius: Theme.artworkRadius)
+            } subtitle: {
+                CardSubtitle(text: [item.subtitle, item.detail].filter { !$0.isEmpty }.joined(separator: " · "))
             }
-            .frame(width: Self.side, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { openInMusic(item) }
+            .help("在 Apple Music 中打開")
             .contextMenu { CatalogMenu(item: item) }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
         }
     }
 }
@@ -376,9 +363,18 @@ private struct CatalogCard: View {
 private struct CatalogSongRow: View {
     let item: CatalogItem
 
-    @State private var isHovering = false
-
     var body: some View {
+        Button {
+            openInMusic(item)
+        } label: {
+            row
+        }
+        .buttonStyle(RowButtonStyle())
+        .help("在 Apple Music 中打開")
+        .contextMenu { CatalogMenu(item: item) }
+    }
+
+    private var row: some View {
         HStack(spacing: 12) {
             CatalogArtwork(url: item.artworkURL, side: 40, radius: 5)
             VStack(alignment: .leading, spacing: 1) {
@@ -386,29 +382,19 @@ private struct CatalogSongRow: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 Text([item.subtitle, item.detail].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
             if item.duration > 0 {
                 Text(Format.time(item.duration))
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .monospacedDigit()
             }
         }
         .padding(.horizontal, 10)
         .frame(height: 56)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovering ? Theme.ink.opacity(0.06) : .clear)
-        }
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .onTapGesture { openInMusic(item) }
-        .contextMenu { CatalogMenu(item: item) }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
     }
 }

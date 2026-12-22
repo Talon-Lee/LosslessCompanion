@@ -70,7 +70,8 @@ final class NavigationModel: ObservableObject {
     func open(_ destination: Destination) {
         searchText = ""
         // 歌手頁裡的專輯卡片也有歌手連結，已經在這一頁就不用再疊一層
-        if path.last != destination { path.append(destination) }
+        guard path.last != destination else { return }
+        withAnimation(Motion.navigate) { path.append(destination) }
     }
 
     /// 打開播放列表並捲到這首歌
@@ -83,6 +84,14 @@ final class NavigationModel: ObservableObject {
         guard !tracks.isEmpty else { return }
         reviewRequest = MatchReviewRequest(tracks: tracks)
     }
+
+    /// 播放頁蓋著時先收起它，否則回上一頁。直接切換，不做動畫
+    func goBack() {
+        if showsPlayer { showsPlayer = false }
+        else if !path.isEmpty { path.removeLast() }
+    }
+
+    var canGoBack: Bool { showsPlayer || !path.isEmpty }
 
     /// 替這首 Apple Music 歌曲挑一個本地檔案
     func matchLocal(_ entry: MusicPlaylistEntry) {
@@ -129,10 +138,13 @@ struct RootView: View {
                             .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
                     }
             }
+            // 提示列淡入，底下的頁面平順讓開
+            .animation(Motion.moving(Motion.page), value: BannerState(model))
             // 標題列的高度會被保留，播放列要貼齊視窗頂端
             .ignoresSafeArea(.container, edges: .top)
             .themedBackground()
         }
+        .environment(\.isCovered, navigation.showsPlayer)
         .background(FullScreenReader { isFullScreen = $0 })
         .sheet(item: $navigation.reviewRequest) { MatchReviewSheet(request: $0).themedBackground() }
         .sheet(item: $navigation.localMatchRequest) { LocalMatchPickerSheet(request: $0).themedBackground() }
@@ -147,7 +159,7 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: navigation.showsPlayer)
+        .animation(Motion.page, value: navigation.showsPlayer)
         .appTheme(settings.colorTheme)
         .overlay {
             if showsSplash {
@@ -170,7 +182,7 @@ struct RootView: View {
         Binding {
             sidebarVisibility != .detailOnly
         } set: { shows in
-            withAnimation { sidebarVisibility = shows ? .all : .detailOnly }
+            withAnimation(Motion.moving(Motion.panel)) { sidebarVisibility = shows ? .all : .detailOnly }
         }
     }
 }
@@ -202,6 +214,8 @@ private struct FullScreenReader: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            // 視窗一開，系統會把焦點放進側欄的搜尋欄，空白鍵就變成打字而不是播放與暫停
+            DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(nil) }
             tokens.forEach { NotificationCenter.default.removeObserver($0) }
             tokens = []
             guard let window else { return }
@@ -226,6 +240,17 @@ private struct FullScreenReader: NSViewRepresentable {
     }
 }
 
+private extension AnyTransition {
+    /// 舊頁會立刻讓開，從全透明開始淡入的話第一格是一片空白，看起來像閃了一下，所以從六成開始
+    static let pageFade = AnyTransition.modifier(active: PageOpacity(value: 0.6), identity: PageOpacity(value: 1))
+}
+
+private struct PageOpacity: ViewModifier {
+    let value: Double
+
+    func body(content: Content) -> some View { content.opacity(value) }
+}
+
 /// 子頁面疊在主頁上，只顯示最上面一層，底下的頁面留著才能保留捲動位置。
 /// 不用 NavigationStack：推入頁面時它會把同一欄的播放列一起換掉，工具列還會多一個返回鍵
 struct PageStack: View {
@@ -236,6 +261,8 @@ struct PageStack: View {
             layer(isTop: navigation.path.isEmpty) { MainPage() }
             ForEach(Array(navigation.path.enumerated()), id: \.offset) { index, destination in
                 layer(isTop: index == navigation.path.count - 1) { DestinationPage(destination: destination) }
+                    // 新的一頁淡入；返回時底下那一頁已經在那裡，直接露出來
+                    .transition(.asymmetric(insertion: .pageFade, removal: .identity))
             }
         }
     }
@@ -244,6 +271,8 @@ struct PageStack: View {
         content()
             .environment(\.isPageOnTop, isTop)
             .opacity(isTop ? 1 : 0)
+            // 舊頁立刻讓開，兩頁的文字才不會疊在一起
+            .animation(nil, value: isTop)
             .allowsHitTesting(isTop)
             .accessibilityHidden(!isTop)
     }
@@ -254,15 +283,42 @@ struct BackButton: View {
     @EnvironmentObject private var navigation: NavigationModel
 
     var body: some View {
-        Button {
-            if !navigation.path.isEmpty { navigation.path.removeLast() }
-        } label: {
+        Button(action: navigation.goBack) {
             Label("返回", systemImage: "chevron.left")
-                .font(.system(size: 12.5, weight: .medium))
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .buttonStyle(QuietButtonStyle())
         .keyboardShortcut("[", modifiers: .command)
+        .help("返回（⌘[）")
+    }
+}
+
+/// 目前有哪些提示列，改變時才做動畫
+private struct BannerState: Equatable {
+    let isStalled: Bool
+    let isDenied: Bool
+    let notice: OrganizeRecord.ID?
+
+    init(_ model: AppModel) {
+        isStalled = model.isMusicStalled
+        isDenied = model.folderAccessDenied
+        notice = model.organizeNotice?.id
+    }
+}
+
+/// 提示列右端的關閉鍵
+struct BannerCloseButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.secondaryInk)
+        }
+        .buttonStyle(IconButtonStyle())
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
@@ -277,8 +333,8 @@ struct FolderAccessBanner: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("沒有讀取「文件」資料夾的權限，本地音檔無法播放。").font(.system(size: 13, weight: .semibold))
                     Text("在系統設定的「檔案和檔案夾」允許這個 App 存取「文件」，回到這裡就會自動恢復。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 Spacer()
                 Button("打開系統設定") {
@@ -286,19 +342,13 @@ struct FolderAccessBanner: View {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                Button {
-                    model.dismissFolderAccess()
-                } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("關閉")
+                .buttonStyle(PrimaryPillStyle(isCompact: true))
+                BannerCloseButton(title: "關閉") { model.dismissFolderAccess() }
             }
-            .controlSize(.small)
-            .padding(12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .background(Theme.ink.opacity(0.05))
+            .transition(.opacity)
         }
     }
 }
@@ -313,17 +363,19 @@ struct StallBanner: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Apple Music 沒有聲音").font(.system(size: 13, weight: .semibold))
                     Text("自動重新開啟之後還是卡住。可以再手動重開一次，Music 自己的播放佇列會被清空。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 Spacer()
                 Button("稍後") { model.dismissStall() }
+                    .buttonStyle(SecondaryPillStyle(isCompact: true))
                 Button("重新開啟 Apple Music") { model.restartMusic() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryPillStyle(isCompact: true))
             }
-            .controlSize(.small)
-            .padding(12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .background(Theme.ink.opacity(0.05))
+            .transition(.opacity)
         }
     }
 }
@@ -462,15 +514,15 @@ struct SidebarView: View {
                 Label("合輯", systemImage: "person.2")
                     .selectableRow(SidebarItem.compilations, selection: navigation.selection)
                 Label("未匹配曲目／專輯", systemImage: "questionmark.circle")
-                    .badge(model.index.unmatchedTracks.count)
+                    .badge(count(model.index.unmatchedTracks.count, of: .unmatched))
                     .lineLimit(1)
                     .selectableRow(SidebarItem.unmatched, selection: navigation.selection)
                 Label("僅本地", systemImage: "internaldrive")
-                    .badge(model.localOnlyTracks.count)
+                    .badge(count(model.localOnlyTracks.count, of: .localOnly))
                     .lineLimit(1)
                     .selectableRow(SidebarItem.localOnly, selection: navigation.selection)
                 Label("收件匣", systemImage: "tray.and.arrow.down")
-                    .badge(inbox.reviewCount)
+                    .badge(count(inbox.reviewCount, of: .inbox))
                     .selectableRow(SidebarItem.inbox, selection: navigation.selection)
                 ForEach(folderPlaylists.playlists) { playlist in
                     Label(playlist.name, systemImage: "folder")
@@ -488,7 +540,10 @@ struct SidebarView: View {
                         Image(systemName: "plus")
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .buttonStyle(.plain)
+                    // 系統的分組標題列只有 19 點高，圓形再大上下就會被切平
+                    .buttonStyle(IconButtonStyle(side: 18))
+                    // 點擊區往外多出來，不把標題列撐高，+ 的位置也不變
+                    .padding(-8)
                     .help("把資料夾加入成播放列表")
                     .accessibilityLabel("把資料夾加入成播放列表")
                 }
@@ -507,7 +562,8 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        // 上下都用 Bar 而不是 Inset：列表捲到搜尋欄和底部文字後面時，系統會在邊緣把它淡掉，字才不會疊在一起
+        .safeAreaBar(edge: .top, spacing: 0) {
             // 左右和列表的選取底色、設定鍵對齊；上面沒有標題列時，離面板上緣也留同樣的距離
             SidebarSearchField(text: $navigation.searchText)
                 .padding(.horizontal, Theme.selectionInset)
@@ -515,7 +571,7 @@ struct SidebarView: View {
                 .padding(.bottom, 6)
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .safeAreaBar(edge: .bottom, spacing: 0) { footer }
         // 主題的側欄是由上到下的漸層，像參考色票的色條；預設主題保留系統的側欄材質
         .scrollContentBackground(Theme.isThemed ? .hidden : .automatic)
         .background {
@@ -541,6 +597,13 @@ struct SidebarView: View {
             alert.informativeText = String(localized: "請先到設定把它加入本地音樂資料夾。")
             alert.runModal()
         }
+    }
+
+    /// 系統的 badge 用第三層前景色，那一層是分隔線的濃度，數字會淡到看不清楚，所以自己指定顏色。
+    /// 選取底上的字一律用 ink
+    private func count(_ count: Int, of item: SidebarItem) -> Text? {
+        guard count > 0 else { return nil }
+        return Text(count, format: .number).foregroundStyle(navigation.selection == item ? Theme.ink : Theme.secondaryInk)
     }
 
     private var selectionBinding: Binding<SidebarItem?> {
@@ -593,9 +656,8 @@ struct SidebarView: View {
                     RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
                         .fill(isSelected ? Theme.selection : .clear)
                 }
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SurfaceButtonStyle(radius: Theme.selectionRadius))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -623,7 +685,7 @@ struct SidebarSearchField: View {
         HStack(spacing: Theme.sidebarIconSpacing) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
                 .frame(width: Theme.sidebarIconWidth)
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
@@ -633,22 +695,14 @@ struct SidebarSearchField: View {
                     text = ""
                     isFocused = false
                 }
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜尋")
-            }
+            SearchClearButton(text: $text)
         }
         .padding(.leading, Theme.sidebarIconLeading)
-        .padding(.trailing, 8)
-        .frame(height: Theme.selectionHeight)
-        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous))
+        .padding(.trailing, 4)
+        .fieldSurface(isFocused: isFocused)
+        .contentShape(Rectangle())
+        // 點到放大鏡或邊緣也能開始輸入
+        .onTapGesture { isFocused = true }
         .background {
             if focusesOnCommandF {
                 Button("") { isFocused = true }

@@ -84,6 +84,7 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
 
     private var appearanceObserver: AnyCancellable?
     private var spaceMonitor: SpaceKeyMonitor?
+    private var backMonitor: BackGestureMonitor?
     /// Dock 選單項目的目標，NSMenuItem 不會保留它
     private lazy var dockMenuActions = DockMenuActions(player: AppModel.shared.player, navigation: AppModel.shared.navigation)
 
@@ -102,6 +103,8 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
         if AppRuntime.current.isLive {
             spaceMonitor = SpaceKeyMonitor(player: AppModel.shared.player)
             spaceMonitor?.start()
+            backMonitor = BackGestureMonitor(navigation: AppModel.shared.navigation)
+            backMonitor?.start()
             MusicAutomation.requestAccessIfNeeded()
             DispatchQueue.main.async(execute: bringWindowsOnScreen)
         }

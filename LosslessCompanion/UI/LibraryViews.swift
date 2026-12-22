@@ -12,40 +12,15 @@ struct AlbumCard: View {
 
     @EnvironmentObject private var navigation: NavigationModel
     @EnvironmentObject private var model: AppModel
-    @State private var isHovering = false
-
-    private static let side: CGFloat = 170
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomLeading) {
-                ArtworkView(source: .local(album.representative), side: Self.side, radius: Theme.artworkRadius)
-                if isHovering {
-                    Button {
-                        model.play(tracks: album.tracks)
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.onAccent)
-                            .frame(width: 32, height: 32)
-                            .background(Theme.accent, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(9)
-                }
-            }
-            .frame(width: Self.side, height: Self.side)
-            .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-
-            Text(album.title)
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
+        CoverCard(title: album.title, play: { model.play(tracks: album.tracks) }) {
+            navigation.open(.album(album))
+        } cover: {
+            ArtworkView(source: .local(album.representative), side: CoverCardMetrics.side, radius: Theme.artworkRadius)
+        } subtitle: {
             ArtistLink(name: album.artist)
         }
-        .frame(width: Self.side, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .onTapGesture { navigation.open(.album(album)) }
         .contextMenu {
             Button("下一首播放") { model.playNext(tracks: album.tracks) }
             Button("加入待播清單") { model.enqueue(tracks: album.tracks) }
@@ -65,24 +40,23 @@ struct PlaylistCard: View {
     @EnvironmentObject private var navigation: NavigationModel
     @EnvironmentObject private var model: AppModel
 
-    private static let side: CGFloat = 170
-
     var body: some View {
         let coverage = model.coverage(of: playlist)
-        VStack(alignment: .leading, spacing: 6) {
-            PlaylistCover(sources: model.coverSources(for: playlist), side: Self.side)
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-            Text(playlist.name)
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
-            Text(coverage.matched > 0 ? "本地 \(coverage.matched) / \(coverage.total) 首" : "\(coverage.total) 首歌曲")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        CoverCard(title: playlist.name, play: { model.play(playlist) }) {
+            navigation.open(.playlist(playlist.id))
+        } cover: {
+            PlaylistCover(sources: model.coverSources(for: playlist), side: CoverCardMetrics.side)
+        } subtitle: {
+            CardSubtitle(text: coverage.matched > 0 ? String(localized: "本地 \(coverage.matched) / \(coverage.total) 首")
+                                                    : String(localized: "\(coverage.total) 首歌曲"))
         }
-        .frame(width: Self.side, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture { navigation.open(.playlist(playlist.id)) }
+        .contextMenu {
+            Button("播放") { model.play(playlist) }
+            Button("隨機播放") { model.play(playlist, shuffled: true) }
+            Divider()
+            Button("下一首播放") { model.playNext(playlist.entries, in: playlist) }
+            Button("加入待播清單") { model.enqueue(playlist.entries, in: playlist) }
+        }
     }
 }
 
@@ -112,6 +86,8 @@ struct HomeView: View {
                                 ForEach(playlists.playlists) { PlaylistCard(playlist: $0) }
                             }
                         }
+                        // 卡片捲到頁面邊緣才消失，不在留白處切出一條直線
+                        .scrollClipDisabled()
                     }
                 }
 
@@ -148,13 +124,14 @@ private struct HomeCoverage: View {
                             VStack(spacing: 8) {
                                 CoverageRing(coverage: ring.coverage, title: nil)
                                 Text(ring.title)
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(.system(size: 13, weight: .medium))
                                     .lineLimit(1)
                                     .frame(width: CoverageRing.side)
                             }
                         }
                     }
                 }
+                .scrollClipDisabled()
             }
         }
     }
@@ -220,8 +197,8 @@ struct AlbumRateSections: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         SectionHeading(title: group.title)
                         Text("\(group.albums.count) 張")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.secondaryInk)
                     }
                     AlbumGrid(albums: group.albums)
                 }
@@ -268,9 +245,7 @@ struct FormatFilterMenu: View {
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button("清除") { filter = .all }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(QuietButtonStyle())
                     .disabled(filter == .all)
             }
             section("等級", FormatFilter.Tier.allCases, in: \.tiers) { $0.title }
@@ -288,7 +263,7 @@ struct FormatFilterMenu: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(heading)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 6) {
                 ForEach(values, id: \.self) { value in
                     Toggle(title(value), isOn: isSelected(value, in: selection))
@@ -366,7 +341,7 @@ struct AlbumCollectionView: View {
                     .fixedSize()
                     Text("\(albums.count) 張專輯，\(tracks.count) 首歌曲")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .padding(.leading, 4)
                 }
                 if shown.isEmpty, !query.isEmpty {
@@ -438,44 +413,17 @@ struct MusicAlbumCard: View {
 
     @EnvironmentObject private var navigation: NavigationModel
     @EnvironmentObject private var model: AppModel
-    @State private var isHovering = false
-
-    private static let side: CGFloat = 170
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomLeading) {
-                ArtworkView(source: model.coverSources(for: album.playlist, limit: 1).first ?? .none,
-                            side: Self.side, radius: Theme.artworkRadius)
-                if isHovering {
-                    Button {
-                        model.play(album.playlist)
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.onAccent)
-                            .frame(width: 32, height: 32)
-                            .background(Theme.accent, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(9)
-                }
-            }
-            .frame(width: Self.side, height: Self.side)
-            .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-
-            Text(album.title)
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
-            Text(album.artist)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        CoverCard(title: album.title, play: { model.play(album.playlist) }) {
+            navigation.open(.musicAlbum(album))
+        } cover: {
+            ArtworkView(source: model.coverSources(for: album.playlist, limit: 1).first ?? .none,
+                        side: CoverCardMetrics.side, radius: Theme.artworkRadius)
+        } subtitle: {
+            // 和本地專輯卡片一樣可以點歌手
+            ArtistLink(name: album.artist)
         }
-        .frame(width: Self.side, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .onTapGesture { navigation.open(.musicAlbum(album)) }
         .contextMenu {
             Button("下一首播放") { model.playNext(album.playlist.entries, in: album.playlist) }
             Button("加入待播清單") { model.enqueue(album.playlist.entries, in: album.playlist) }
@@ -521,7 +469,6 @@ struct GroupRow: View {
     let artwork: ArtworkSource
     let title: String
     let subtitle: String
-    let index: Int
     var artworkRadius: CGFloat = 6
 
     var body: some View {
@@ -532,21 +479,16 @@ struct GroupRow: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
             }
             Spacer()
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.tertiaryInk)
         }
         .padding(.horizontal, 10)
         .frame(height: 54)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(index.isMultiple(of: 2) ? Theme.ink.opacity(0.035) : .clear)
-        }
-        .contentShape(Rectangle())
     }
 }
 
@@ -584,9 +526,9 @@ struct CategoryListView: View {
                             navigation.open(.category(group))
                         } label: {
                             GroupRow(artwork: .local(group.albums[0].representative), title: group.name,
-                                     subtitle: String(localized: "\(group.albums.count) 張專輯，\(group.trackCount) 首歌曲"), index: index)
+                                     subtitle: String(localized: "\(group.albums.count) 張專輯，\(group.trackCount) 首歌曲"))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RowButtonStyle(isStriped: index.isMultiple(of: 2)))
                     }
                 }
             }
@@ -647,23 +589,16 @@ struct UnmatchedView: View {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageTitle(title: String(localized: "未匹配曲目／專輯"))
                 Text(summary)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 10) {
-                    Picker("檢視方式", selection: $mode) {
-                        ForEach(Mode.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                ControlRow {
+                    SegmentedPicker("檢視方式", selection: $mode, options: Mode.allCases, label: \.title)
                     if mode == .albums || mode == .tracks {
                         PlaylistSearchField(text: $query, prompt: "在此頁搜尋")
                     }
-                    Spacer()
+                } trailing: {
                     if mode == .albums {
                         ExportPageButton(title: String(localized: "未匹配專輯"), albums: model.index.unmatchedAlbums)
                     }
@@ -739,32 +674,39 @@ struct LocalOnlyView: View {
         model.localOnlyTracks.map(\.path).filter { model.review.decisions.localOnly.contains($0) }
     }
 
+    private var description: some View {
+        Text("Apple Music 裡找不到相近歌曲的本地音樂，以及你標記為僅本地的歌。")
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.secondaryInk)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func controls(marked: [String]) -> some View {
+        if !model.localOnlyTracks.isEmpty {
+            PlaylistSearchField(text: $query, prompt: "在此頁搜尋")
+        }
+        SegmentedPicker("檢視方式", selection: $mode, options: Mode.allCases, label: \.title)
+        if !marked.isEmpty {
+            Button("取消全部標記（\(marked.count)）") { model.review.undo(marked) }
+                .buttonStyle(QuietButtonStyle())
+        }
+        if mode == .tracks, !model.localOnlyTracks.isEmpty { LocalTrackSortMenu(sortKey: "local.localOnly") }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageTitle(title: String(localized: "僅本地"))
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Apple Music 裡找不到相近歌曲的本地音樂，以及你標記為僅本地的歌。")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if !model.localOnlyTracks.isEmpty {
-                        PlaylistSearchField(text: $query, prompt: "在此頁搜尋")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        // 說明可以換行，寬度夠放兩三行就留在同一列
+                        description.frame(idealWidth: 200, maxWidth: .infinity, alignment: .leading)
+                        controls(marked: marked)
                     }
-                    Picker("檢視方式", selection: $mode) {
-                        ForEach(Mode.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
+                    VStack(alignment: .leading, spacing: 12) {
+                        description
+                        WrappingRow { controls(marked: marked) }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    if !marked.isEmpty {
-                        Button("取消全部標記（\(marked.count)）") { model.review.undo(marked) }
-                            .controlSize(.small)
-                    }
-                    if mode == .tracks, !model.localOnlyTracks.isEmpty { LocalTrackSortMenu(sortKey: "local.localOnly") }
                 }
                 if model.localOnlyTracks.isEmpty {
                     ContentUnavailableView("沒有僅本地的曲目", systemImage: "internaldrive")
@@ -805,10 +747,11 @@ struct DuplicateList: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("歌單已經使用另一份檔案。要改用這一份，請按「校閱」。")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.secondaryInk)
                     Spacer()
                     Button("全部標記為僅本地") { model.review.markLocalOnly(tracks) }
+                        .buttonStyle(SecondaryPillStyle(isCompact: true))
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
@@ -841,8 +784,8 @@ private struct DuplicateRow: View {
                     .font(.system(size: 13))
                     .lineLimit(1)
                 Text("使用中：\(kept.url.lastPathComponent)（\(spec(kept))）")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -852,19 +795,16 @@ private struct DuplicateRow: View {
             } label: {
                 Image(systemName: "arrow.up.forward.app")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(IconButtonStyle())
+            .foregroundStyle(Theme.secondaryInk)
             .help("在 Finder 中顯示")
             .accessibilityLabel("在 Finder 中顯示")
             Button("校閱") { navigation.review([track]) }
-                .controlSize(.small)
+                .buttonStyle(SecondaryPillStyle(isCompact: true))
         }
         .padding(.horizontal, TrackColumns.horizontalPadding)
         .frame(height: Theme.rowHeight)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(index.isMultiple(of: 2) ? Theme.ink.opacity(0.035) : .clear)
-        }
+        .hoverRow(isStriped: index.isMultiple(of: 2))
     }
 }
 
@@ -910,20 +850,17 @@ private struct ReviewedRow: View {
                     .font(.system(size: 13))
                     .lineLimit(1)
                 Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
             }
             Spacer()
             Button("復原") { model.review.undo(track.path) }
-                .controlSize(.small)
+                .buttonStyle(SecondaryPillStyle(isCompact: true))
         }
         .padding(.horizontal, TrackColumns.horizontalPadding)
         .frame(height: Theme.rowHeight)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(index.isMultiple(of: 2) ? Theme.ink.opacity(0.035) : .clear)
-        }
+        .hoverRow(isStriped: index.isMultiple(of: 2))
     }
 }
 
@@ -958,13 +895,13 @@ struct AlbumDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                DetailHeader(title: album.title) {
-                    ArtworkView(source: .local(album.representative), side: Theme.coverSide, radius: Theme.artworkRadius)
+                DetailHeader(title: album.title) { side in
+                    ArtworkView(source: .local(album.representative), side: side, radius: Theme.artworkRadius)
                 } details: {
                     ArtistLink(name: album.artist, font: .system(size: 15, weight: .medium))
                     Text("\(album.tracks.count) 首歌曲，\(Format.longDuration(album.totalDuration))，\(Format.sampleRates(album.sampleRates)) / \(album.bestFormat.bits)-bit")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                 } actions: {
                     Button {
                         model.play(tracks: album.tracks)
@@ -1001,7 +938,7 @@ struct AlbumDetailView: View {
                 if let footerText {
                     Text(footerText)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .monospacedDigit()
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -1039,9 +976,9 @@ struct ArtistsView: View {
                             navigation.open(.artist(artist))
                         } label: {
                             GroupRow(artwork: .local(artist.albums[0].representative), title: artist.name,
-                                     subtitle: String(localized: "\(artist.albums.count) 張專輯，\(artist.trackCount) 首歌曲"), index: index, artworkRadius: 20)
+                                     subtitle: String(localized: "\(artist.albums.count) 張專輯，\(artist.trackCount) 首歌曲"), artworkRadius: 20)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RowButtonStyle(isStriped: index.isMultiple(of: 2)))
                     }
                 }
             }

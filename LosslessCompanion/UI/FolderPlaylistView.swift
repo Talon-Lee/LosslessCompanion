@@ -40,15 +40,15 @@ struct FolderPlaylistView: View {
         let covers = covers(tracks)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                DetailHeader(title: playlist.name) {
-                    PlaylistCover(sources: covers, side: Theme.coverSide)
+                DetailHeader(title: playlist.name) { side in
+                    PlaylistCover(sources: covers, side: side)
                 } details: {
                     Text("本地資料夾")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                     Text("\(tracks.count) 首歌曲，\(Format.longDuration(tracks.reduce(0) { $0 + $1.duration }))")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                 } actions: {
                     Button {
                         model.play(tracks: tracks)

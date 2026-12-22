@@ -21,28 +21,27 @@ struct ArtistCard: View {
     private static let side: CGFloat = 170
 
     var body: some View {
-        VStack(spacing: 6) {
-            portrait
-                .frame(width: Self.side, height: Self.side)
-                .clipShape(Circle())
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-                .overlay { Circle().strokeBorder(Theme.ink.opacity(isHovering ? 0.18 : 0), lineWidth: 2) }
-            Text(title)
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+        Button(action: action) {
+            VStack(spacing: 6) {
+                portrait
+                    .frame(width: Self.side, height: Self.side)
+                    .clipShape(Circle())
+                    .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(Theme.ink.opacity(isHovering ? 0.22 : 0), lineWidth: 2)
+                            .animation(isHovering ? nil : Motion.hover, value: isHovering)
+                    }
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.ink)
                     .lineLimit(1)
+                if !subtitle.isEmpty { CardSubtitle(text: subtitle) }
             }
+            .frame(width: Self.side)
         }
-        .frame(width: Self.side)
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .onTapGesture(perform: action)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .buttonStyle(CoverButtonStyle())
+        .tracksHover($isHovering)
     }
 
     @ViewBuilder
@@ -67,7 +66,7 @@ struct ArtistCard: View {
             Theme.ink.opacity(0.08)
             Image(systemName: "person.fill")
                 .font(.system(size: 52))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
         }
     }
 }
@@ -188,12 +187,7 @@ struct StreamArtistView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 header(artist, items: items, albumCount: buckets.count)
-                Picker("檢視方式", selection: $mode) {
-                    ForEach(StreamArtistMode.allCases) { Text($0.title).tag($0) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                SegmentedPicker("檢視方式", selection: $mode, options: StreamArtistMode.allCases, label: \.title)
                 switch mode {
                 case .albums:
                     LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
@@ -218,17 +212,17 @@ struct StreamArtistView: View {
     }
 
     private func header(_ artist: StreamIndex.Artist, items: [StreamIndex.Item], albumCount: Int) -> some View {
-        DetailHeader(title: artist.name) {
+        DetailHeader(title: artist.name) { side in
             ArtworkView(source: model.artworkSource(for: items[0].entry, in: items[0].playlist),
-                        side: Theme.coverSide, radius: Theme.coverSide / 2)
+                        side: side, radius: side / 2)
         } details: {
             Text(String(localized: "\(albumCount) 張專輯") + String(localized: "，") + String(localized: "\(items.count) 首歌曲")
                  + String(localized: "，") + Format.longDuration(items.reduce(0) { $0 + $1.entry.duration }))
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
             Text("這位歌手在你的硬碟上沒有檔案")
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
         } actions: {
             // 跨播放列表的清單：每首歌仍照它所在播放列表的來源設定播放
             Button {
@@ -282,25 +276,16 @@ private struct StreamAlbumCard: View {
     @EnvironmentObject private var navigation: NavigationModel
     @EnvironmentObject private var model: AppModel
 
-    private static let side: CGFloat = 170
-
     var body: some View {
         let first = bucket.items[0]
-        VStack(alignment: .leading, spacing: 6) {
+        CoverCard(title: bucket.title, play: { model.play(streamItems: bucket.items) }) {
+            navigation.reveal(trackID: first.entry.trackID, in: first.playlist.id)
+        } cover: {
             ArtworkView(source: model.artworkSource(for: first.entry, in: first.playlist),
-                        side: Self.side, radius: Theme.artworkRadius)
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-            Text(bucket.title)
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
-            Text("\(bucket.items.count) 首歌曲")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                        side: CoverCardMetrics.side, radius: Theme.artworkRadius)
+        } subtitle: {
+            CardSubtitle(text: String(localized: "\(bucket.items.count) 首歌曲"))
         }
-        .frame(width: Self.side, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture { navigation.reveal(trackID: first.entry.trackID, in: first.playlist.id) }
         .contextMenu {
             Button("播放") { model.play(streamItems: bucket.items) }
             Button("下一首播放") { model.playNext(streamItems: bucket.items) }

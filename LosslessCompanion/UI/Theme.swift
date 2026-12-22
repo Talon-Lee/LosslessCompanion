@@ -110,6 +110,8 @@ enum Theme {
     /// 不帶鮮明效果的文字色。側欄樣式的列表放在內容區時底下沒有材質，預設主題的 .primary 會畫得很淡
     static var solidInk: Color { isThemed ? colors.ink : Color(nsColor: .labelColor) }
     static var solidSecondaryInk: Color { isThemed ? colors.secondaryInk : Color(nsColor: .secondaryLabelColor) }
+    /// 只給不必讀的裝飾：箭頭、佔位圖示。要讀的文字用 secondaryInk
+    static var tertiaryInk: Color { isThemed ? colors.tertiaryInk : Color(nsColor: .tertiaryLabelColor) }
     static var sidebarGradient: LinearGradient {
         LinearGradient(colors: [colors.sidebarTop, colors.sidebarBottom], startPoint: .top, endPoint: .bottom)
     }
@@ -118,8 +120,13 @@ enum Theme {
     }
     /// 側欄、設定目錄選取的列與「設定」鍵的底色。上面的文字與圖示一律用 ink
     static var selection: Color { Color(nsColor: colors.selection) }
+    /// 分段選擇的選取框。主題用同一個選取色；預設主題沿用系統的樣子：淺色是白、深色是淡白
+    static var segmentThumb: Color { isThemed ? selection : colors.segmentThumb }
     /// 列表的選取底色畫在 AppKit 的列裡，要 NSColor
     static var selectionNSColor: NSColor { colors.selection }
+
+    /// 次要文字是 ink 的幾成。0.7 時六套主題在內容區、面板與側欄上都有 4.5:1
+    static let secondaryInkAlpha: CGFloat = 0.7
 
     /// 側欄的搜尋欄、選取底色與「設定」鍵離列表左右邊緣的距離，三者要一樣寬
     static let selectionInset: CGFloat = 8
@@ -135,6 +142,8 @@ enum Theme {
     static let pagePadding: CGFloat = 32
     static let pageSpacing: CGFloat = 22
     static let coverSide: CGFloat = 220
+    /// 頁面窄時頁首的封面
+    static let compactCoverSide: CGFloat = 128
     static let rowHeight: CGFloat = 50
 
     fileprivate static func color(_ hex: UInt32) -> NSColor {
@@ -147,16 +156,18 @@ enum Theme {
 
 /// 一套主題的顏色，每個都隨深淺色外觀變化。預先建好，換主題時只換用哪一套，顏色物件不會每次重畫都重建
 private struct ThemeColors {
-    let accent, onAccent, background, ink, secondaryInk: Color
+    let accent, onAccent, background, ink, secondaryInk, tertiaryInk, segmentThumb: Color
     let sidebarTop, sidebarBottom, backdropTop, backdropBottom: Color
     let selection: NSColor
 
     init(_ theme: ColorTheme) {
+        // 系統開了「增加對比」時，半透明的文字色加深
         func dynamic(_ value: KeyPath<ThemePalette, UInt32>, alpha: CGFloat = 1, standard: @escaping (Bool) -> NSColor) -> NSColor {
             NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 guard let palette = theme.palette(isDark: isDark) else { return standard(isDark) }
-                return Theme.color(palette[keyPath: value]).withAlphaComponent(alpha)
+                let boost: CGFloat = alpha < 1 && NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.15 : 0
+                return Theme.color(palette[keyPath: value]).withAlphaComponent(min(1, alpha + boost))
             }
         }
         func token(_ value: KeyPath<ThemePalette, UInt32>, alpha: CGFloat = 1, standard: @escaping (Bool) -> NSColor) -> Color {
@@ -166,7 +177,9 @@ private struct ThemeColors {
         onAccent = token(\.onAccent) { Theme.color($0 ? 0x1B1B1D : 0xF7F5F1) }
         background = token(\.background) { _ in .windowBackgroundColor }
         ink = token(\.ink) { _ in .labelColor }
-        secondaryInk = token(\.ink, alpha: 0.6) { _ in .secondaryLabelColor }
+        secondaryInk = token(\.ink, alpha: Theme.secondaryInkAlpha) { _ in .secondaryLabelColor }
+        tertiaryInk = token(\.ink, alpha: 0.45) { _ in .tertiaryLabelColor }
+        segmentThumb = token(\.selection) { NSColor(white: 1, alpha: $0 ? 0.2 : 1) }
         sidebarTop = token(\.sidebarTop) { _ in .clear }
         sidebarBottom = token(\.sidebarBottom) { _ in .clear }
         backdropTop = token(\.backdropTop) { _ in .windowBackgroundColor }
@@ -197,7 +210,9 @@ private struct AppThemeModifier: ViewModifier {
         Group {
             // 預設主題不設文字顏色：系統的 .primary 在側欄有半透明的鮮明效果
             if theme == .standard { content }
-            else { content.foregroundStyle(Theme.ink) }
+            // 第二層要給，系統元件用的 .secondary 才不會自己淡到 50%。
+            // 設定表單的分隔線跟著最後一層走，所以第三層是分隔線的深淺，不是 tertiaryInk
+            else { content.foregroundStyle(Theme.ink, Theme.secondaryInk, Theme.ink.opacity(0.18)) }
         }
         .tint(Theme.accent)
         .id(theme)
@@ -209,6 +224,8 @@ struct ThemeSwatch: View {
     let theme: ColorTheme
     let isSelected: Bool
     let action: () -> Void
+
+    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
@@ -224,15 +241,16 @@ struct ThemeSwatch: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                             .strokeBorder(Theme.accent, lineWidth: 2)
-                            .opacity(isSelected ? 1 : 0)
+                            .opacity(isSelected ? 1 : (isHovering ? 0.3 : 0))
+                            .animation(isHovering ? nil : Motion.hover, value: isHovering)
                     }
                 Text(theme.title)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .foregroundStyle(isSelected ? Theme.ink : Theme.secondaryInk)
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CoverButtonStyle())
+        .onHover { isHovering = $0 }
         .accessibilityLabel(theme.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -311,38 +329,6 @@ enum Format {
     }
 }
 
-/// 膠囊主要按鈕，頁面上最重的元素，對應 Apple Music 的「播放」
-struct PrimaryPillStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.onAccent)
-            .padding(.horizontal, 22)
-            .frame(height: 32)
-            .background(Theme.accent.opacity(configuration.isPressed ? 0.75 : 1), in: Capsule())
-    }
-}
-
-struct SecondaryPillStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 22)
-            .frame(height: 32)
-            .background(Theme.ink.opacity(configuration.isPressed ? 0.14 : 0.07), in: Capsule())
-    }
-}
-
-extension View {
-    /// 頁首按鈕列上的次要控制項：和「隨機播放」同高同底色
-    func secondaryPillSurface(isCircle: Bool = false) -> some View {
-        frame(minWidth: isCircle ? 32 : nil, minHeight: 32, maxHeight: 32)
-            .background(Theme.ink.opacity(0.07), in: Capsule())
-            .contentShape(Capsule())
-    }
-}
-
 /// 歌曲的來源與規格標籤
 struct QualityBadge: View {
     let rate: Double
@@ -351,16 +337,47 @@ struct QualityBadge: View {
     private var isHiRes: Bool { Format.isHiRes(rate: rate, bits: bits) }
 
     var body: some View {
-        Text(isHiRes ? "Hi-Res" : "無損")
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundStyle(isHiRes ? .primary : .secondary)
-            .padding(.horizontal, 5)
-            .frame(height: 15)
-            .overlay {
-                RoundedRectangle(cornerRadius: 3)
-                    .strokeBorder(Theme.ink.opacity(isHiRes ? 0.42 : 0.2), lineWidth: 0.7)
-            }
+        OutlineTag(text: isHiRes ? String(localized: "Hi-Res") : String(localized: "無損"), isStrong: isHiRes)
             .help(Format.quality(rate: rate, bits: bits))
+    }
+}
+
+/// 列表裡的小標籤：只有細框，不填色
+struct OutlineTag: View {
+    let text: String
+    var isStrong = true
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(isStrong ? Theme.ink : Theme.secondaryInk)
+            .fixedSize()
+            .padding(.horizontal, 5)
+            .frame(height: 16)
+            .overlay {
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .strokeBorder(Theme.ink.opacity(isStrong ? 0.42 : 0.2), lineWidth: 0.7)
+            }
+    }
+}
+
+/// 上緣受光的細邊。只給工藝焦點用：播放列的中央面板
+struct MachinedEdge: ViewModifier {
+    let radius: CGFloat
+
+    @Environment(\.pixelLength) private var pixel
+    @Environment(\.colorScheme) private var scheme
+
+    private var colors: [Color] {
+        scheme == .dark ? [.white.opacity(0.16), .white.opacity(0.04)] : [Theme.ink.opacity(0.06), Theme.ink.opacity(0.16)]
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom), lineWidth: pixel)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -388,10 +405,85 @@ struct PageHeader<Controls: View>: View {
     @ViewBuilder var controls: () -> Controls
 
     var body: some View {
-        HStack(spacing: 16) {
-            PageTitle(title: title)
-            Spacer(minLength: 16)
-            controls()
+        // 待播清單打開、視窗又窄時一行放不下，控制項移到標題下面，標題才不會被擠成直排
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                PageTitle(title: title)
+                Spacer(minLength: 16)
+                controls()
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                PageTitle(title: title)
+                WrappingRow { controls() }
+            }
+        }
+    }
+}
+
+/// 列表上方的控制列：左右各一組。一行放不下就靠左換行，不把整頁撐開，標題和按鈕才不會被切掉
+struct ControlRow<Leading: View, Trailing: View>: View {
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                leading()
+                Spacer(minLength: 16)
+                trailing()
+            }
+            WrappingRow {
+                leading()
+                trailing()
+            }
+        }
+    }
+}
+
+/// 由左往右排，放不下就換到下一行；同一行的元件垂直置中
+struct WrappingRow: Layout {
+    var spacing: CGFloat = 16
+    var lineSpacing: CGFloat = 10
+
+    static func frames(of sizes: [CGSize], width: CGFloat, spacing: CGFloat, lineSpacing: CGFloat) -> [CGRect] {
+        var frames = [CGRect]()
+        var lineStart = 0, x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
+        func centerLine() {
+            for index in lineStart..<frames.count { frames[index].origin.y = y + (lineHeight - frames[index].height) / 2 }
+        }
+        for size in sizes {
+            // 半點的容差：排版時的寬度會對齊像素，可能比量的時候少一點
+            if frames.count > lineStart, x + size.width > width + 0.5 {
+                centerLine()
+                y += lineHeight + lineSpacing
+                lineStart = frames.count
+                x = 0
+                lineHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        centerLine()
+        return frames
+    }
+
+    private func frames(of subviews: Subviews, width: CGFloat) -> [CGRect] {
+        let sizes = subviews.map { subview in
+            let ideal = subview.sizeThatFits(.unspecified)
+            return ideal.width <= width ? ideal : subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        }
+        return Self.frames(of: sizes, width: width, spacing: spacing, lineSpacing: lineSpacing)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = frames(of: subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, frames(of: subviews, width: bounds.width)) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
         }
     }
 }
@@ -399,37 +491,70 @@ struct PageHeader<Controls: View>: View {
 /// 專輯、歌單與歌手頁共用的頁首，三種頁面的節奏才會一致
 struct DetailHeader<Cover: View, Details: View, Actions: View, Accessory: View>: View {
     let title: String
-    @ViewBuilder var cover: () -> Cover
+    /// 參數是封面的邊長，頁面窄時會小一號
+    @ViewBuilder var cover: (CGFloat) -> Cover
     @ViewBuilder var details: () -> Details
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var accessory: () -> Accessory
 
+    /// 文字欄至少要這麼寬，標題與按鈕才不會擠成一直排
+    private static var minimumTextWidth: CGFloat { 270 }
+
     var body: some View {
+        // 待播清單打開、視窗又窄時，封面縮小，按鈕移到封面下面用整頁的寬度
+        ViewThatFits(in: .horizontal) {
+            regular
+            compact
+        }
+    }
+
+    private var regular: some View {
         HStack(alignment: .bottom, spacing: 26) {
-            cover()
-                .shadow(color: .black.opacity(0.2), radius: 16, y: 7)
+            artwork(Theme.coverSide)
             VStack(alignment: .leading, spacing: 5) {
-                Text(title)
-                    .font(.system(size: 32, weight: .bold))
-                    .lineLimit(2)
-                details()
-                // 待播清單打開時頁面變窄，按鈕排不下就換成兩行，不要把整個視窗撐開
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { actions() }
-                    VStack(alignment: .leading, spacing: 8) { actions() }
-                }
-                .padding(.top, 12)
+                text
+                buttons.padding(.top, 12)
             }
-            Spacer(minLength: 12)
+            .frame(minWidth: 0, idealWidth: Self.minimumTextWidth, maxWidth: .infinity, alignment: .leading)
             // 比封面矮的內容要貼在頁首右上角，不是跟著按鈕排在底部
             accessory()
                 .frame(height: Theme.coverSide, alignment: .top)
         }
     }
+
+    private var compact: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .bottom, spacing: 16) {
+                artwork(Theme.compactCoverSide)
+                VStack(alignment: .leading, spacing: 5) { text }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 16) {
+                buttons.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                accessory()
+            }
+        }
+    }
+
+    private func artwork(_ side: CGFloat) -> some View {
+        cover(side).shadow(color: .black.opacity(0.2), radius: 16, y: 7)
+    }
+
+    @ViewBuilder
+    private var text: some View {
+        Text(title)
+            .font(.system(size: 30, weight: .bold))
+            .lineLimit(2)
+        details()
+    }
+
+    private var buttons: some View {
+        WrappingRow(spacing: 10, lineSpacing: 8) { actions() }
+    }
 }
 
 extension DetailHeader where Accessory == EmptyView {
-    init(title: String, @ViewBuilder cover: @escaping () -> Cover, @ViewBuilder details: @escaping () -> Details,
+    init(title: String, @ViewBuilder cover: @escaping (CGFloat) -> Cover, @ViewBuilder details: @escaping () -> Details,
          @ViewBuilder actions: @escaping () -> Actions) {
         self.init(title: title, cover: cover, details: details, actions: actions) { EmptyView() }
     }
@@ -452,8 +577,7 @@ struct PageMenuLabel: View {
 
     var body: some View {
         Label(title, systemImage: systemImage)
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
+            .quietSurface()
     }
 }
 
@@ -465,15 +589,15 @@ struct MoreMenu<Items: View>: View {
         Menu(content: items) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Theme.ink)
                 .frame(width: 32, height: 32)
-                .background(Theme.ink.opacity(0.07), in: Circle())
-                .contentShape(Circle())
+                .modifier(ControlSurface(shape: Circle(), resting: 0.07))
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .help("更多動作")
         .accessibilityLabel("更多動作")
     }
 }

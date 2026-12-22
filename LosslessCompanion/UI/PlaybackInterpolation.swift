@@ -43,7 +43,7 @@ final class PositionInterpolator {
     }
 }
 
-/// 播放中每個畫面更新都重畫內容，暫停時停下。keepsRunning 為 true 時即使暫停也繼續（讓指針慢慢落回）
+/// 播放中每個畫面更新都重畫內容，暫停或被播放頁蓋住時停下。keepsRunning 為 true 時即使暫停也繼續（讓指針慢慢落回）
 struct InterpolatedPlayback<Content: View>: View {
     let minimumInterval: TimeInterval?
     let keepsRunning: Bool
@@ -51,6 +51,7 @@ struct InterpolatedPlayback<Content: View>: View {
 
     @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var player: PlaybackCoordinator
+    @Environment(\.isCovered) private var isCovered
     @State private var interpolator = PositionInterpolator()
 
     init(minimumInterval: TimeInterval? = nil, keepsRunning: Bool = false,
@@ -63,7 +64,7 @@ struct InterpolatedPlayback<Content: View>: View {
     private var isPlaying: Bool { player.status == .playing }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: minimumInterval, paused: !isPlaying && !keepsRunning)) { timeline in
+        TimelineView(.animation(minimumInterval: minimumInterval, paused: isCovered || (!isPlaying && !keepsRunning))) { timeline in
             // 暫停時直接用時鐘的值，拖曳或跳轉後才不會慢一個畫面
             content(isPlaying ? interpolator.position(at: timeline.date, isPlaying: true, duration: clock.duration) : clock.elapsed,
                     timeline.date, isPlaying)

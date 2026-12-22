@@ -14,7 +14,10 @@ struct QueueView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
     @GestureState private var drag: QueueDrag?
+    /// 剛清掉的歌，短時間內可以放回去
+    @State private var cleared = [QueueItem]()
 
+    private static let undoTime = Duration.seconds(8)
     private static let rowHeight: CGFloat = 48
     private static let headingHeight: CGFloat = 30
     private static let currentAnchor = "current"
@@ -24,16 +27,16 @@ struct QueueView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("待播清單")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                 Spacer()
                 if !sections.upcoming.isEmpty {
-                    Button("清除待播") { player.clearUpcoming() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    Button("清除待播") { clearUpcoming(sections) }
+                        .buttonStyle(QuietButtonStyle())
                         .help("清除接下來的 \(sections.upcoming.count) 首，正在播放的歌不受影響")
                 }
             }
+            // 清除鍵收起來時標題不會跟著往上跳
+            .frame(minHeight: Theme.selectionHeight)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
@@ -44,6 +47,40 @@ struct QueueView: View {
             else {
                 list(sections)
             }
+            if !cleared.isEmpty { undoBar }
+        }
+        .animation(Motion.moving(Motion.page), value: cleared.isEmpty)
+        // 已經換成別的歌，再把清掉的接上去就接錯地方了
+        .onChange(of: player.currentItem?.id) { cleared = [] }
+    }
+
+    /// 清除不先問，做錯了可以放回去。停止播放時整份佇列都沒了，沒有地方可以接，就不提供
+    private func clearUpcoming(_ sections: QueueSections) {
+        let removed = sections.upcoming.map { player.queue[$0] }
+        player.clearUpcoming()
+        cleared = player.status == .idle ? [] : removed
+    }
+
+    private var undoBar: some View {
+        HStack(spacing: 8) {
+            Text("已清除 \(cleared.count) 首")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondaryInk)
+                .monospacedDigit()
+            Spacer(minLength: 8)
+            Button("復原") {
+                if player.status != .idle { player.enqueue(cleared) }
+                cleared = []
+            }
+            .buttonStyle(SecondaryPillStyle(isCompact: true))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Theme.ink.opacity(0.05))
+        .transition(.opacity)
+        .task(id: cleared.map(\.id)) {
+            do { try await Task.sleep(for: Self.undoTime) } catch { return }
+            cleared = []
         }
     }
 
@@ -70,6 +107,7 @@ struct QueueView: View {
                     }
                     .padding(.horizontal, 8)
                 }
+                .sensoryFeedback(.alignment, trigger: dropTarget) { old, new in old != nil && new != nil }
                 .onAppear { showCurrent(proxy) }
                 .onChange(of: player.currentItem?.id) { showCurrent(proxy) }
             }
@@ -93,14 +131,14 @@ struct QueueView: View {
     private func heading(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.secondaryInk)
             .padding(.horizontal, 8)
             .frame(height: Self.headingHeight, alignment: .bottomLeading)
             .padding(.bottom, 2)
     }
 
     private func rows(_ range: Range<Int>, in section: QueueRowKey.Section) -> some View {
-        ForEach(keys(range, in: section), id: \.self) { row($0.index).opacity(section == .played ? 0.5 : 1) }
+        ForEach(keys(range, in: section), id: \.self) { row($0.index).opacity(section == .played ? 0.7 : 1) }
     }
 
     /// 只用位置當識別，換一份佇列時 LazyVStack 會沿用舊的列，顯示的歌和實際的對不上。
@@ -113,7 +151,8 @@ struct QueueView: View {
     private func row(_ index: Int) -> some View {
         let item = player.queue[index]
         let isCurrent = index == player.currentIndex
-        return QueueRow(item: item, isCurrent: isCurrent, isPlaying: isCurrent && player.status == .playing) {
+        return QueueRow(item: item, isCurrent: isCurrent, isPlaying: isCurrent && player.status == .playing,
+                        isDragging: drag != nil, onRemove: isCurrent ? nil : { player.remove(at: index) }) {
             player.jump(to: index)
         } onArtwork: {
             if isCurrent { player.togglePause() }
@@ -136,6 +175,12 @@ struct QueueView: View {
         }
     }
 
+    /// 拖曳時每越過一列，觸控板給一下
+    private var dropTarget: Int? {
+        let sections = QueueSections(count: player.queue.count, currentIndex: player.currentIndex)
+        return drag.map { sections.dropIndex(from: $0.index, offset: $0.offset, rowHeight: Self.rowHeight) }
+    }
+
     private func upcomingRows(_ sections: QueueSections) -> some View {
         let target = drag.map { sections.dropIndex(from: $0.index, offset: $0.offset, rowHeight: Self.rowHeight) }
         return ForEach(keys(sections.upcoming, in: .upcoming), id: \.self) { key in
@@ -152,7 +197,8 @@ struct QueueView: View {
                 .offset(y: offset(of: index, target: target))
                 .zIndex(isDragged ? 1 : 0)
                 // 放開時內容已經換好，其他列要直接歸位
-                .animation(drag == nil || isDragged ? nil : .easeOut(duration: 0.12), value: target)
+                .animation(drag == nil || isDragged ? nil : Motion.moving(Motion.hover), value: target)
+                .pointerStyle(isDragged ? .grabActive : nil)
                 .gesture(reorderGesture(index, sections))
         }
     }
@@ -192,44 +238,64 @@ private struct QueueRow: View {
     let item: QueueItem
     let isCurrent: Bool
     let isPlaying: Bool
+    /// 有一列正在被拖曳，其他列不要跟著亮
+    let isDragging: Bool
+    /// 正在播放的歌不能移除
+    let onRemove: (() -> Void)?
     let onPlay: () -> Void
     let onArtwork: () -> Void
 
     @EnvironmentObject private var model: AppModel
     @State private var isHovering = false
 
-    private var backgroundFill: Color {
-        if isHovering { return Theme.ink.opacity(0.08) }
-        return isCurrent ? Theme.ink.opacity(0.055) : .clear
-    }
+    private var showsHover: Bool { isHovering && !isDragging }
 
     var body: some View {
         HStack(spacing: 9) {
             TrackArtworkButton(source: item.artworkSource, side: 36, title: item.title, isCurrent: isCurrent,
-                               isPlaying: isPlaying, isHovering: isHovering, action: onArtwork)
+                               isPlaying: isPlaying, isHovering: showsHover, action: onArtwork)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title)
-                    .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                 Text(item.artist)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            trailing
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 48)
+        .background(RowFill(isStriped: isCurrent, isHovering: showsHover))
+        .contentShape(Rectangle())
+        .tracksHover($isHovering)
+        .onTapGesture(count: 2, perform: onPlay)
+    }
+    /// 滑過時換成移除鍵。兩者疊在同一個位置，歌名的寬度不會跟著變
+    private var trailing: some View {
+        let showsRemove = showsHover && onRemove != nil
+        return HStack(spacing: 6) {
             if model.isFavorite(item) { FavoriteStar() }
             // 本地是常態，只標出串流，列表才不會滿是重複的標籤
             if item.route != .local { RouteChip(route: item.route) }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 48)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(backgroundFill)
+        .frame(minWidth: 24, alignment: .trailing)
+        .opacity(showsRemove ? 0 : 1)
+        .overlay(alignment: .trailing) {
+            if showsRemove, let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(IconButtonStyle(side: 24))
+                .padding(-2)
+                .help("從待播清單移除")
+                .accessibilityLabel("從待播清單移除")
+            }
         }
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .onTapGesture(count: 2, perform: onPlay)
     }
 }

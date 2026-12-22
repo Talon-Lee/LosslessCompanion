@@ -157,6 +157,13 @@ struct StereoVUMeter: View {
                 VUFace(vu: VUScale.vu(fromLinear: smoothed.right, zeroVU: zero), label: "R", referenceLabel: reference.faceLabel, scale: scale)
             }
         }
+        // 錶面的邊不會動，放在時間軸外面，不跟著指針逐格重畫
+        .overlay {
+            HStack(spacing: Self.gap * scale) {
+                edge
+                edge
+            }
+        }
         .frame(width: Self.size.width * scale, height: Self.size.height * scale)
         .onChange(of: player.status) { _, status in
             guard status != .playing else { return }
@@ -167,6 +174,14 @@ struct StereoVUMeter: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    /// 和中央面板同一個光源：下緣比上緣深一點
+    private var edge: some View {
+        RoundedRectangle(cornerRadius: 5 * scale)
+            .strokeBorder(LinearGradient(colors: [Theme.ink.opacity(0.06), Theme.ink.opacity(0.14)], startPoint: .top, endPoint: .bottom),
+                          lineWidth: 0.5)
+            .allowsHitTesting(false)
     }
 }
 
@@ -237,7 +252,7 @@ private struct VUFace: View {
             }
             let vuText = Text("VU").font(.system(size: 9 * k, weight: .bold)).foregroundColor(Theme.ink.opacity(0.5))
             context.draw(context.resolve(vuText), at: CGPoint(x: width / 2, y: height - 9 * k), anchor: .center)
-            let channel = Text(label).font(.system(size: 8.5 * k, weight: .semibold)).foregroundColor(.secondary)
+            let channel = Text(label).font(.system(size: 8.5 * k, weight: .semibold)).foregroundColor(Theme.secondaryInk)
             context.draw(context.resolve(channel), at: CGPoint(x: 9 * k, y: height - 9 * k), anchor: .center)
             // 印在右上角：弧線和指針都碰不到那裡，印在下面會被頂到 +3 的指針蓋住
             if let referenceLabel {
@@ -246,17 +261,15 @@ private struct VUFace: View {
                 context.draw(context.resolve(reference), at: CGPoint(x: width - 6 * k, y: 7.5 * k), anchor: .trailing)
             }
 
-            // 指針最後畫，壓在刻度字上面；淡淡的影子讓它浮在錶面上
+            // 指針最後畫，壓在刻度字上面；淡淡的影子讓它浮在錶面上，光從正上方來，影子只往下
             // 靜止時停在 -20 左邊一點，過載時只略超出 +3，像真的錶針碰到止檔
             let needle = min(1.03, VUScale.fraction(forVU: vu))
             var needlePath = Path()
             needlePath.move(to: point(fraction: needle, 22 * k))
             needlePath.addLine(to: point(fraction: needle, radius + 1 * k))
             let needleStyle = StrokeStyle(lineWidth: 1.6 * k, lineCap: .round)
-            context.stroke(needlePath.offsetBy(dx: 0.7 * k, dy: 0.9 * k), with: .color(.black.opacity(0.18)), style: needleStyle)
+            context.stroke(needlePath.offsetBy(dx: 0, dy: 1.1 * k), with: .color(.black.opacity(0.18)), style: needleStyle)
             context.stroke(needlePath, with: .color(Theme.ink.opacity(0.9)), style: needleStyle)
-
-            context.stroke(face, with: .color(Theme.ink.opacity(0.09)), lineWidth: 0.5)
         }
         .frame(width: StereoVUMeter.faceSize.width * scale, height: StereoVUMeter.faceSize.height * scale)
     }

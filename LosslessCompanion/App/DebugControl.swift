@@ -215,8 +215,35 @@ final class DebugControl: NSObject {
         case "chrome":
             reply(windowChrome(output: arguments.first))
             return
+        case "scroll":
+            scroll(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0, by: Double(arguments[2]) ?? 0)
+            return
+        case "burst":
+            // burst <圖片路徑開頭> back，或 burst <圖片路徑開頭> <頁面> <參數>：換頁過程逐格存圖，看有沒有閃白
+            burst(output: arguments[0]) { [self] in
+                if arguments[1] == "back" { model.navigation.goBack() }
+                else { open(page: arguments[1], argument: arguments.count > 2 ? arguments[2] : "") }
+            }
+            return
+        case "inspector":
+            reply(["size": inspectorImage(output: arguments[0])])
+            return
+        case "capture":
+            reply(["captured": captureWindows(output: arguments[0])])
+            return
         case "click":
             click(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
+            return
+        case "hover":
+            hover(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
+            return
+        case "press", "dragto", "release":
+            // 分開按下、移動與放開，才拍得到按住時的樣子
+            guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+            let location = NSPoint(x: Double(arguments[0]) ?? 0, y: frame.bounds.height - (Double(arguments[1]) ?? 0))
+            post(command == "press" ? .leftMouseDown : command == "dragto" ? .leftMouseDragged : .leftMouseUp, at: location, in: window)
+        case "key":
+            key(code: UInt16(arguments[0]) ?? 0)
             return
         case "drag":
             drag(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0, by: Double(arguments[2]) ?? 0)
@@ -357,7 +384,8 @@ final class DebugControl: NSObject {
         job.start(destination: URL(fileURLWithPath: path))
     }
 
-    /// 把滑鼠事件直接送進視窗，不移動使用者的游標，用來確認標題列有沒有擋住底下的按鈕
+    /// 把滑鼠事件直接送進視窗，不移動使用者的游標，用來確認標題列有沒有擋住底下的按鈕。
+    /// App 不在前景時 (active=false) 這一下只算啟用視窗，按鈕有反應，點按手勢不會觸發
     private func click(x: Double, fromTop: Double) {
         guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
         let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
@@ -367,7 +395,68 @@ final class DebugControl: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.post(.leftMouseUp, at: location, in: window) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self else { return }
-            self.reply(["hit": hit, "repeat": self.model.player.repeatMode.rawValue, "showsQueue": self.model.navigation.showsQueue])
+            self.reply(["hit": hit, "active": NSApp.isActive, "repeat": self.model.player.repeatMode.rawValue, "showsQueue": self.model.navigation.showsQueue])
+        }
+    }
+
+    /// 游標目前在哪些追蹤區域裡
+    private let hoverOwners = NSHashTable<NSResponder>.weakObjects()
+
+    /// 直接通知追蹤區域的擁有者，不移動使用者的游標。和真的滑鼠一樣，進入與離開各只通知一次：
+    /// SwiftUI 沒收到進入就不理會移動，重複收到進入則會忘記前一個滑過的元件
+    private func hover(x: Double, fromTop: Double) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
+        let time = ProcessInfo.processInfo.systemUptime
+        func crossing(_ kind: NSEvent.EventType, _ area: NSTrackingArea) -> NSEvent? {
+            NSEvent.enterExitEvent(with: kind, location: location, modifierFlags: [], timestamp: time, windowNumber: window.windowNumber,
+                                   context: nil, eventNumber: 0, trackingNumber: Int(bitPattern: Unmanaged.passUnretained(area).toOpaque()),
+                                   userData: nil)
+        }
+        guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: time,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return }
+        var owners = [String]()
+        func visit(_ view: NSView) {
+            for area in view.trackingAreas where area.options.contains([.mouseMoved, .mouseEnteredAndExited]) {
+                guard let owner = area.owner as? NSResponder else { continue }
+                let rect = area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect
+                if rect.contains(view.convert(location, from: nil)) {
+                    if !hoverOwners.contains(owner) {
+                        hoverOwners.add(owner)
+                        crossing(.mouseEntered, area).map(owner.mouseEntered)
+                    }
+                    owner.mouseMoved(with: moved)
+                    owners.append("\(type(of: owner))")
+                }
+                else if hoverOwners.contains(owner) {
+                    hoverOwners.remove(owner)
+                    crossing(.mouseExited, area).map(owner.mouseExited)
+                }
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(frame)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.reply(["owners": owners]) }
+    }
+
+    /// 送一個按鍵，回報之前的焦點在哪裡，用來確認空白鍵和方向鍵會到對的地方
+    private func key(code: UInt16) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain) else { return }
+        let characters: [UInt16: String] = [0: "a", 36: "\r", 49: " ", 53: "\u{1b}", 125: "\u{F701}", 126: "\u{F700}"]
+        let text = characters[code] ?? ""
+        let responder = window.firstResponder
+        for kind in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: code > 120 ? [.function, .numericPad] : [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                         context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
+            // 直接交給視窗：App 不在前景時 postEvent 的按鍵沒有視窗可以收
+            if let event { window.sendEvent(event) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            self.reply(["responder": responder.map { "\(type(of: $0))" } ?? "nil", "isKey": window.isKeyWindow,
+                        "consumesSpace": SpaceKeyMonitor.consumesSpace(responder),
+                        "status": "\(self.model.player.status)", "title": self.model.player.currentItem?.title ?? ""])
         }
     }
 
@@ -448,6 +537,75 @@ final class DebugControl: NSObject {
                 }]
     }
 
+    /// 捲動指定位置底下的捲動區，回報捲到哪裡；距離給 0 只回報
+    private func scroll(x: Double, fromTop: Double, by distance: Double) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        var view = frame.hitTest(NSPoint(x: x, y: frame.bounds.height - fromTop))
+        while let current = view, !(current is NSScrollView) { view = current.superview }
+        guard let scrollView = view as? NSScrollView else { return reply(["error": "no scroll view"]) }
+        let clip = scrollView.contentView
+        if distance != 0 {
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + distance))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.reply(["y": Double(clip.bounds.minY)]) }
+    }
+
+    private func burst(output: String, action: @escaping () -> Void) {
+        guard let frame = NSApp.windows.first(where: \.canBecomeMain)?.contentView?.superview else { return }
+        let start = Date()
+        var frames = [(TimeInterval, NSBitmapImageRep)]()
+        func capture() {
+            if let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+                frame.cacheDisplay(in: frame.bounds, to: bitmap)
+                frames.append((Date().timeIntervalSince(start), bitmap))
+            }
+            guard frames.count < 10 else {
+                for (index, item) in frames.enumerated() {
+                    try? item.1.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)-\(index).png"))
+                }
+                return reply(["times": frames.map { Int($0.0 * 1000) }])
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.008, execute: capture)
+        }
+        action()
+        DispatchQueue.main.async(execute: capture)
+    }
+
+    /// 待播清單那一欄在整個視窗的圖片裡是一片白，要單獨畫。底色由視窗提供，這裡是透明的
+    private func inspectorImage(output: String) -> String {
+        func find(_ view: NSView) -> NSView? {
+            if "\(type(of: view))".contains("InspectorStyleContext") { return view }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        guard let view = NSApp.windows.first(where: \.canBecomeMain)?.contentView.flatMap(find),
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return "none" }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
+        return "\(view.convert(view.bounds, to: nil))"
+    }
+
+    /// 畫面伺服器實際合成的樣子，包含玻璃與陰影。只拍自己的視窗，不需要螢幕錄製權限。
+    /// 新的 SDK 不再公開這個函式，所以執行時才找
+    static func capture(_ window: NSWindow) -> NSBitmapImageRep? {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
+        // 8：只拍這個視窗；1 | 16：不含視窗外框的陰影、一點一像素
+        let image = unsafeBitCast(symbol, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 1 | 16)?.takeRetainedValue()
+        return image.map(NSBitmapImageRep.init(cgImage:))
+    }
+
+    /// 主視窗存成 output，上面的對話框另外存成 -sheet1、-sheet2
+    private func captureWindows(output: String) -> [String] {
+        guard let main = NSApp.windows.first(where: \.canBecomeMain) else { return ["no window"] }
+        return ([main] + main.sheets).enumerated().compactMap { index, window in
+            guard let bitmap = Self.capture(window) else { return nil }
+            let path = index == 0 ? output : output.replacingOccurrences(of: ".png", with: "-sheet\(index).png")
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            return "\(path) \(bitmap.pixelsWide)x\(bitmap.pixelsHigh)"
+        }
+    }
+
     /// 從關閉鈕往上列出每一層的顯示狀態，找出視窗按鈕被誰藏起來
     private func windowChrome(output: String?) -> [String: Any] {
         guard let window = NSApp.windows.first(where: \.canBecomeMain),
@@ -490,6 +648,12 @@ final class DebugControl: NSObject {
         case "review": navigation.review(model.reviewQueue)
         case "reviewclose": navigation.reviewRequest = nil
         case "genres": navigation.open(.genres)
+        case "artists": navigation.open(.artists)
+        case "player": navigation.showsPlayer.toggle()
+        case "export": navigation.exportRequest = model.albums.first.map { ExportSheetRequest(title: $0.title, albums: [$0]) }
+        case "recent": navigation.open(.recentlyAdded)
+        case "localonly": navigation.open(.localOnly)
+        case "inbox": navigation.open(.inbox)
         case "songs": navigation.open(.songs)
         case "albums": navigation.open(.albums)
         case "album": navigation.open(.album(model.albums[Int(argument) ?? 0]))

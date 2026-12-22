@@ -225,7 +225,7 @@ struct ArtworkView: View {
                     .fill(Theme.ink.opacity(0.07))
                 Image(systemName: "music.note")
                     .font(.system(size: side * 0.34, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.tertiaryInk)
             }
         }
         .frame(width: side, height: side)

@@ -57,14 +57,11 @@ struct PlayerPage: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .background(Theme.ink.opacity(0.08), in: Circle())
-                    .contentShape(Circle())
+                    .foregroundStyle(Theme.secondaryInk)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(IconButtonStyle(side: 32, resting: 0.08))
             .keyboardShortcut(.cancelAction)
-            .help("回到音樂庫")
+            .help("回到音樂庫（Esc）")
             .accessibilityLabel("關閉播放視窗")
             .padding(22)
         }
@@ -79,19 +76,18 @@ struct PlayerPage: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if model.isFavorite(item) { FavoriteStar(size: 15) }
                     Text(item.title)
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: 30, weight: .bold))
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text([item.artist, item.album].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    if !item.artist.isEmpty { ArtistLink(name: item.artist, font: .system(size: 15, weight: .medium)) }
+                    if !item.album.isEmpty { AlbumLink(item: item) }
+                }
             }
             specButton(for: item)
-            // 兩個錶面約 1.55 倍，剛好填滿資訊欄寬度；單色半透明底，疊在封面色漸層上也讀得清楚
-            LCDVUSlot(scale: (Self.infoWidth - 12) / StereoVUMeter.size.width, trailingPadding: 0)
+            // 兩個錶面約 1.57 倍，剛好填滿資訊欄寬度，左右和波形、標籤對齊；單色半透明底，疊在封面色漸層上也讀得清楚
+            LCDVUSlot(scale: Self.infoWidth / StereoVUMeter.size.width, trailingPadding: 0)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             PlayerProgress()
@@ -100,7 +96,7 @@ struct PlayerPage: View {
             if let message = player.message {
                 Text(message)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -116,8 +112,11 @@ struct PlayerPage: View {
                 ForEach(specs(for: item), id: \.self) { SpecChip(text: $0) }
                 if item.route == .local, let path = player.outputPath { PathChip(path: path) }
             }
+            .padding(6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SurfaceButtonStyle(radius: 15))
+        // 底色往外多 6 點，標籤仍和歌名對齊
+        .padding(-6)
         .help("訊號路徑")
         .accessibilityLabel("訊號路徑")
         .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
@@ -171,18 +170,20 @@ private struct PathChip: View {
 /// 位置更新很頻繁，獨立出來，其他文字才不會跟著重算
 private struct PlayerProgress: View {
     @EnvironmentObject private var clock: PlaybackClock
+    @State private var preview: TimeInterval?
 
     var body: some View {
+        let elapsed = preview ?? clock.elapsed
         VStack(spacing: 3) {
-            Scrubber(waveformHeight: 40)
+            Scrubber(preview: $preview, waveformHeight: 40)
             HStack {
-                Text(Format.time(clock.elapsed))
+                Text(Format.time(elapsed))
                 Spacer()
-                Text("-" + Format.time(max(0, clock.duration - clock.elapsed)))
+                Text("-" + Format.time(max(0, clock.duration - elapsed)))
             }
             .font(.system(size: 11))
             .monospacedDigit()
-            .foregroundStyle(.secondary)
+            .foregroundStyle(preview == nil ? Theme.secondaryInk : Theme.ink)
         }
     }
 }
@@ -194,50 +195,69 @@ private struct PlayerTransport: View {
         HStack(spacing: 14) {
             Spacer()
             control("backward.fill", label: String(localized: "上一首"), size: 20) { player.previous() }
-            Button {
-                player.togglePause()
-            } label: {
-                Image(systemName: player.status == .playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .frame(width: 58, height: 58)
-                    .background(Theme.ink.opacity(0.1), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(player.status == .preparing)
-            .accessibilityLabel(player.status == .playing ? "暫停" : "播放")
+                .help("上一首（⌘←）")
+            PlayPauseButton(side: 58, symbolSize: 24, weight: .semibold, resting: 0.1)
             control("forward.fill", label: String(localized: "下一首"), size: 20) { player.next() }
+                .help("下一首（⌘→）")
+                .disabled(!player.canGoNext)
             Spacer()
         }
         .overlay(alignment: .leading) {
-            Button {
-                player.repeatMode = player.repeatMode.next
-            } label: {
-                Image(systemName: player.repeatMode.symbol)
-                    .font(.system(size: 14))
-                    .foregroundStyle(player.repeatMode == .off ? Theme.secondaryInk : Theme.ink)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("重複播放")
-            .accessibilityLabel("重複播放")
+            RepeatButton(side: 36, symbolSize: 14)
         }
         .overlay(alignment: .trailing) {
-            control("stop.fill", label: String(localized: "停止"), size: 13) { player.stop() }
-                .foregroundStyle(.secondary)
-                .help("停止並交還 DAC")
+            control("stop.fill", label: String(localized: "停止"), size: 13, side: 36) { player.stop() }
+                .foregroundStyle(Theme.secondaryInk)
+                .help("停止並交還 DAC（⌘.）")
         }
     }
 
-    private func control(_ symbol: String, label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+    private func control(_ symbol: String, label: String, size: CGFloat, side: CGFloat = 44, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size))
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IconButtonStyle(side: side))
         .accessibilityLabel(label)
+    }
+}
+
+/// 專輯名稱：有本地專輯就去本地專輯頁，否則去 Apple Music 專輯頁，都沒有時只是文字
+private struct AlbumLink: View {
+    let item: QueueItem
+
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var navigation: NavigationModel
+    @State private var isHovering = false
+
+    private var destination: Destination? {
+        if let album = model.localAlbum(for: item) { return .album(album) }
+        return item.stream.flatMap { model.musicAlbum(forTrackID: $0.trackID) }.map { .musicAlbum($0) }
+    }
+
+    private var label: some View {
+        Text(item.album)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.secondaryInk)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        if let destination {
+            Button {
+                navigation.showsPlayer = false
+                navigation.open(destination)
+            } label: {
+                label.underline(isHovering)
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovering = $0 }
+            .help("前往專輯")
+        }
+        else {
+            label
+        }
     }
 }

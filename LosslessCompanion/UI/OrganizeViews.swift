@@ -77,10 +77,8 @@ struct ExportPageButton: View {
             navigation.exportRequest = ExportSheetRequest(title: title, albums: albums)
         } label: {
             Label("輸出打包", systemImage: "shippingbox")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuietButtonStyle())
         .disabled(albums.isEmpty)
         .help("把這一頁的 \(albums.count) 張專輯打包成 ZIP")
     }
@@ -93,10 +91,10 @@ private struct SheetHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
             Text(subtitle)
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
@@ -207,20 +205,20 @@ struct OrganizeSheet: View {
 
     private var controls: some View {
         HStack(spacing: 14) {
-            Picker("資料來源", selection: $source) {
-                ForEach(OrganizeSource.allCases) { Text($0.title).tag($0) }
+            HStack(spacing: 8) {
+                Text("資料來源")
+                SegmentedPicker("資料來源", selection: $source, options: OrganizeSource.allCases, label: \.title)
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
             .disabled(matchedCount == 0)
+            .opacity(matchedCount == 0 ? 0.5 : 1)
             Picker("檔名格式", selection: $template) {
                 ForEach(FileNameTemplate.allCases) { Text($0.label).tag($0) }
             }
             .fixedSize()
             Spacer()
             Text(source == .appleMusic ? "\(matchedCount) / \(request.tracks.count) 首有 Apple Music 資料" : "用檔案標籤組成檔名")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondaryInk)
         }
         .onChange(of: source) { editedNames = [:] }
         .onChange(of: template) { editedNames = [:] }
@@ -238,8 +236,8 @@ struct OrganizeSheet: View {
                 .toggleStyle(.checkbox)
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.track.url.lastPathComponent)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 2) {
@@ -248,12 +246,12 @@ struct OrganizeSheet: View {
                         .font(.system(size: 13))
                     Text("." + row.track.url.pathExtension)
                         .font(.system(size: 13))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 if source == .appleMusic, writesTags, !row.changes.isEmpty {
                     Text(row.changes.joined(separator: "　"))
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)
                         .help(row.changes.joined(separator: "\n"))
                 }
@@ -269,7 +267,7 @@ struct OrganizeSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             if source == .appleMusic {
                 Toggle("同時把 Apple Music 的資料寫入檔案標籤", isOn: $writesTags)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
             }
             if let message = errorMessage ?? planError {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -280,8 +278,8 @@ struct OrganizeSheet: View {
             if !failures.isEmpty {
                 ScrollView {
                     Text(failures.joined(separator: "\n"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryInk)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 70)
@@ -294,13 +292,12 @@ struct OrganizeSheet: View {
                 else {
                     Text(summary(moves: moves, tags: tags))
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 Spacer()
                 Button(failures.isEmpty ? "取消" : "關閉") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("套用") { apply(moves: moves, tags: tags) }
-                    .keyboardShortcut(.defaultAction)
+                DefaultActionButton("套用") { apply(moves: moves, tags: tags) }
                     .disabled(planError != nil || (moves.isEmpty && tags.isEmpty))
             }
         }
@@ -382,18 +379,8 @@ struct AlbumMergeSheet: View {
                     TextField("專輯名稱", text: $title)
                         .textFieldStyle(.roundedBorder)
                 }
-                .font(.system(size: 12.5))
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    TextField("搜尋專輯、歌手或資料夾", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .font(.system(size: 13))
+                PlaylistSearchField(text: $query, prompt: "搜尋專輯、歌手或資料夾", width: nil, clearsOnEscape: false)
             }
             .padding(16)
             Divider()
@@ -426,28 +413,29 @@ struct AlbumMergeSheet: View {
                         .font(.system(size: 13))
                         .lineLimit(1)
                     Text("\(album.artist)，\(album.tracks.count) 首，\(URL(fileURLWithPath: album.id).lastPathComponent)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 8)
             .frame(height: 52)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle())
+        .padding(.horizontal, 8)
+        .accessibilityAddTraits(selected.contains(album.id) ? .isSelected : [])
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("同時把檔案搬到這張專輯的資料夾", isOn: $movesFiles)
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
             Text(movesFiles ? "音軌或檔名重複時會放進 Disc 2 這類子資料夾，封面圖留在原處，不會刪除任何檔案。"
                             : "只改變 App 裡的顯示，檔案留在原位，隨時可以取消合併。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondaryInk)
             if duplicates > 0, !selected.isEmpty {
                 Label("有 \(duplicates) 首歌名重複，可能是同一張專輯的另一個版本，合併後會出現兩次", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12))
@@ -465,8 +453,7 @@ struct AlbumMergeSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("合併 \(selected.count) 張專輯", action: merge)
-                    .keyboardShortcut(.defaultAction)
+                DefaultActionButton("合併 \(selected.count) 張專輯", action: merge)
                     .disabled(selected.isEmpty || title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -535,8 +522,8 @@ private struct ExportPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             SheetHeader(title: String(localized: "輸出打包"), subtitle: request.title)
             Text("\(request.albums.count) 張專輯，\(trackCount) 首歌曲，共 \(size)。音檔不壓縮也不轉檔，封面圖一起打包，並附上播放次數清單。")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
             status
             HStack {
@@ -554,7 +541,7 @@ private struct ExportPanel: View {
             ProgressView(value: job.fraction)
         case .finished(let url):
             Label(url.lastPathComponent, systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
                 .lineLimit(1)
                 .truncationMode(.middle)
         case .failed(let reason):
@@ -574,13 +561,11 @@ private struct ExportPanel: View {
                 .keyboardShortcut(.cancelAction)
         case .finished(let url):
             Button("在 Finder 中顯示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            Button("完成", action: onClose)
-                .keyboardShortcut(.defaultAction)
+            DefaultActionButton("完成", action: onClose)
         case .ready, .failed:
             Button("取消", action: onClose)
                 .keyboardShortcut(.cancelAction)
-            Button("選擇位置並開始", action: start)
-                .keyboardShortcut(.defaultAction)
+            DefaultActionButton("選擇位置並開始", action: start)
         }
     }
 
@@ -605,30 +590,25 @@ struct OrganizeBanner: View {
         if let record = model.organizeNotice {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                 Text(errorMessage ?? "\(record.title)：\(record.summary)")
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
                 Button("復原") {
                     model.undo(record) { error in errorMessage = error?.localizedDescription }
                 }
-                Button {
+                .buttonStyle(SecondaryPillStyle(isCompact: true))
+                BannerCloseButton(title: "關閉提示") {
                     errorMessage = nil
                     model.organizeNotice = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("關閉提示")
             }
-            .controlSize(.small)
-            .padding(.horizontal, Theme.pagePadding)
+            .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(Theme.ink.opacity(0.05))
+            .transition(.opacity)
         }
     }
 }
@@ -643,8 +623,8 @@ struct OrganizeHistorySection: View {
         Section(SettingsItem.organizeHistory.title) {
             if organizer.history.isEmpty {
                 Text("還沒有整理過檔案")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
                     .settingsAnchor(.organizeHistory)
             }
             ForEach(organizer.history) { record in
@@ -653,8 +633,8 @@ struct OrganizeHistorySection: View {
                         Text(record.title)
                             .lineLimit(1)
                         Text("\(record.date.formatted(date: .abbreviated, time: .shortened))，\(record.summary)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.secondaryInk)
                     }
                     Spacer()
                     Button("復原") {
@@ -666,7 +646,7 @@ struct OrganizeHistorySection: View {
             }
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.footnote)
+                    .font(.system(size: 11))
                     .foregroundStyle(.orange)
             }
         }

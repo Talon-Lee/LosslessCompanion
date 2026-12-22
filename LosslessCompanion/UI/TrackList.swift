@@ -92,7 +92,7 @@ struct TrackListHeader: View {
             column(String(localized: "時長"), key: .duration, alignment: .trailing)
         }
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Theme.secondaryInk)
         .padding(.horizontal, TrackColumns.horizontalPadding)
         .padding(.bottom, 4)
     }
@@ -110,12 +110,10 @@ struct TrackListHeader: View {
                             .font(.system(size: 8, weight: .bold))
                     }
                 }
-                .foregroundStyle(sort.wrappedValue.key == key ? .primary : .secondary)
-                .frame(maxWidth: .infinity, alignment: alignment)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ColumnHeaderButtonStyle(isActive: sort.wrappedValue.key == key, alignment: alignment))
             .accessibilityLabel("依\(title)排序")
+            .accessibilityAddTraits(sort.wrappedValue.key == key ? .isSelected : [])
         }
         else {
             Text(title)
@@ -129,12 +127,18 @@ struct PlayingIndicator: View {
     let isAnimating: Bool
     var color: Color = .white
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isPageOnTop) private var isPageOnTop
+    @Environment(\.isCovered) private var isCovered
+
     private static let bars: [(speed: Double, phase: Double)] = [(5.3, 0), (7.1, 1.7), (4.4, 3.1), (6.2, 0.9)]
     private static let maxHeight: CGFloat = 14
     private static let restingHeight: CGFloat = 4
+    /// 「減少動態效果」時長條停住，高低不一才看得出和暫停不同
+    private static let stillHeights: [CGFloat] = [8, 14, 6, 11]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !isAnimating)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !isAnimating || reduceMotion || !isPageOnTop || isCovered)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(Self.bars.indices, id: \.self) { index in
@@ -150,6 +154,7 @@ struct PlayingIndicator: View {
 
     private func height(of index: Int, at time: TimeInterval) -> CGFloat {
         guard isAnimating else { return Self.restingHeight }
+        if reduceMotion { return Self.stillHeights[index] }
         let bar = Self.bars[index]
         // 兩個頻率疊加，看起來才不像固定循環
         let wave = sin(time * bar.speed + bar.phase) * 0.6 + sin(time * bar.speed * 0.37 + bar.phase * 2) * 0.4
@@ -202,12 +207,19 @@ struct TrackRow: View {
     let isCurrent: Bool
     let isPlaying: Bool
     var isHighlighted = false
+    var isSelected = false
+    /// 列表有鍵盤焦點
+    var hasFocus = false
+    var onSelect: () -> Void = {}
     let onPlay: () -> Void
     let onArtwork: () -> Void
 
     @State private var isHovering = false
 
     private static let artworkSide: CGFloat = 38
+
+    /// 選取色比列的底色深，次要文字跟著用主要文字色才讀得清楚
+    private var detailInk: Color { isSelected && hasFocus ? Theme.ink : Theme.secondaryInk }
 
     var body: some View {
         TrackColumnLayout(showsPlays: row.playCount != nil) {
@@ -229,13 +241,13 @@ struct TrackRow: View {
                     .padding(.trailing, 10)
                 Text(row.title)
                     .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
 
             // 和 Apple Music 一樣，點歌手名稱前往歌手頁；找不到歌手頁時只是文字
-            ArtistLink(name: row.artist, font: .system(size: 12.5))
+            ArtistLink(name: row.artist, font: .system(size: 12), color: detailInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.album)
                 .lineLimit(1)
@@ -249,13 +261,13 @@ struct TrackRow: View {
                 else if row.isDimmed {
                     Image(systemName: "icloud.slash")
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .help("這首歌目前無法播放")
                 }
                 else if row.isStreamOnly {
                     Image(systemName: "cloud")
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .help("只有 Apple Music 串流")
                 }
                 else {
@@ -273,28 +285,26 @@ struct TrackRow: View {
                 .monospacedDigit()
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .font(.system(size: 12.5))
-        .foregroundStyle(.secondary)
+        .font(.system(size: 12))
+        .foregroundStyle(detailInk)
         .opacity(row.isDimmed ? 0.4 : 1)
         .padding(.horizontal, TrackColumns.horizontalPadding)
         .frame(height: Theme.rowHeight)
         .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(backgroundFill)
+            RowFill(isStriped: row.index.isMultiple(of: 2), isHovering: isHovering, isSelected: isSelected,
+                    hasFocus: hasFocus, isHighlighted: isHighlighted)
         }
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        .tracksHover($isHovering)
         .onTapGesture(count: 2, perform: onPlay)
-    }
-
-    private var backgroundFill: Color {
-        if isHighlighted { return Theme.accent.opacity(0.22) }
-        if isHovering { return Theme.ink.opacity(0.08) }
-        return row.index.isMultiple(of: 2) ? Theme.ink.opacity(0.024) : .clear
+        // 和雙擊同時辨識，第一下就選取，不必等系統確認不是雙擊
+        .simultaneousGesture(TapGesture().onEnded(onSelect))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction(named: "播放", onPlay)
     }
 }
 
-/// 可重複使用的列表，每一列的動作由呼叫端提供
+/// 可重複使用的列表，每一列的動作由呼叫端提供。單擊選取、雙擊播放；選取後可以用上下鍵移動、Return 播放
 struct TrackListView<Menu: View>: View {
     let rows: [TrackRowModel]
     var showsHeader = true
@@ -309,6 +319,31 @@ struct TrackListView<Menu: View>: View {
     @ViewBuilder let menu: (TrackRowModel) -> Menu
 
     @EnvironmentObject private var player: PlaybackCoordinator
+    @Environment(\.isPageOnTop) private var isPageOnTop
+    @State private var selectedID: String?
+    /// 用鍵盤移動時才捲動，點選的列本來就看得到
+    @State private var followsSelection = false
+    @FocusState private var hasFocus: Bool
+
+    private func select(_ row: TrackRowModel) {
+        followsSelection = false
+        selectedID = row.id
+        hasFocus = true
+    }
+
+    private func moveSelection(by step: Int) -> KeyPress.Result {
+        let current = rows.firstIndex { $0.id == selectedID }
+        guard let next = ListKeyboard.moved(from: current, by: step, count: rows.count) else { return .ignored }
+        followsSelection = true
+        selectedID = rows[next].id
+        return .handled
+    }
+
+    private func playSelection() -> KeyPress.Result {
+        guard let row = rows.first(where: { $0.id == selectedID }), !row.isDimmed else { return .ignored }
+        onPlay(row)
+        return .handled
+    }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -324,17 +359,36 @@ struct TrackListView<Menu: View>: View {
             LazyVStack(spacing: 0) {
                 ForEach(rows) { row in
                     let isCurrent = player.currentItem?.id == row.id
+                    let isSelected = row.id == selectedID
                     TrackRow(row: row, isCurrent: isCurrent, isPlaying: isCurrent && player.status == .playing,
-                             isHighlighted: row.id == highlightedID) {
+                             isHighlighted: row.id == highlightedID, isSelected: isSelected, hasFocus: hasFocus,
+                             onSelect: { select(row) }) {
                         onPlay(row)
                     } onArtwork: {
                         // 正在播的歌再點一次是暫停，和 Apple Music 相同
                         if isCurrent { player.togglePause() }
                         else { onPlay(row) }
                     }
+                    .background { if isSelected { ScrollIntoView(isEnabled: followsSelection) } }
                     .contextMenu { menu(row) }
                 }
             }
+            .focusable()
+            .focused($hasFocus)
+            // 焦點已經用選取色表示，不再整份列表畫一圈
+            .focusEffectDisabled()
+            .onKeyPress(.upArrow, phases: [.down, .repeat]) { $0.modifiers.contains(.command) ? .ignored : moveSelection(by: -1) }
+            .onKeyPress(.downArrow, phases: [.down, .repeat]) { $0.modifiers.contains(.command) ? .ignored : moveSelection(by: 1) }
+            .onKeyPress(.return) { playSelection() }
+            .onKeyPress(.escape) {
+                guard selectedID != nil else { return .ignored }
+                selectedID = nil
+                return .handled
+            }
+        }
+        // 疊上子頁面後這份列表還在底下，不能繼續接收方向鍵
+        .onChange(of: isPageOnTop) { _, isOnTop in
+            if !isOnTop { hasFocus = false }
         }
     }
 }

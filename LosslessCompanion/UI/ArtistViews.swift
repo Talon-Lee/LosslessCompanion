@@ -12,6 +12,7 @@ import SwiftUI
 struct ArtistLink: View {
     let name: String
     var font = Font.system(size: 12)
+    var color = Theme.secondaryInk
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
@@ -20,7 +21,7 @@ struct ArtistLink: View {
     private var label: some View {
         Text(name)
             .font(font)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(color)
             .lineLimit(1)
     }
 
@@ -33,12 +34,14 @@ struct ArtistLink: View {
     var body: some View {
         if let destination {
             Button {
+                // 播放頁也用這個連結，先收起來才看得到歌手頁
+                navigation.showsPlayer = false
                 navigation.open(destination)
             } label: {
                 label.underline(isHovering)
             }
             .buttonStyle(.plain)
-            .onHover { isHovering = $0 }
+            .tracksHover($isHovering)
             .help("前往歌手頁面")
             .accessibilityLabel("前往歌手 \(name)")
         }
@@ -131,15 +134,10 @@ struct ArtistDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 header
-                HStack {
-                    Picker("檢視方式", selection: Binding(get: { mode }, set: { storedMode = $0 })) {
-                        ForEach(modes) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                ControlRow {
+                    SegmentedPicker("檢視方式", selection: Binding(get: { mode }, set: { storedMode = $0 }), options: modes, label: \.title)
                     if mode != .appleMusic { PlaylistSearchField(text: $query, prompt: "在此頁搜尋") }
-                    Spacer()
+                } trailing: {
                     if mode == .albums { albumSortMenu }
                     if mode == .tracks, !tracks.isEmpty { LocalTrackSortMenu(sortKey: Self.sortKey) }
                     if mode != .appleMusic { FormatFilterMenu(filter: $filter) }
@@ -167,16 +165,16 @@ struct ArtistDetailView: View {
     }
 
     private var header: some View {
-        DetailHeader(title: artist.name) {
-            ArtworkView(source: .local(artist.albums[0].representative), side: Theme.coverSide, radius: Theme.coverSide / 2)
+        DetailHeader(title: artist.name) { side in
+            ArtworkView(source: .local(artist.albums[0].representative), side: side, radius: side / 2)
                 .clipShape(Circle())
         } details: {
             Text(summary)
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
             Text(formatSummary)
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
         } actions: {
             actions
         }
@@ -277,7 +275,6 @@ private struct ArtistFolderRow: View {
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
-    @State private var isHovering = false
 
     private var pendingCount: Int {
         tracks.filter { model.index.unmatchedPaths.contains($0.path) }.count
@@ -291,42 +288,40 @@ private struct ArtistFolderRow: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 Text(folder)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 12)
             if pendingCount > 0 {
                 Text("\(pendingCount) 首未匹配")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryInk)
             }
             Text("\(tracks.count) 首")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
                 .monospacedDigit()
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
             } label: {
                 Image(systemName: "arrow.up.forward.app")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(IconButtonStyle())
+            .foregroundStyle(Theme.secondaryInk)
             .help("在 Finder 中顯示")
             .accessibilityLabel("在 Finder 中顯示")
         }
         .padding(.horizontal, 10)
         .frame(height: 56)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovering ? Theme.ink.opacity(0.06) : .clear)
-        }
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .onTapGesture {
-            if let album = model.index.albumsByPath[tracks[0].path] { navigation.open(.album(album)) }
-        }
+        .hoverRow()
+        .onTapGesture(perform: open)
+        .accessibilityAction(named: "前往專輯", open)
         .contextMenu { FolderPlaylistMenu(folder: folder) }
+    }
+
+    private func open() {
+        if let album = model.index.albumsByPath[tracks[0].path] { navigation.open(.album(album)) }
     }
 }

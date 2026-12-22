@@ -1002,6 +1002,16 @@
         }
       }
     },
+    "VU 錶基準": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VU Meter Reference"
+          }
+        }
+      }
+    },
     "主題": {
       "localizations": {
         "en": {
@@ -2004,16 +2014,6 @@
         }
       }
     },
-    "停止並交還 DAC": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stop and Release the DAC"
-          }
-        }
-      }
-    },
     "僅支援單一輸出串流": {
       "localizations": {
         "en": {
@@ -2637,16 +2637,6 @@
         }
       }
     },
-    "回到音樂庫": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back to Library"
-          }
-        }
-      }
-    },
     "在 Apple Music 中打開": {
       "localizations": {
         "en": {
@@ -2707,6 +2697,66 @@
         }
       }
     },
+    "在此頁搜尋": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search This Page"
+          }
+        }
+      }
+    },
+    "在專輯中搜尋": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Albums"
+          }
+        }
+      }
+    },
+    "在歌手中搜尋": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Artists"
+          }
+        }
+      }
+    },
+    "在歌曲中搜尋": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Songs"
+          }
+        }
+      }
+    },
+    "在類型中搜尋": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Genres"
+          }
+        }
+      }
+    },
+    "在作曲者中搜尋": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Composers"
+          }
+        }
+      }
+    },
     "在播放列表中顯示": {
       "localizations": {
         "en": {
@@ -2722,7 +2772,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Appearance and Language"
+            "value": "Appearance & Language"
           }
         }
       }
@@ -3758,7 +3808,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Duration"
+            "value": "Time"
           }
         }
       }
@@ -3972,7 +4022,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unmatched Tracks and Albums"
+            "value": "Unmatched"
           }
         }
       }
@@ -6666,6 +6716,146 @@
           "stringUnit": {
             "state": "translated",
             "value": "Open Notification Settings"
+          }
+        }
+      }
+    },
+    "待播清單（⌥⌘U）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue (⌥⌘U)"
+          }
+        }
+      }
+    },
+    "上一首（⌘←）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous (⌘←)"
+          }
+        }
+      }
+    },
+    "下一首（⌘→）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next (⌘→)"
+          }
+        }
+      }
+    },
+    "暫停（空白鍵）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause (Space)"
+          }
+        }
+      }
+    },
+    "播放（空白鍵）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play (Space)"
+          }
+        }
+      }
+    },
+    "（⌘R）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " (⌘R)"
+          }
+        }
+      }
+    },
+    "打開播放視窗（⌘L）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Player (⌘L)"
+          }
+        }
+      }
+    },
+    "播放位置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playback Position"
+          }
+        }
+      }
+    },
+    "Apple Music 音量 %lld%%": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music volume %lld%%"
+          }
+        }
+      }
+    },
+    "回到音樂庫（Esc）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to Library (Esc)"
+          }
+        }
+      }
+    },
+    "停止並交還 DAC（⌘.）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop and release the DAC (⌘.)"
+          }
+        }
+      }
+    },
+    "前往專輯": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Album"
+          }
+        }
+      }
+    },
+    "返回（⌘[）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back (⌘[)"
+          }
+        }
+      }
+    },
+    "已清除 %lld 首": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared %lld"
           }
         }
       }

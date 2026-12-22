@@ -96,13 +96,18 @@ enum PreviewHarness {
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: appearance)
         window.contentView = hosting
+        // 側欄的 List 一出現就會寫回選取，把剛推入的頁面和搜尋文字清掉，所以等它出現後再放回去
+        let path = navigation.path, searchText = navigation.searchText
         window.orderBack(nil)
         self.window = window
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if navigation.searchText != searchText { navigation.searchText = searchText }
+            if navigation.path != path { navigation.path = path }
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
-            guard let output = environment["LC_PREVIEW_OUT"],
-                  let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return }
-            hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+            // 用畫面伺服器合成的圖：cacheDisplay 畫不出側欄列表的邊緣淡出，陰影也會上下顛倒
+            guard let output = environment["LC_PREVIEW_OUT"], let bitmap = DebugControl.capture(window) else { return }
             try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
             print("LC_DONE")
             fflush(stdout)

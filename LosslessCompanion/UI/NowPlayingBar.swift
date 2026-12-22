@@ -18,10 +18,10 @@ struct NowPlayingBar: View {
 
     var body: some View {
         NowPlayingBarLayout(gap: 18) {
-            HStack(spacing: 18) {
+            HStack(spacing: 12) {
                 if let showsSidebar {
-                    BarToggleButton(isOn: showsSidebar, symbol: "sidebar.left",
-                                    title: showsSidebar.wrappedValue ? "隱藏側邊欄" : "顯示側邊欄")
+                    let title: LocalizedStringKey = showsSidebar.wrappedValue ? "隱藏側邊欄" : "顯示側邊欄"
+                    BarToggleButton(isOn: showsSidebar, symbol: "sidebar.left", title: title, help: title, marksOn: false)
                 }
                 TransportControls()
             }
@@ -29,11 +29,11 @@ struct NowPlayingBar: View {
             HStack(spacing: 14) {
                 SignalStatus()
                 VolumeControl()
-                BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單")
+                BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單", help: "待播清單（⌥⌘U）")
             }
         }
-        // 側欄按鈕與右端的待播清單鍵同樣大小，兩端的邊距也一樣
-        .padding(.leading, (showsSidebar == nil ? 18 : 14) + leadingInset)
+        // 兩端都是 28 點的圖示鍵，邊距一樣
+        .padding(.leading, (showsSidebar == nil ? 12 : 14) + leadingInset)
         .padding(.trailing, 14)
         .frame(height: Self.height)
         .background {
@@ -44,11 +44,15 @@ struct NowPlayingBar: View {
     }
 }
 
-/// 播放列兩端的開關：左邊的側欄、右邊的待播清單，打開時用主要文字色
+/// 播放列兩端的開關：左邊的側欄、右邊的待播清單。打開時圖示變深並留著底色，不只靠顏色分辨
 private struct BarToggleButton: View {
     @Binding var isOn: Bool
     let symbol: String
     let title: LocalizedStringKey
+    /// 滑過的提示，多寫快捷鍵
+    let help: LocalizedStringKey
+    /// 側欄平常就是開的，不用一直標出來
+    var marksOn = true
 
     var body: some View {
         Button {
@@ -57,12 +61,11 @@ private struct BarToggleButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .help(title)
+        .buttonStyle(IconButtonStyle(resting: isOn && marksOn ? 0.08 : 0))
+        .help(help)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(isOn && marksOn ? .isSelected : [])
     }
 }
 
@@ -103,16 +106,8 @@ struct TransportControls: View {
     private var isIdle: Bool { player.status == .idle }
 
     var body: some View {
-        HStack(spacing: 14) {
-            Button {
-                player.repeatMode = player.repeatMode.next
-            } label: {
-                Image(systemName: player.repeatMode.symbol)
-                    .foregroundStyle(player.repeatMode == .off ? Theme.secondaryInk : Theme.ink)
-                    .font(.system(size: 13))
-            }
-            .help("重複播放")
-            .accessibilityLabel("重複播放")
+        HStack(spacing: 2) {
+            RepeatButton(side: 28, symbolSize: 13)
 
             Button {
                 player.previous()
@@ -120,18 +115,12 @@ struct TransportControls: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 15))
             }
+            .buttonStyle(IconButtonStyle(side: 32))
+            .help("上一首（⌘←）")
             .accessibilityLabel("上一首")
             .disabled(isIdle)
 
-            Button {
-                player.togglePause()
-            } label: {
-                Image(systemName: player.status == .playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 22))
-                    .frame(width: 26)
-            }
-            .accessibilityLabel(player.status == .playing ? "暫停" : "播放")
-            .disabled(isIdle || player.status == .preparing)
+            PlayPauseButton(side: 40, symbolSize: 22)
 
             Button {
                 player.next()
@@ -139,10 +128,61 @@ struct TransportControls: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 15))
             }
+            .buttonStyle(IconButtonStyle(side: 32))
+            .help("下一首（⌘→）")
             .accessibilityLabel("下一首")
-            .disabled(isIdle)
+            .disabled(!player.canGoNext)
         }
-        .buttonStyle(.plain)
+    }
+}
+
+/// 播放列與播放頁共用。用滑鼠按時圖示換過去，空白鍵則直接換：一天按上百次的動作不能等動畫
+struct PlayPauseButton: View {
+    let side: CGFloat
+    let symbolSize: CGFloat
+    var weight = Font.Weight.regular
+    var resting = 0.0
+
+    @EnvironmentObject private var player: PlaybackCoordinator
+
+    private var isPlaying: Bool { player.status == .playing }
+
+    var body: some View {
+        Button {
+            withAnimation(Motion.moving(Motion.release)) { player.togglePause() }
+        } label: {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: symbolSize, weight: weight))
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(IconButtonStyle(side: side, resting: resting))
+        .help(isPlaying ? "暫停（空白鍵）" : "播放（空白鍵）")
+        .accessibilityLabel(isPlaying ? "暫停" : "播放")
+        .disabled(player.status == .idle || player.status == .preparing)
+    }
+}
+
+/// 重複模式。開著時留著底色，提示文字寫出目前是哪一種
+struct RepeatButton: View {
+    let side: CGFloat
+    let symbolSize: CGFloat
+
+    @EnvironmentObject private var player: PlaybackCoordinator
+
+    private var isOn: Bool { player.repeatMode != .off }
+
+    var body: some View {
+        Button {
+            player.cycleRepeatMode()
+        } label: {
+            Image(systemName: player.repeatMode.symbol)
+                .font(.system(size: symbolSize))
+                .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
+        }
+        .buttonStyle(IconButtonStyle(side: side, resting: isOn ? 0.08 : 0))
+        .help(player.repeatMode.menuTitle + String(localized: "（⌘R）"))
+        .accessibilityLabel("重複播放")
+        .accessibilityValue(player.repeatMode.menuTitle)
     }
 }
 
@@ -151,8 +191,10 @@ struct NowPlayingDisplay: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
     @State private var width: CGFloat = 0
+    @State private var isHovering = false
 
     private static let height: CGFloat = 80
+    private static let radius: CGFloat = 11
     /// 太窄時文字會被擠壞，VU 錶就不顯示
     private static let minimumWidthForVU: CGFloat = 600
 
@@ -162,6 +204,7 @@ struct NowPlayingDisplay: View {
                 ArtworkView(source: item.artworkSource, side: Self.height, radius: 0)
                     .overlay {
                         if player.status == .preparing { ProgressView().controlSize(.small) }
+                        else { expandHint }
                     }
                 VStack(spacing: 5) {
                     HStack(spacing: 5) {
@@ -172,7 +215,7 @@ struct NowPlayingDisplay: View {
                     }
                     Text(subtitle(for: item))
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)
                     PlaybackProgress()
                         .padding(.top, 3)
@@ -184,7 +227,8 @@ struct NowPlayingDisplay: View {
             else {
                 Image(systemName: "music.note")
                     .font(.system(size: 18))
-                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                    .foregroundStyle(Theme.tertiaryInk)
                     .frame(maxWidth: .infinity)
             }
         }
@@ -192,13 +236,32 @@ struct NowPlayingDisplay: View {
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(Theme.ink.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
+        .modifier(MachinedEdge(radius: Self.radius))
         .contentShape(Rectangle())
-        .onTapGesture {
-            if player.currentItem != nil { navigation.showsPlayer = true }
-        }
-        .help(player.currentItem == nil ? "" : "打開播放視窗")
+        .onHover { isHovering = $0 }
+        .onTapGesture(perform: openPlayer)
+        .help(player.currentItem == nil ? "" : "打開播放視窗（⌘L）")
         .contextMenu { NowPlayingMenu() }
+        .accessibilityAction(named: "打開播放視窗", openPlayer)
+    }
+
+    /// 點整塊面板都會放大成播放頁，滑過時在封面上先說清楚
+    private var expandHint: some View {
+        ZStack {
+            Color.black.opacity(0.46)
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .opacity(isHovering ? 1 : 0)
+        .animation(Motion.hover, value: isHovering)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func openPlayer() {
+        if player.currentItem != nil { navigation.showsPlayer = true }
     }
 
     private func subtitle(for item: QueueItem) -> String {
@@ -287,7 +350,7 @@ struct FavoriteStar: View {
     var body: some View {
         Image(systemName: "star.fill")
             .font(.system(size: size))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.secondaryInk)
             .accessibilityLabel("喜好項目")
             .help("喜好項目")
     }
@@ -299,7 +362,6 @@ struct SignalStatus: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
     @State private var showsSignalPath = false
-    @State private var isHovering = false
 
     private var quality: String {
         if player.activeRoute == .local, let format = player.sourceFormat {
@@ -321,27 +383,23 @@ struct SignalStatus: View {
                 streamWarning: item.route == .appleMusic ? model.streamWarning : nil
             )
             HStack(spacing: 10) {
-            Button {
-                showsSignalPath.toggle()
-            } label: {
-                content.equatable()
-                    .padding(.horizontal, 8)
-                    .frame(height: 40)
-                .background(Theme.ink.opacity(isHovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isHovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: isHovering)
-            .help("訊號路徑")
-            .accessibilityLabel("訊號路徑")
-            .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(quality)，\(model.outputDeviceName)")
-            .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
-                SignalPathView()
-            }
-            Rectangle()
-                .fill(Theme.ink.opacity(0.14))
-                .frame(width: 1, height: 26)
+                Button {
+                    showsSignalPath.toggle()
+                } label: {
+                    content.equatable()
+                        .padding(.horizontal, 8)
+                        .frame(height: 40)
+                }
+                .buttonStyle(SurfaceButtonStyle())
+                .help("訊號路徑")
+                .accessibilityLabel("訊號路徑")
+                .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(quality)，\(model.outputDeviceName)")
+                .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
+                    SignalPathView()
+                }
+                Rectangle()
+                    .fill(Theme.ink.opacity(0.14))
+                    .frame(width: 1, height: 26)
             }
         }
     }
@@ -364,31 +422,31 @@ private struct SignalStatusLabel: View, Equatable {
                         .frame(width: 6, height: 6)
                     Text(route == .local ? "本地" : "串流")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(route == .local ? .primary : .secondary)
+                        .foregroundStyle(route == .local ? Theme.ink : Theme.secondaryInk)
                 }
                 Text(quality)
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(.primary.opacity(0.85))
+                    .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .fixedSize()
             }
             HStack(spacing: 4) {
                 Text(device)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if attenuated {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9))
+                        .font(.system(size: 10))
                         .foregroundStyle(.orange)
                         .help("DAC 音量未達 100%")
                         .accessibilityLabel("DAC 音量未達 100%")
                 }
                 if let streamWarning {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9))
+                        .font(.system(size: 10))
                         .foregroundStyle(.orange)
                         .help(streamWarning)
                         .accessibilityLabel(streamWarning)
@@ -411,7 +469,7 @@ struct RouteChip: View {
                 .frame(width: 6, height: 6)
             Text(route == .local ? "本地" : "串流")
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(route == .local ? .primary : .secondary)
+                .foregroundStyle(route == .local ? Theme.ink : Theme.secondaryInk)
         }
         .padding(.horizontal, 7)
         .frame(height: 18)
@@ -422,18 +480,21 @@ struct RouteChip: View {
 /// 時間與進度線。播放位置更新很頻繁，獨立成一個視圖，其他文字才不會跟著重算
 struct PlaybackProgress: View {
     @EnvironmentObject private var clock: PlaybackClock
+    /// 拖曳中的位置，兩側的時間跟著走，放開之前就知道會跳到哪裡
+    @State private var preview: TimeInterval?
 
     var body: some View {
+        let elapsed = preview ?? clock.elapsed
         HStack(spacing: 8) {
-            Text(Format.time(clock.elapsed))
-                .frame(width: 34, alignment: .trailing)
-            Scrubber()
-            Text("-" + Format.time(max(0, clock.duration - clock.elapsed)))
-                .frame(width: 38, alignment: .leading)
+            Text(Format.time(elapsed))
+                .frame(minWidth: 38, alignment: .trailing)
+            Scrubber(preview: $preview)
+            Text("-" + Format.time(max(0, clock.duration - elapsed)))
+                .frame(minWidth: 42, alignment: .leading)
         }
-        .font(.system(size: 10))
+        .font(.system(size: 11))
         .monospacedDigit()
-        .foregroundStyle(.secondary)
+        .foregroundStyle(preview == nil ? Theme.secondaryInk : Theme.ink)
     }
 }
 
@@ -450,8 +511,10 @@ private final class EnvelopeCache {
     }
 }
 
-/// 進度條，可拖曳。本地歌曲且響度資料備妥時畫成響度波形，否則是細線，懸停時變粗
+/// 進度條，可拖曳，按住 Option 微調。本地歌曲且響度資料備妥時畫成響度波形，否則是細線，懸停時變粗
 struct Scrubber: View {
+    /// 拖曳中的時間，沒有在拖是 nil
+    @Binding var preview: TimeInterval?
     /// 波形的高度；細線模式固定 10
     var waveformHeight: CGFloat = 14
 
@@ -460,12 +523,17 @@ struct Scrubber: View {
     @EnvironmentObject private var settings: AppSettings
     @ObservedObject private var loudness = LoudnessStore.shared
     @State private var dragFraction: Double?
+    @State private var tracker = ScrubTracker()
     @State private var isHovering = false
+    /// 拖曳被系統中斷時不會有 onEnded，只有它會自己歸零
+    @GestureState private var isDragging = false
     @State private var envelopes = EnvelopeCache()
     @Environment(\.displayScale) private var displayScale
 
     private static let barPitch: CGFloat = 3
     private static let barWidth: CGFloat = 2
+    /// 上下多出來的點擊範圍。進度條只有 10 到 14 點高，差一點就會按到面板而打開播放頁
+    private static let hitMargin: CGFloat = 7
 
     private var localPath: String? {
         guard let item = player.currentItem, item.route == .local else { return nil }
@@ -479,7 +547,7 @@ struct Scrubber: View {
         let profile = settings.showsWaveform ? loudness.profile(for: localPath) : nil
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Color.clear.contentShape(Rectangle())
+                Color.clear
                 if let profile {
                     waveform(profile)
                 }
@@ -487,30 +555,62 @@ struct Scrubber: View {
                     line(width: geometry.size.width)
                 }
             }
+            .padding(.vertical, Self.hitMargin)
+            .contentShape(Rectangle())
+            .onHover { isHovering = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { dragFraction = max(0, min(1, $0.location.x / geometry.size.width)) }
+                    .updating($isDragging) { _, state, _ in state = true }
+                    .onChanged { drag(to: $0.location.x, width: geometry.size.width) }
                     .onEnded { value in
-                        let fraction = max(0, min(1, value.location.x / geometry.size.width))
-                        player.seek(to: fraction * clock.duration)
-                        dragFraction = nil
+                        drag(to: value.location.x, width: geometry.size.width)
+                        if let dragFraction { player.seek(to: dragFraction * clock.duration) }
+                        endDrag()
                     }
             )
+            .onChange(of: isDragging) { _, isDragging in
+                if !isDragging { endDrag() }
+            }
+            .padding(.vertical, -Self.hitMargin)
         }
         .frame(height: reservesWaveform ? waveformHeight : 10)
-        .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .animation(isHovering ? nil : Motion.hover, value: isHovering)
+        .accessibilityElement()
+        .accessibilityLabel("播放位置")
+        .accessibilityValue("\(Format.time(clock.elapsed)) / \(Format.time(clock.duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: player.seek(by: PlaybackCoordinator.seekStep)
+            case .decrement: player.seek(by: -PlaybackCoordinator.seekStep)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func drag(to x: CGFloat, width: CGFloat) {
+        guard clock.duration > 0 else { return }
+        let fraction = tracker.update(x: x, width: width, isFine: NSEvent.modifierFlags.contains(.option))
+        dragFraction = fraction
+        preview = fraction * clock.duration
+    }
+
+    private func endDrag() {
+        tracker.end()
+        dragFraction = nil
+        preview = nil
     }
 
     private func line(width: CGFloat) -> some View {
         let fraction = dragFraction ?? (clock.duration > 0 ? min(1, clock.elapsed / clock.duration) : 0)
+        // 拖出範圍外也維持粗的，放開才縮回去
+        let height: CGFloat = isHovering || dragFraction != nil ? 5 : 3
         return ZStack(alignment: .leading) {
             Capsule()
-                .fill(Theme.ink.opacity(0.12))
-                .frame(height: isHovering ? 5 : 3)
+                .fill(Theme.ink.opacity(0.14))
+                .frame(height: height)
             Capsule()
-                .fill(Theme.ink.opacity(0.7))
-                .frame(width: width * fraction, height: isHovering ? 5 : 3)
+                .fill(Theme.ink.opacity(0.75))
+                .frame(width: max(0, width * fraction), height: height)
         }
     }
 
@@ -547,21 +647,46 @@ struct Scrubber: View {
 struct VolumeControl: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var volume: MusicVolume
+    @State private var isAdjusting = false
 
     private var isExclusive: Bool { player.activeRoute == .local }
 
+    private var symbol: String {
+        if isExclusive { return "lock.fill" }
+        switch volume.value {
+        case ..<0.5: return "speaker.slash.fill"
+        case ..<34: return "speaker.wave.1.fill"
+        case ..<67: return "speaker.wave.2.fill"
+        default: return "speaker.wave.3.fill"
+        }
+    }
+
+    /// 轉到底的位置，中間是 nil
+    private var stop: Int? {
+        volume.value <= 0 ? 0 : (volume.value >= 100 ? 100 : nil)
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: isExclusive ? "lock.fill" : "speaker.wave.2.fill")
+            // 圖示寬度會變，固定欄寬並靠左，滑桿才不會跟著動
+            Image(systemName: symbol)
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .frame(width: 16)
-            Slider(value: Binding(get: { isExclusive ? 100 : volume.value }, set: { volume.set($0) }), in: 0...100)
-                .controlSize(.mini)
-                .frame(width: 78)
-                .disabled(isExclusive)
+                .foregroundStyle(Theme.secondaryInk)
+                .frame(width: 20, alignment: isExclusive ? .center : .leading)
+            Slider(value: Binding(get: { isExclusive ? 100 : volume.value }, set: { volume.set($0) }), in: 0...100) {
+                Text("Apple Music 音量")
+            } onEditingChanged: {
+                isAdjusting = $0
+            }
+            .labelsHidden()
+            .controlSize(.mini)
+            .frame(width: 78)
+            .disabled(isExclusive)
         }
-        .help(isExclusive ? "獨佔輸出不經過軟體音量，請用 DAC 或耳擴調整" : "Apple Music 音量")
+        // 觸控板在兩端給一下，像旋鈕碰到底。只在用手拖的時候
+        .sensoryFeedback(.levelChange, trigger: stop) { _, new in isAdjusting && new != nil }
+        .help(isExclusive ? String(localized: "獨佔輸出不經過軟體音量，請用 DAC 或耳擴調整")
+                          : String(localized: "Apple Music 音量 \(Int(volume.value.rounded()))%"))
     }
 }
 
@@ -576,7 +701,7 @@ struct SignalPathView: View {
                     header(String(localized: "獨佔輸出，DAC 音量未達 100%"), color: .orange, symbol: "exclamationmark.triangle.fill")
                 }
                 else {
-                    header(String(localized: "Bit-Perfect 獨佔輸出"), color: .primary, symbol: "checkmark.seal.fill")
+                    header(String(localized: "Bit-Perfect 獨佔輸出"), color: Theme.ink, symbol: "checkmark.seal.fill")
                 }
                 step(String(localized: "音訊規格"), localSource)
                 step(String(localized: "解碼"), player.currentItem?.local.map { Format.codec(of: $0.url) } ?? "PCM")
@@ -587,7 +712,7 @@ struct SignalPathView: View {
             }
             else {
                 let verdict = model.streamVerdict
-                header(verdict.title, color: verdict == .processed ? .orange : verdict == .unknown ? .secondary : .primary,
+                header(verdict.title, color: verdict == .processed ? .orange : verdict == .unknown ? Theme.secondaryInk : Theme.ink,
                        symbol: verdict == .processed ? "exclamationmark.triangle.fill" : verdict == .unknown ? "dot.radiowaves.left.and.right" : "checkmark.seal")
                 ForEach(model.streamRows) { checkRow($0) }
             }
@@ -617,10 +742,10 @@ struct SignalPathView: View {
     private func checkRow(_ row: StreamCheckRow) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(row.title)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 64, alignment: .leading)
             Text(row.value)
-                .foregroundStyle(row.state == .warning ? .orange : .primary)
+                .foregroundStyle(row.state == .warning ? .orange : Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if row.state != .unknown {
@@ -635,7 +760,7 @@ struct SignalPathView: View {
     private func step(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(title)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 64, alignment: .leading)
             Text(value)
                 .fixedSize(horizontal: false, vertical: true)

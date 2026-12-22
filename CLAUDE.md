@@ -42,6 +42,8 @@ Ask the user first. The app is their everyday player.
 
 ## Conventions
 
+- Before designing or changing any UI, icon, image, chart or page, read `docs/美學設計.md` and follow it; it is the user's template for all visual work. Update it when a rule or a listed gap changes.
+- The skills in `.claude/skills/` (`apple-design`, `emil-design-eng`, `review-animations`, `write-swift`; local only, see `SOURCE.md` there) are for motion and interaction detail, and for Swift. Where they disagree with `docs/美學設計.md`, `docs/美學設計.md` wins.
 - Use `Theme.ink` / `Theme.secondaryInk` instead of `Color.primary` / `Color.secondary`; tune theme colors only in `ColorTheme.palette(isDark:)` (`UI/Theme.swift`).
 - Edit `Localizable.xcstrings` with a JSON round trip (`json.dumps(indent=2, ensure_ascii=False, separators=(',', ': '))`, sorted keys, no trailing newline). Do not let Xcode sync strings; it reformats the whole file.
 - Off-screen previews: debug builds read `LC_PREVIEW*` environment variables (see `App/PreviewHarness.swift`). Use `CFFIXED_USER_HOME` for an isolated home, but note it does not isolate UserDefaults.

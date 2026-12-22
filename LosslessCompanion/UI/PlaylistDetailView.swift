@@ -88,7 +88,7 @@ struct PlaylistDetailView: View {
         query = ""
         let id = rowID(entry)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+            withAnimation(Motion.moving(Motion.panel)) { proxy.scrollTo(id, anchor: .center) }
             highlightedID = id
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.highlightTime) {
                 if highlightedID == id { withAnimation(.easeOut(duration: 0.4)) { highlightedID = nil } }
@@ -98,8 +98,8 @@ struct PlaylistDetailView: View {
 
     private var header: some View {
         let coverage = model.coverage(of: playlist)
-        return DetailHeader(title: playlist.name) {
-            PlaylistCover(sources: model.coverSources(for: playlist), side: Theme.coverSide)
+        return DetailHeader(title: playlist.name) { side in
+            PlaylistCover(sources: model.coverSources(for: playlist), side: side)
         } details: {
             // Apple Music 專輯頁的歌手名稱可以點，和本地專輯頁一樣前往歌手頁
             if let albumArtist {
@@ -108,11 +108,11 @@ struct PlaylistDetailView: View {
             else {
                 Text(playlist.isSubscription ? String(localized: "Apple Music 精選") : String(localized: "Apple Music 播放列表"))
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
             }
             Text("\(playlist.entries.count) 首歌曲，\(Format.longDuration(playlist.totalDuration))")
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
         } actions: {
             Button {
                 model.play(playlist)
@@ -131,7 +131,6 @@ struct PlaylistDetailView: View {
             .fixedSize()
 
             routePicker
-                .padding(.leading, 4)
         } accessory: {
             if coverage.matched > 0 { CoverageRing(coverage: coverage) }
         }
@@ -151,12 +150,13 @@ struct PlaylistDetailView: View {
                 Text(preference.title)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
             }
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.primary)
+            .foregroundStyle(Theme.ink)
             .padding(.horizontal, 16)
-            .secondaryPillSurface()
+            .frame(height: 32)
+            .modifier(ControlSurface(shape: Capsule(), resting: 0.07))
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -227,31 +227,38 @@ struct PlaylistDetailView: View {
 struct PlaylistSearchField: View {
     @Binding var text: String
     var prompt: LocalizedStringKey = "在播放列表中搜尋"
+    /// nil 填滿可用的寬度，對話框用
+    var width: CGFloat? = 260
+    /// 對話框裡 Esc 要留給關閉視窗
+    var clearsOnEscape = true
+
+    @FocusState private var isFocused: Bool
+
+    private func clear() {
+        text = ""
+        // 放掉焦點，空白鍵才會回到播放與暫停
+        isFocused = false
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
-                .onExitCommand { text = "" }
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜尋")
-            }
+                .focused($isFocused)
+                .onExitCommand(perform: clearsOnEscape ? clear : nil)
+            SearchClearButton(text: $text)
         }
-        .padding(.horizontal, 9)
-        .frame(width: 260, height: 28)
-        .background(Theme.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.leading, 9)
+        .padding(.trailing, text.isEmpty ? 9 : 4)
+        .frame(width: width)
+        .fieldSurface(isFocused: isFocused)
+        .contentShape(Rectangle())
+        // 點到放大鏡或邊緣也能開始輸入
+        .onTapGesture { isFocused = true }
     }
 }
 
@@ -292,13 +299,13 @@ struct CoverageRing: View {
                 if let title {
                     Text(title)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 CoveragePercent(fraction: shown)
                 Text("\(coverage.matched.formatted()) / \(coverage.total.formatted())")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
@@ -329,7 +336,7 @@ private struct CoveragePercent: View, Animatable {
 
     var body: some View {
         Text("\(PlaylistCoverage.percent(fraction))%")
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: 15, weight: .semibold))
             .monospacedDigit()
     }
 }

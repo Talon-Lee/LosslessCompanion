@@ -25,8 +25,13 @@ struct SettingsView: View {
     /// 正在短暫標出的那一列
     @State private var highlighted: String?
     @State private var revealCount = 0
+    @State private var isNarrow = false
 
     private static let directoryWidth: CGFloat = 220
+    /// 待播清單打開、視窗又窄時，目錄讓一點寬度給右邊的內容
+    private static let narrowDirectoryWidth: CGFloat = 164
+    /// 頁面比這個窄時，主題色塊與分段選擇和標題排不進同一行
+    private static let narrowPageWidth: CGFloat = 710
     private static let contentMaxWidth: CGFloat = 640
     /// 分組表單的卡片離表單邊緣的距離，分類標題要和卡片對齊
     private static let formInset: CGFloat = 20
@@ -47,7 +52,7 @@ struct SettingsView: View {
                 .padding([.horizontal, .top], Theme.pagePadding)
             HStack(alignment: .top, spacing: 8) {
                 directory
-                    .frame(width: Self.directoryWidth)
+                    .frame(width: isNarrow ? Self.narrowDirectoryWidth : Self.directoryWidth)
                 content
                     .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
             }
@@ -56,6 +61,7 @@ struct SettingsView: View {
             .frame(maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: Bool.self) { $0.size.width < Self.narrowPageWidth } action: { isNarrow = $0 }
         .onAppear {
             devices = OutputDeviceInfo.all()
             model.refreshDeviceVolume()
@@ -158,7 +164,7 @@ struct SettingsView: View {
                     guard revealCount > 0, let id = revealed else { return }
                     // 新分類的列要先排好才捲得到。又選了另一項時這一輪會被取消，不能再動標記
                     do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+                    withAnimation(Motion.moving(Motion.panel)) { proxy.scrollTo(id, anchor: .center) }
                     withAnimation(.easeOut(duration: 0.15)) { highlighted = id }
                     guard !PreviewSettings.keepsHighlight else { return }
                     do { try await Task.sleep(for: Self.highlightDuration) } catch { return }
@@ -200,36 +206,38 @@ struct SettingsView: View {
                     library.setFolders(library.folders.filter { $0 != folder })
                 }
             }
-            HStack {
-                Button("加入資料夾…", action: addFolders)
-                Button("重新掃描") { library.rescan() }
-                    .disabled(library.isScanning)
-                if library.isScanning {
-                    ProgressView().controlSize(.small)
+            ControlRow {
+                HStack {
+                    Button("加入資料夾…", action: addFolders)
+                    Button("重新掃描") { library.rescan() }
+                        .disabled(library.isScanning)
+                    if library.isScanning {
+                        ProgressView().controlSize(.small)
+                    }
                 }
-                Spacer()
+            } trailing: {
                 Text("\(library.tracks.count) 首可播放，\(library.hiddenCount) 個檔案已隱藏")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
             }
             .settingsAnchor(.folders)
         } header: {
             Text(SettingsItem.folders.title)
         } footer: {
             Text(SettingsItem.folders.detail ?? "")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
         }
     }
 
     private var artworkSection: some View {
         Section("封面") {
-            HStack {
+            ControlRow {
                 Button(SettingsItem.artwork.title) { ArtworkStore.shared.clearCache() }
-                Spacer()
+            } trailing: {
                 Text(SettingsItem.artwork.detail ?? "")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
             }
             .settingsAnchor(.artwork)
         }
@@ -237,8 +245,8 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section {
-            LabeledContent(SettingsItem.theme.title) {
-                HStack(spacing: 14) {
+            labeled(SettingsItem.theme.title) {
+                WrappingRow(spacing: 14) {
                     ForEach(ColorTheme.allCases) { theme in
                         ThemeSwatch(theme: theme, isSelected: settings.colorTheme == theme) {
                             settings.colorTheme = theme
@@ -248,32 +256,42 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
             }
             .settingsAnchor(.theme)
-            Picker(SettingsItem.colorScheme.title, selection: $settings.appearance) {
-                ForEach(AppearanceMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
+            labeled(SettingsItem.colorScheme.title, height: Theme.selectionHeight) {
+                SegmentedPicker("配色", selection: $settings.appearance, options: AppearanceMode.allCases, label: \.title)
             }
-            .pickerStyle(.segmented)
             .settingsAnchor(.colorScheme)
             Text(SettingsItem.theme.detail ?? "")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Picker(SettingsItem.language.title, selection: $settings.language) {
-                ForEach(AppLanguage.allCases) { language in
-                    Text(language.title).tag(language)
-                }
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
+            labeled(SettingsItem.language.title, height: Theme.selectionHeight) {
+                SegmentedPicker("語言", selection: $settings.language, options: AppLanguage.allCases, label: \.title)
             }
-            .pickerStyle(.segmented)
             .settingsAnchor(.language)
             if settings.language != settings.launchLanguage {
                 HStack {
                     Text("重新開啟 App 後才會換成新的語言，目前的播放會停止。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryInk)
                     Spacer()
                     Button("重新開啟") { model.relaunch() }
                 }
             }
+        }
+    }
+
+    /// 標題在左、控制項在右；頁面窄時控制項移到標題下面。
+    /// 表單把標題靠上對齊，height 給控制項的高度，標題才會和控制項裡的字同一條線
+    @ViewBuilder
+    private func labeled<Content: View>(_ title: String, height: CGFloat? = nil, @ViewBuilder content: () -> Content) -> some View {
+        if isNarrow {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        else {
+            LabeledContent(content: content) { Text(title).frame(height: height) }
         }
     }
 
@@ -293,17 +311,17 @@ struct SettingsView: View {
             }
             .settingsAnchor(.defaultSource)
             Text(settings.defaultPreference.detail)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
             Toggle(SettingsItem.keepsRunning.title, isOn: $settings.keepsRunningInBackground)
                 .settingsAnchor(.keepsRunning)
             Text(SettingsItem.keepsRunning.detail ?? "")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
             Toggle(SettingsItem.trackNotifications.title, isOn: $settings.notifiesTrackChanges)
                 .settingsAnchor(.trackNotifications)
             Text(SettingsItem.trackNotifications.detail ?? "")
-                .font(.footnote)
+                .font(.system(size: 11))
                 .foregroundStyle(Theme.secondaryInk)
             if settings.notifiesTrackChanges, let notifier = TrackChangeNotifier.shared {
                 NotificationPermissionHint(notifier: notifier)
@@ -324,8 +342,8 @@ struct SettingsView: View {
                 }
                 .settingsAnchor(.lockIn)
                 Text(SettingsItem.lockIn.detail ?? "")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
 
                 LabeledContent(SettingsItem.dacVolume.title, value: Format.deviceVolume(model.deviceVolume))
                     .settingsAnchor(.dacVolume)
@@ -333,8 +351,8 @@ struct SettingsView: View {
                     .disabled(model.deviceVolume == nil)
                     .settingsAnchor(.forcesMaxVolume)
                 Text(SettingsItem.forcesMaxVolume.detail ?? "")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
             }
         }
     }
@@ -356,8 +374,8 @@ struct SettingsView: View {
             Toggle(SettingsItem.vuMeter.title, isOn: $settings.showsVUMeter)
                 .settingsAnchor(.vuMeter)
             Text(SettingsItem.waveform.detail ?? "")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
             Picker(SettingsItem.vuReference.title, selection: $settings.vuReference) {
                 ForEach(VUReference.allChoices) { choice in
                     Text(choice.title).tag(choice)
@@ -366,8 +384,8 @@ struct SettingsView: View {
             .disabled(!settings.showsVUMeter)
             .settingsAnchor(.vuReference)
             Text(SettingsItem.vuReference.detail ?? "")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
         }
     }
 
@@ -397,37 +415,37 @@ struct SettingsView: View {
                 Spacer()
                 if let lastSynced = playlists.lastSynced {
                     Text("上次同步 \(lastSynced.formatted(date: .omitted, time: .shortened))")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryInk)
                 }
             }
             .settingsAnchor(.sync)
             if case .failed(let reason) = playlists.syncState {
                 Text(reason)
-                    .font(.footnote)
+                    .font(.system(size: 11))
                     .foregroundStyle(.orange)
             }
             Toggle(SettingsItem.autoplay.title, isOn: $settings.followsMusicAutoplay)
                 .settingsAnchor(.autoplay)
             Text(SettingsItem.autoplay.detail ?? "")
-                .font(.footnote)
+                .font(.system(size: 11))
                 .foregroundStyle(Theme.secondaryInk)
             Toggle(SettingsItem.hogMode.title, isOn: $settings.usesHogBridge)
                 .disabled(!StreamBridgeClient.isInstalled)
                 .settingsAnchor(.hogMode)
             Text(hogModeDetail)
-                .font(.footnote)
+                .font(.system(size: 11))
                 .foregroundStyle(model.bridgeProblem == nil ? Theme.secondaryInk : Color.orange)
             if StreamRateMatcher.isLosslessSwitcherRunning {
                 Text("LosslessSwitcher 正在執行，串流的取樣率切換交給它處理。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
             }
             Toggle(SettingsItem.verifiesStream.title, isOn: $settings.verifiesStreamSamples)
                 .settingsAnchor(.verifiesStream)
             Text(SettingsItem.verifiesStream.detail ?? "")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
         }
     }
 
@@ -448,7 +466,7 @@ struct SettingsView: View {
         Section {
             ForEach(Array(SettingsCatalog.shortcuts.enumerated()), id: \.offset) { index, shortcut in
                 LabeledContent(String(localized: shortcut.title)) {
-                    Text(String(localized: shortcut.keys)).foregroundStyle(.secondary).monospaced()
+                    Text(String(localized: shortcut.keys)).foregroundStyle(Theme.secondaryInk).monospaced()
                 }
                 .settingsAnchor(SettingsCatalog.shortcutID(index))
             }
@@ -461,10 +479,10 @@ struct SettingsView: View {
                 BrandBanner()
                     .clipShape(RoundedRectangle(cornerRadius: Theme.artworkRadius, style: .continuous))
                 Text("LosslessCompanion \(version)")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryInk)
                 Link(Self.contactEmail, destination: URL(string: "mailto:\(Self.contactEmail)")!)
-                    .font(.footnote)
+                    .font(.system(size: 11))
             }
             .settingsAnchor(.about)
         }
@@ -799,7 +817,7 @@ private struct FolderRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "folder")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondaryInk)
             VStack(alignment: .leading, spacing: 1) {
                 Text(folder)
                     .lineLimit(1)
@@ -812,8 +830,8 @@ private struct FolderRow: View {
                         Text("目前無法讀取，保留上次的索引")
                     }
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
             }
             Spacer()
             Button {
@@ -821,8 +839,8 @@ private struct FolderRow: View {
             } label: {
                 Image(systemName: "arrow.up.forward.app")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(IconButtonStyle())
+            .foregroundStyle(Theme.secondaryInk)
             .help("在 Finder 中顯示")
             .accessibilityLabel("在 Finder 中顯示")
             Button("移除", action: onRemove)
@@ -839,7 +857,7 @@ private struct NotificationPermissionHint: View {
         if notifier.isDenied {
             HStack {
                 Text("macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")
-                    .font(.footnote)
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.orange)
                 Spacer()
                 Button("打開通知設定") {

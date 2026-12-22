@@ -55,8 +55,8 @@ struct InboxView: View {
                 }
 
                 Text(summary)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
 
@@ -69,10 +69,10 @@ struct InboxView: View {
                                 Text(item.name).lineLimit(1)
                                 Spacer()
                                 if case .working(let step) = item.status {
-                                    Text(step).foregroundStyle(.secondary)
+                                    Text(step).foregroundStyle(Theme.secondaryInk)
                                 }
                             }
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .padding(.vertical, 6)
                         }
                     }
@@ -81,8 +81,8 @@ struct InboxView: View {
                 SectionHeading(title: String(localized: "需要確認"))
                 if attention.isEmpty {
                     Text("沒有需要確認的歌。")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 else {
                     VStack(spacing: 12) {
@@ -98,13 +98,13 @@ struct InboxView: View {
                         ForEach(inbox.log.prefix(40)) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text(entry.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                                    Text(entry.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
                                     Spacer()
-                                    Text(entry.date, style: .relative).font(.system(size: 11)).foregroundStyle(.tertiary)
+                                    Text(entry.date, style: .relative).font(.system(size: 11)).foregroundStyle(Theme.secondaryInk)
                                 }
-                                Text(entry.destination).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                Text(entry.destination).font(.system(size: 11)).foregroundStyle(Theme.secondaryInk).lineLimit(1).truncationMode(.middle)
                                 if let note = entry.note {
-                                    Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    Text(note).font(.system(size: 11)).foregroundStyle(Theme.secondaryInk)
                                 }
                             }
                             .padding(.vertical, 7)
@@ -113,7 +113,7 @@ struct InboxView: View {
                     }
                     Text("要復原歸檔，到「設定 › 檔案整理紀錄」。復原後歌會回到收件匣，等你確認。")
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.secondaryInk)
                 }
             }
             .padding(Theme.pagePadding)
@@ -139,13 +139,13 @@ private struct InboxReviewCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(item.plan?.metadata.title.isEmpty == false ? item.plan!.metadata.title : item.name)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 if let plan = item.plan {
-                    Text(plan.metadata.folderArtist).foregroundStyle(.secondary).lineLimit(1)
+                    Text(plan.metadata.folderArtist).foregroundStyle(Theme.secondaryInk).lineLimit(1)
                 }
                 Spacer()
-                Text(item.name).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                Text(item.name).font(.system(size: 11)).foregroundStyle(Theme.secondaryInk).lineLimit(1).truncationMode(.middle)
             }
             if case .failed(let reason) = item.status {
                 Label(reason, systemImage: "xmark.octagon").foregroundStyle(.red)
@@ -154,11 +154,11 @@ private struct InboxReviewCard: View {
                 ForEach(plan.concerns, id: \.self) { concern in
                     Label(concern, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                Text("標籤來源：\(plan.source.label)").foregroundStyle(.secondary)
-                Text("放到：\(plan.relativeDestination)").foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                Text("標籤來源：\(plan.source.label)").foregroundStyle(Theme.secondaryInk)
+                Text("放到：\(plan.relativeDestination)").foregroundStyle(Theme.secondaryInk).lineLimit(2).truncationMode(.middle)
             }
             if let note = item.note {
-                Text(note).foregroundStyle(.secondary)
+                Text(note).foregroundStyle(Theme.secondaryInk)
             }
             HStack(spacing: 8) {
                 if let plan = item.plan, plan.category != nil {
@@ -177,7 +177,7 @@ private struct InboxReviewCard: View {
             .disabled(inbox.isWorking)
             .padding(.top, 4)
         }
-        .font(.system(size: 12.5))
+        .font(.system(size: 13))
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -201,7 +201,7 @@ private struct InboxEditSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("修改後歸檔").font(.system(size: 17, weight: .bold))
+            Text("修改後歸檔").font(.system(size: 15, weight: .bold))
             Form {
                 TextField("歌名", text: $metadata.title)
                 TextField("歌手", text: $metadata.artist)
@@ -219,7 +219,7 @@ private struct InboxEditSheet: View {
             if let plan {
                 Text("放到：\(plan.relativeDestination)")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(3)
                 ForEach(plan.concerns.filter { $0 != String(localized: "Apple Music 找不到這首歌，標籤來自檔案本身") }, id: \.self) { concern in
                     Label(concern, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(.orange)
@@ -228,7 +228,7 @@ private struct InboxEditSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("歸檔") {
+                DefaultActionButton("歸檔") {
                     if var plan {
                         // 使用者看過並確認了，標籤來源與猜測類別的疑慮不再擋住
                         plan.concerns = []
@@ -236,7 +236,6 @@ private struct InboxEditSheet: View {
                     }
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction)
                 .disabled(plan?.category == nil || metadata.title.isEmpty)
             }
         }
