@@ -67,7 +67,7 @@ The logo appears first, then macOS asks for a few permissions. Allow all of them
 | Documents folder | Reading your local library (`~/Documents/HI-RES` by default; change it in Settings) |
 | Media & Apple Music | Reading the Music library |
 | Microphone | Hog mode reads the input side of the Bridge virtual device. No real microphone is used and no audio is saved |
-| System audio recording (optional) | "Verify stream samples" checks in the background whether Music's output was changed |
+| System audio recording (optional) | "Verify stream samples" checks in the background whether Music's output was changed, and the VU meter shows Apple Music's level. No audio is saved |
 | Notifications | Shows the new song at the top right when the track changes while the app is in the background |
 
 > **Notes**
@@ -81,16 +81,18 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 
 ### Sidebar
 
-- **Local Library**: Recently Added, Artists, Albums, Songs, Genres, Composers, Compilations, Unmatched Tracks/Albums, and Inbox. Grouping matches Apple Music. Songs matched to Music use Music's metadata; the rest use file tags.
+- **Local Library**: Recently Added, Artists, Albums, Songs, Genres, Composers, Compilations, Unmatched, Local Only and Inbox. Grouping matches Apple Music. Songs matched to Music use Music's metadata; the rest use file tags.
 - **Apple Music**: the 120 most recently added albums in your Music library, plus all your playlists.
-- **Search**: looks through local files and the Music library at once, and matches both Traditional and Simplified Chinese.
+- **Search**: a switch on the results page chooses between Local (files on your drive) and Apple Music (your Music library plus the Apple Music catalog). Both match Traditional and Simplified Chinese. The catalog comes from Apple's public iTunes Search API, so this sends the search text to Apple; its results open in Music. Album, artist, song and playlist pages also have their own search field.
 - **The + next to Local Library**: creates a folder playlist. It only remembers the folder, so its contents follow your library.
 
 ### Playing
 
-- Double-click a song, or use Play or Shuffle in the page header.
+- Double-click a song, or use Play or Shuffle in the page header. A single click selects a song: ↑ and ↓ move the selection, Return plays it and Esc clears it.
 - **Playback source**: each playlist can be set to Prefer Local, Local Only or Apple Music Only. Right-click a song to play it from the other source just this once.
-- The badge in the play bar shows the current source (Local or Stream), the format and the output device. Click it to open the signal path.
+- Drag the progress bar to seek, and hold Option while dragging to move in finer steps. Local songs show a loudness waveform there once they have been analyzed. Right-click the play bar to show or hide the waveform and the VU meter.
+- The status next to the volume slider shows the current source (Local or Stream), the format and the output device. Click it to open the signal path.
+- To go back a page, press ⌘[, use the side button of the mouse, or swipe with three fingers if your trackpad is set to swipe between pages that way. All shortcuts are listed in Settings › Keyboard Shortcuts.
 - Media keys and Control Center: the app takes over during local exclusive playback and hands them back to Apple Music when idle.
 
 ### Context menus
@@ -104,30 +106,30 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 
 Open it with the list icon at the right of the play bar. It has three sections: Played, Now Playing and Up Next.
 
-- Drag songs in Up Next to reorder them, or right-click to remove one.
-- "Clear Queue" only removes Up Next; the current song keeps playing.
+- Drag songs in Up Next to reorder them. To remove one, point at it and click ×, or right-click it.
+- "Clear Queue" only removes Up Next; the current song keeps playing. You can undo it for 8 seconds, until the song changes.
 - Local songs with the same format are joined into one exclusive session and play gaplessly.
 
 ### Player
 
-Click the artwork or title in the play bar. It shows only the current song, on top of the main window. Press Esc or the close button to dismiss it.
+Click the artwork or title in the play bar, or press ⌘L. It shows only the current song, with its waveform and VU meter, on top of the main window. Press Esc or the close button to dismiss it.
 
 ### Signal path
 
-Click the format badge in the play bar:
+Click the status next to the volume slider in the play bar:
 
 - **Local playback**: source format, decoder, output format, whether system mixing is bypassed, device and DAC volume.
 - **Apple Music streams**: codec, DAC format, volume, effects, device and interruptions. If anything would change the sound, a yellow warning appears in the play bar.
 
 ### Library tools
 
-- **Unmatched Tracks/Albums**: local files that are not in your Music library. Review them one by one, link them manually, or mark them local-only.
+- **Unmatched**: local files that are not in your Music library. Review them one by one, link them manually, or mark them local-only.
 - **Local Only**: unmatched local files with no similar song in your Music library at all (for example rare releases or your own recordings) move out of the review page into their own category, together with anything you marked local-only. Only files with a close candidate stay in Unmatched for review. Marked files can be unmarked from this page. Nothing is split until your Music library has loaded.
 - **Format filters**: filter albums, songs and artist pages by Hi-Res, sample rate, bit depth and file type.
 - **Organize Files**: preview first, then rename files and write tags from Music's metadata. The audio data does not change by a single bit, and modification dates are kept.
 - **Merge Albums**: show an album split across several folders as one, or actually move the files together.
 - **Export**: zip the albums on the current page. Audio is not recompressed or converted.
-- **Undo**: the last 30 organize and merge operations can be undone from Settings › Organize History.
+- **Undo**: the last 30 organize and merge operations can be undone from Settings › Review and Organize.
 
 ### Inbox
 
@@ -143,17 +145,19 @@ The inbox workflow is based on the music import steps of [NexTags](https://githu
 
 ### Dock menu and notifications
 
-Right-click the app's Dock icon for the current song, Repeat, Play/Pause, Next and Previous, like Apple Music's Dock menu. While the app is in the background, each new song shows a notification with its title, artist, album and artwork; clicking it brings the app back. Turn the notifications off in Settings › Playback.
+Right-click the app's Dock icon for the current song, Repeat, Play/Pause, Next and Previous, like Apple Music's Dock menu. While the app is in the background, each new song shows a notification with its title, artist, album and artwork; clicking it brings the app back. Turn the notifications off in Settings › Playback and Output.
 
 ### Settings
 
-Open Settings at the bottom left of the sidebar:
+Open Settings at the bottom left of the sidebar. The search field finds a setting in any category:
 
-- **Local Music Folders**: add, remove, rescan.
-- **Appearance and Language**: light/dark, Traditional Chinese/English (applies after relaunching).
-- **Playback**: exclusive output device, default playback source, keep running in the background after closing the window, song notifications in the background, verify stream samples.
-- **Exclusive settings per DAC**: the wait after a sample rate change (raise it if song starts get cut off), and whether to fix the DAC volume at 100% during playback.
-- **Apple Music**: sync playlists now, Hog mode on/off.
+- **Library**: add, remove or rescan music folders, reload all artwork.
+- **Appearance & Language**: light/dark, four themes (Default, Moon Haze, Harbor Dawn, Snow Country), Traditional Chinese/English (applies after relaunching).
+- **Playback and Output**: exclusive output device, default playback source, keep running in the background after closing the window, song notifications in the background. Each DAC also has its own wait after a sample rate change (raise it if song starts get cut off) and a switch to fix its volume at 100% during playback.
+- **Waveform and VU Meter**: show or hide each one, and set the VU meter's reference level.
+- **Apple Music**: sync playlists now, follow Apple Music Autoplay (when off, Music pauses after the last song in the queue), Hog mode on/off, verify stream samples.
+- **Review and Organize**: reviewed matches and Organize History.
+- **Keyboard Shortcuts** and **About**.
 
 ![Hog mode](docs/images/settings-hog-en.png)
 
@@ -192,7 +196,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-There are about 430 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
+There are about 550 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
 
 ```
 LosslessCompanion/
@@ -204,7 +208,7 @@ LosslessCompanion/
   UI/           interface
 LosslessCompanionTests/   unit tests
 Driver/         LosslessCompanion Bridge virtual audio device (adapted from BlackHole)
-Tools/          measurement tools for clock drift, clock locking, bridging and sample comparison
+Tools/          measurement tools for clock drift, clock locking, bridging and sample comparison, and checkpoint.sh for local backups
 docs/           documentation images and development notes
 ```
 
