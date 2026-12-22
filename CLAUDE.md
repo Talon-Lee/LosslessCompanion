@@ -40,6 +40,17 @@ Ask the user first. The app is their everyday player.
 5. Relaunch with `open dist/LosslessCompanion.app`.
 6. Check the Dock. If the kept-in-Dock tile has no running dot (a second LosslessCompanion icon appears instead), the Dock missed the swapped bundle: unregister build copies in `/tmp` with `lsregister -u <path>` (lsregister lives in `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/`; `lsregister -dump` lists them) and run `killall Dock`.
 
+## Automatic checkpoints and backups
+
+A Claude Code hook (`UserPromptSubmit` in `.claude/settings.local.json`, this Mac only) runs `Tools/checkpoint.sh` before each prompt is handled. It never changes the working tree, the index, `HEAD` or `main`, and it never deletes old checkpoints or backups.
+
+- Checkpoint: if any file changed, all files git does not ignore are saved as a commit under `refs/checkpoints/<YYYYMMDD-HHMMSS>`. Normal pushes do not send these; never use `git push --mirror`.
+- Backup: if `dist/LosslessCompanion.app` changed since the last automatic backup, it is archived to `Backups/dist-LosslessCompanion-<timestamp>-auto.tar.gz`.
+- `Tools/checkpoint.sh list` lists both. `Tools/checkpoint.sh restore-help [name]` prints the restore commands and changes nothing.
+- If its line says `FAILED`, tell the user before editing anything.
+- The hook saves the state before a prompt's work, so the last changes of a session are saved at the next prompt. Working without the hook (for example, editing through folder access), run `Tools/checkpoint.sh` by hand before the first edit.
+- These do not replace the named backup in the install steps above.
+
 ## Conventions
 
 - Before designing or changing any UI, icon, image, chart or page, read `docs/美學設計.md` and follow it; it is the user's template for all visual work. Update it when a rule or a listed gap changes.
