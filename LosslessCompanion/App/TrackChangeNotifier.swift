@@ -129,23 +129,31 @@ final class TrackChangeNotifier: NSObject, ObservableObject, UNUserNotificationC
     func refreshAuthorization() {
         center.getNotificationSettings { [weak self] notificationSettings in
             let status = notificationSettings.authorizationStatus
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if self.authorization != status { self.authorization = status }
-                let isDenied = status == .denied
-                if self.isDenied != isDenied { self.isDenied = isDenied }
-            }
+            DispatchQueue.main.async { self?.note(status) }
         }
+    }
+
+    private func note(_ status: UNAuthorizationStatus) {
+        if authorization != status {
+            authorization = status
+            logger.info("authorization status=\(status.rawValue, privacy: .public)")
+        }
+        let isDenied = status == .denied
+        if self.isDenied != isDenied { self.isDenied = isDenied }
     }
 
     // MARK: - Posting
 
     private func trackStarted(_ item: QueueItem) {
-        guard settings.notifiesTrackChanges, !isDenied, let content = Self.content(for: item) else { return }
+        guard settings.notifiesTrackChanges, let content = Self.content(for: item) else { return }
         postGeneration &+= 1
         let generation = postGeneration
         let source = item.artworkSource
         Task { @MainActor [weak self] in
+            // 每次都問系統：在系統設定打開通知時 App 可能一直在背景，記住的狀態還是舊的
+            guard let status = await self?.center.notificationSettings().authorizationStatus else { return }
+            self?.note(status)
+            guard status == .authorized || status == .provisional else { return }
             let artwork = await Self.artworkFile(for: source, timeout: Self.artworkTimeout)
             guard let self, generation == self.postGeneration, self.settings.notifiesTrackChanges else {
                 if let artwork { try? FileManager.default.removeItem(at: artwork) }
