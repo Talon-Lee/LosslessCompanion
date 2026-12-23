@@ -233,7 +233,7 @@ struct QueueView: View {
         .background {
             if isDragged {
                 RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
-                    .fill(.regularMaterial)
+                    .fill(Theme.lifted)
                     .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
                     .transition(.opacity)
             }

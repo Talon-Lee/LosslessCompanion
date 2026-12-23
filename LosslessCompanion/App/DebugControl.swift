@@ -255,6 +255,18 @@ final class DebugControl: NSObject {
                 MusicPlaylist(id: "debug-\($0)", name: "測試播放列表 \($0 + 1)", isSmart: false, isSubscription: false, entries: [])
             }
             model.playlists.debugReplace(MusicSnapshot(playlists: fakes + kept, library: model.playlists.library))
+        case "spots":
+            // spots：每個選取標記記得的列，和它現在真正所在的列
+            guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+            var spots = [String](), waiting = [frame]
+            while let view = waiting.popLast() {
+                waiting.append(contentsOf: view.subviews)
+                guard let spot = view as? LightSpotView else { continue }
+                let real = sequence(first: view, next: \.superview).lazy.compactMap { $0 as? NSTableRowView }.first
+                let table = real?.superview as? NSTableView
+                spots.append("\(spot.item.map { "\($0)" } ?? "nil") real=\(real.flatMap { table?.row(for: $0) } ?? -9) y=\(Int(real?.frame.minY ?? -1)) kept=\(Int(spot.row?.frame.minY ?? -1)) hidden=\(view.isHiddenOrHasHiddenAncestor)")
+            }
+            return reply(["spots": spots])
         case "table":
             // table <x> <y> <毫秒> <指令,參數>：指標下的表格裡有哪些 view；0.1 秒後執行指令，記下每一輪各列實際畫在哪裡
             watchTable(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0, milliseconds: Double(arguments[2]) ?? 0,
@@ -883,8 +895,8 @@ final class DebugControl: NSObject {
     private static func captureImage(_ window: UInt32) -> CGImage? {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
-        // 8：只拍這個視窗；1 | 16：不含視窗外框的陰影、一點一像素
-        return unsafeBitCast(symbol, to: Capture.self)(.null, 8, window, 1 | 16)?.takeRetainedValue()
+        // 8：只拍這個視窗；1 | 8：不含視窗外框的陰影、視窗有幾倍就拍幾倍
+        return unsafeBitCast(symbol, to: Capture.self)(.null, 8, window, 1 | 8)?.takeRetainedValue()
     }
 
     /// 主視窗存成 output，上面的對話框另外存成 -sheet1、-sheet2

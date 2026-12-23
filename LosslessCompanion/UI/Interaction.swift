@@ -447,9 +447,10 @@ struct SegmentedPicker<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self, content: segment)
         }
+        .padding(Self.inset)
+        // 和軌道一樣大，光留在軌道裡
         .background { LightField(look: .segment) }
         .selectionLight(light, follows: selection)
-        .padding(Self.inset)
         .background(Theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
         .fixedSize()
         .accessibilityRepresentation {

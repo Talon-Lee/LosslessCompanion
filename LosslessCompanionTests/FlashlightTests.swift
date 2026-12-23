@@ -229,6 +229,30 @@ final class FlashlightTests: XCTestCase {
         XCTAssertEqual(sidebar.table.subviews.filter { $0 is LightStage }.count, 1)
     }
 
+    /// SwiftUI 把換下來的列藏在分組標題的列裡，標記還在。底色與滑過的底色都不能跑到標題上
+    func testMarkersParkedInsideAHeadingAreIgnored() throws {
+        let sidebar = sidebar(["首頁", "標題", "歌手", "歌曲"])
+        let heading = try XCTUnwrap(sidebar.table.rowView(atRow: 1, makeIfNecessary: true))
+        let parked = NSView(frame: heading.bounds)
+        parked.isHidden = true
+        heading.addSubview(parked)
+        // 標記沒有順序，多放幾個才一定碰得到
+        for _ in 0..<16 {
+            let spot = LightSpotView()
+            spot.set("歌曲", light: sidebar.light)
+            parked.addSubview(spot)
+        }
+        sidebar.light.follow("首頁")
+        sidebar.window.contentView?.layoutSubtreeIfNeeded()
+        sidebar.light.press("歌曲")
+        let stage = try XCTUnwrap(sidebar.light.debugStage)
+        XCTAssertEqual(stage.rect.target.minY, frame(3, in: sidebar).minY, accuracy: 0.5)
+        sidebar.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(stage.rect.target.minY, frame(3, in: sidebar).minY, accuracy: 0.5)
+        let hovered = sidebar.light.spot(at: CGPoint(x: 100, y: sidebar.table.rect(ofRow: 1).midY), in: stage)
+        XCTAssertNotEqual(hovered?.item, "歌曲")
+    }
+
     func testPillStaysWithItsRowWhenARowAboveIsRemoved() throws {
         let sidebar = sidebar(["首頁", "歌手", "專輯", "歌曲"])
         sidebar.light.follow("歌曲")

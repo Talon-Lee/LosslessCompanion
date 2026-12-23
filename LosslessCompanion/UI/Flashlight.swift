@@ -131,13 +131,15 @@ final class LightStage: NSView {
         var lightsEdge = false
         /// 光往左右、往下照到多遠
         var reach = CGSize(width: 110, height: 24)
+        /// 舞台自己的圓角；有給的話，光不會照到外面
+        var clip: CGFloat?
 
         /// 側欄與目錄：光對著圖示與文字，不是整條底色的中間
         static var row: Look { Look(fill: Theme.selectionNSColor, focus: 64) }
         /// 待播清單的列比較高，光對著封面與歌名
         static var queue: Look { Look(fill: Theme.selectionNSColor, focus: 84, reach: CGSize(width: 132, height: 36)) }
         /// 分段選擇：浮起來的一段，光在正中間
-        static var segment: Look { Look(fill: Theme.segmentThumbNSColor, radius: 6) }
+        static var segment: Look { Look(fill: Theme.segmentThumbNSColor, radius: 6, clip: 8) }
     }
 
     var look: Look { didSet { if look != oldValue { recolor(); render() } } }
@@ -177,7 +179,11 @@ final class LightStage: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        clipsToBounds = false
+        clipsToBounds = look.clip != nil
+        if let clip = look.clip {
+            layer?.cornerRadius = clip
+            layer?.cornerCurve = .continuous
+        }
         setAccessibilityElement(false)
         for gradient in [trail, spill] {
             gradient.type = .radial
@@ -273,6 +279,7 @@ final class LightStage: NSView {
         rim.jump(to: target.midY)
         shown.jump(to: 0)
         shown.head(to: 1, over: LightMotion.fadeIn, now: now)
+        yieldHover(to: target)
         render(now: now)
     }
 
@@ -304,7 +311,19 @@ final class LightStage: NSView {
         glow.head(to: home, over: LightMotion.pill, after: LightMotion.handOffDelay, now: now)
         rim.head(to: target.midY, over: LightMotion.pill, after: LightMotion.handOffDelay, now: now)
         shown.head(to: 1, over: LightMotion.fadeIn, after: LightMotion.handOffDelay, now: now)
+        yieldHover(to: target, after: LightMotion.handOffDelay)
         render(now: now)
+    }
+
+    /// 底色在原地淡入時，按下的顏色跟著它一起淡掉。各淡各的，兩層加起來會先變深或先變淺，看起來像閃了一下
+    private func yieldHover(to target: CGRect, after delay: TimeInterval = 0) {
+        let old = (hover.presentation() ?? hover).opacity
+        guard old > 0, hover.position == target.origin else { return }
+        withoutActions {
+            hover.opacity = 0
+            hover.removeAnimation(forKey: "opacity")
+            hover.add(Self.fade(from: old, to: 0, over: LightMotion.fadeIn, after: delay), forKey: "opacity")
+        }
     }
 
     /// 項目自己移動了位置或換了寬度，底色跟著，不做動畫。滑到一半的繼續滑
@@ -601,7 +620,7 @@ final class SelectionLight {
         selection = tag
         isWaiting = false
         guard !Self.isKeyboard else { return move(slides: false) }
-        spots.allObjects.first { $0.item == tag }.map { $0.stage?.release($0.id) }
+        spot(for: tag).map { $0.stage?.release($0.id) }
         move(slides: true)
         #if DEBUG
         let began = CACurrentMediaTime()
@@ -626,7 +645,7 @@ final class SelectionLight {
 
     private func move(slides: Bool) {
         let old = stage, isLit = old?.isShown == true && (anchor.map { isVisible($0) } ?? false)
-        let target = selection.flatMap { tag in spots.allObjects.first { $0.item == tag && $0.stage != nil } }
+        let target = selection.flatMap(spot(for:))
         let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let oldFrame = anchor?.windowRect
         anchor = target
@@ -666,7 +685,7 @@ final class SelectionLight {
     /// 排版時呼叫：列被重複使用、上下多了幾列、側欄變寬，都在同一格裡把底色帶過去
     func resolve() {
         guard !isWaiting else { return }
-        let target = selection.flatMap { tag in spots.allObjects.first { $0.item == tag && $0.stage != nil } }
+        let target = selection.flatMap(spot(for:))
         guard let target, let next = target.stage, let rect = target.stageRect else {
             if let stage, stage.isShown {
                 // 捲出去的直接收掉；還看得到卻不見了（換成搜尋結果）就在原地淡掉
@@ -714,7 +733,11 @@ final class SelectionLight {
     }
 
     func spot(at point: CGPoint, in stage: LightStage) -> LightSpotView? {
-        spots.allObjects.first { $0.stage === stage && $0.stageRect?.contains(point) == true }
+        spots.allObjects.first { !$0.isLeftover && $0.stage === stage && $0.stageRect?.contains(point) == true }
+    }
+
+    private func spot(for tag: AnyHashable) -> LightSpotView? {
+        spots.allObjects.first { $0.item == tag && !$0.isLeftover && $0.stage != nil }
     }
 
     fileprivate func stage(for spot: LightSpotView) -> LightStage? {
@@ -761,6 +784,23 @@ final class LightSpotView: NSView {
 
     var table: NSTableView? { row?.superview as? NSTableView }
     var stage: LightStage? { window == nil ? nil : light?.stage(for: self) }
+
+    /// SwiftUI 把換下來的列藏在分組標題的那一列裡，等著重複使用，標記還是原來那一項。不跳過的話，底色會跑到標題上。
+    /// 整個側欄收起來時也是藏著，那不算
+    var isLeftover: Bool {
+        guard let table else { return false }
+        return isHiddenOrHasHiddenAncestor && !table.isHiddenOrHasHiddenAncestor
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        light?.setNeedsResolve()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        light?.setNeedsResolve()
+    }
 
     /// 底色在舞台上的範圍
     var stageRect: CGRect? {
