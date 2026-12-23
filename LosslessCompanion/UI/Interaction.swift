@@ -92,21 +92,24 @@ struct ControlSurface<S: Shape>: ViewModifier {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.isTipLifted) private var isLifted
+    @Environment(\.tipCenter) private var tips
     @Environment(\.liftedStyle) private var liftedStyle
     @Environment(\.hoverGroup) private var group
     @State private var isHovering = false
     @State private var id = UUID()
     @State private var frame = CGRect.zero
 
-    private var level: Double {
-        // 提示出來時共用的底色是不透明的一整塊，上面不再疊
-        if group != nil, isLifted, !isPressed { return 0 }
-        guard isEnabled else { return resting }
+    /// 滑過或按下時，在平常的底色上再疊多少
+    private var added: Double {
+        guard isEnabled else { return 0 }
         // 按下的顏色由按鍵自己畫，共用的底色還沒滑到也一樣深
-        if isPressed { return resting + ControlLevel.press }
-        if group != nil { return resting }
-        return isHovering ? resting + ControlLevel.hover : resting
+        let level = isPressed ? ControlLevel.press : isHovering && group == nil ? ControlLevel.hover : 0
+        // 疊在 resting 上面之後，合起來正好是 resting + level
+        return level / (1 - resting)
     }
+
+    /// 提示拉出來的那塊不透明底色還剩幾成
+    private var lift: Double { isLifted && !isPressed ? tips?.lift ?? 1 : 0 }
 
     private var member: HoverGroup.Member {
         HoverGroup.Member(frame: frame, isHovering: isHovering && isEnabled, isLifted: isLifted, isPressed: isPressed && isEnabled,
@@ -119,17 +122,26 @@ struct ControlSurface<S: Shape>: ViewModifier {
                 shape
                     .fill(base)
                     .overlay {
+                        // 共用的底色在按鍵後面，已經含著平常的深度。它淡掉多少，這裡就補回多少，兩塊才不會疊在一起變亮
                         shape
-                            .fill(tint.opacity(level))
-                            .animation(level > resting ? nil : Motion.hover, value: level)
+                            .fill(tint.opacity(resting))
+                            .opacity(group == nil ? 1 : 1 - lift)
+                            .animation(isPressed ? nil : Motion.hover, value: isLifted)
+                            .animation(nil, value: isPressed)
+                    }
+                    .overlay {
+                        shape
+                            .fill(tint.opacity(added))
+                            .animation(added > 0 ? nil : Motion.hover, value: added)
                     }
                     .overlay {
                         // 提示從這裡拉出來時，按鍵、頸部與提示要是同一個顏色
                         shape
                             .fill((liftedStyle ?? .standard).fill)
                             .overlay { shape.fill(Theme.ink.opacity(LiftedStyle.depth(resting: resting))) }
-                            .opacity(isLifted && !isPressed && group == nil ? 1 : 0)
+                            .opacity(group == nil ? lift : 0)
                             .animation(isPressed ? nil : Motion.hover, value: isLifted)
+                            .animation(nil, value: isPressed)
                     }
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(HoverGroup.space)) } action: { if group != nil { frame = $0 } }

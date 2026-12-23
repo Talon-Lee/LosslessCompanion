@@ -720,6 +720,7 @@ struct SignalPathView: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
     @Environment(\.liftedStyle) private var style
+    @Environment(\.isMorphPanelVisible) private var isVisible
 
     private var secondary: Color { style?.secondary ?? Theme.secondaryInk }
 
@@ -750,12 +751,11 @@ struct SignalPathView: View {
         }
         .padding(16)
         .frame(width: 320, alignment: .leading)
-        .onAppear {
+        // 先排好版、還沒打開時不讀；面板收起來時跟著取消。在排版之後才跑，打開的第一格不用等它
+        .task(id: isVisible) {
+            guard isVisible else { return }
             model.refreshDeviceVolume()
             model.refreshStreamPath()
-        }
-        // 面板收起來時跟著取消
-        .task {
             while true {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 if player.activeRoute != .local { model.refreshStreamPath() }

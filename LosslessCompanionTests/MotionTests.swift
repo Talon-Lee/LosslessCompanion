@@ -86,6 +86,22 @@ final class MotionTests: XCTestCase {
         }
     }
 
+    /// 按鍵的底色要等水滴整顆進到按鍵裡才開始淡，早了水滴會掛在空中，晚了會停頓一下
+    func testTheSurfaceStartsToFadeWhenTheDropIsBackInsideItsButton() {
+        for source in sources {
+            for start in stride(from: CGFloat(0.02), through: 1, by: 0.07) {
+                let delay = TipCenter.releaseDelay(geometry(source, progress: start), from: start)
+                XCTAssertTrue((0..<TipCenter.disappearTime).contains(delay), "\(source.rect) from \(start): \(delay)")
+                func overhang(at time: TimeInterval) -> CGFloat {
+                    let progress = start * (1 - UnitCurve.easeOut.value(at: time / TipCenter.disappearTime))
+                    return geometry(source, progress: progress).blob.rect.maxY - source.rect.maxY
+                }
+                XCTAssertLessThanOrEqual(overhang(at: delay), 0.3, "\(source.rect) from \(start)")
+                if delay > 0.02 { XCTAssertGreaterThan(overhang(at: delay - 0.02), 0, "\(source.rect) from \(start)") }
+            }
+        }
+    }
+
     func testTheBubbleStaysInsideTheWindow() {
         for text in [CGSize(width: 30, height: 15), CGSize(width: 180, height: 15), CGSize(width: 300, height: 60)] {
             for x in stride(from: CGFloat(0), through: 1008, by: 48) {
@@ -219,7 +235,108 @@ final class MotionTests: XCTestCase {
         }
     }
 
+    private func panel(_ id: UUID) -> MorphPanelCenter.Panel {
+        MorphPanelCenter.Panel(id: id, source: CGRect(x: 706, y: 25, width: 150, height: 46), radius: 8, edge: .trailing, title: "",
+                               label: AnyView(EmptyView()), content: AnyView(EmptyView()))
+    }
+
+    /// 指標停一下就先排好版，看不到；離開就拿掉，只是經過時什麼都不做
+    func testThePanelIsLaidOutWhileThePointerRestsOnItsButton() async throws {
+        let center = MorphPanelCenter(), id = UUID()
+        center.enter(id) { self.panel(id) }
+        XCTAssertNil(center.panel)
+        center.leave(id)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(center.panel)
+
+        center.enter(id) { self.panel(id) }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(center.panel?.id, id)
+        XCTAssertFalse(center.isVisible)
+        XCTAssertFalse(center.isOpen)
+        center.measured(CGSize(width: 320, height: 268))
+        XCTAssertEqual(center.progress, 0)
+        center.leave(id)
+        XCTAssertNil(center.panel)
+    }
+
+    func testAPanelThatIsAlreadyLaidOutGrowsAtOnce() async throws {
+        let center = MorphPanelCenter(), id = UUID()
+        center.enter(id) { self.panel(id) }
+        try await Task.sleep(for: .milliseconds(150))
+        center.measured(CGSize(width: 320, height: 268))
+        center.toggle(panel(id))
+        XCTAssertTrue(center.isVisible && center.isOpen)
+        XCTAssertEqual(center.progress, 1)
+        // 打開之後指標移開，面板留著
+        center.leave(id)
+        XCTAssertTrue(center.isOpen)
+        XCTAssertNotNil(center.panel)
+        center.close()
+        XCTAssertFalse(center.isOpen)
+    }
+
+    /// 沒有先滑過就按（觸控板輕點、輔助使用）：量到高度才開始長
+    func testAPanelOpenedWithoutHoverWaitsForItsSize() {
+        let center = MorphPanelCenter(), id = UUID()
+        center.toggle(panel(id))
+        XCTAssertTrue(center.isOpen)
+        XCTAssertEqual(center.progress, 0)
+        center.measured(CGSize(width: 320, height: 268))
+        XCTAssertEqual(center.progress, 1)
+        center.close()
+    }
+
     // MARK: - 封面
+
+    func testTheCoverStopsAtItsDestination() {
+        for opens in [true, false] {
+            let leg = CoverFlight.Leg(opens: opens, start: opens ? 0 : 1, beganAt: 100)
+            XCTAssertEqual(leg.progress(at: 99), opens ? 0 : 1)
+            XCTAssertEqual(leg.progress(at: 100), opens ? 0 : 1)
+            // 從 80 點長到 464 點，差 0.0005 是 0.2 點
+            XCTAssertEqual(leg.progress(at: 100 + leg.duration), opens ? 1 : 0, accuracy: 0.0006)
+            XCTAssertLessThan(leg.duration, 0.8)
+        }
+    }
+
+    /// 任何時候折返，位置與速度都接得上
+    func testTheCoverTurnsAroundWithoutAJump() {
+        for opens in [true, false] {
+            for delay in stride(from: 0.0, through: 0.5, by: 0.05) {
+                let first = CoverFlight.Leg(opens: opens, start: opens ? 0 : 1, beganAt: 100), turn = 100 + delay
+                let legs = [first, first.turned(opens: !opens, at: turn)]
+                XCTAssertEqual(legs.progress(at: turn), first.progress(at: turn), accuracy: 0.0001)
+                XCTAssertEqual(legs[1].velocity(at: turn), first.velocity(at: turn), accuracy: 0.01)
+                let positions = (0...240).map { legs.progress(at: 100 + Double($0) / 240) }
+                for (previous, next) in zip(positions, positions.dropFirst()) {
+                    // 最快的一段（關上）每 1/240 秒走 3.5%
+                    XCTAssertLessThan(abs(next - previous), 0.04, "opens \(opens), turned after \(delay)")
+                    XCTAssertTrue((0...1).contains(next))
+                }
+                XCTAssertEqual(positions.last ?? -1, opens ? 0 : 1, accuracy: 0.01)
+            }
+        }
+    }
+
+    /// 起點和播放列的封面一模一樣，終點和播放頁的一樣
+    func testTheFlyingCoverMatchesBothEnds() {
+        let bar = CGRect(x: 316, y: 8, width: 80, height: 80), page = PlayerPage.coverFrame(in: window.size)
+        let path = FlightPath(legs: [CoverFlight.Leg(opens: true, start: 0, beganAt: 100)], bar: bar, page: page, carriesHint: true, largeArrivedAt: 0)
+        let start = path.sample(at: 100), end = path.sample(at: 102)
+        XCTAssertEqual(start.rect, bar)
+        XCTAssertEqual(start.leadingRadius, CoverFlight.barRadius)
+        XCTAssertEqual([start.trailingRadius, start.shadow, start.large, start.hint], [0, 0, 0, 1])
+        XCTAssertEqual(end.rect.width, page.width, accuracy: 0.1)
+        XCTAssertEqual(end.rect.minX, page.minX, accuracy: 0.1)
+        XCTAssertEqual([end.shadow, end.large, end.hint].map { ($0 * 100).rounded() / 100 }, [1, 1, 0])
+        // 大圖晚到就晚一點疊上去，不會突然換掉
+        let late = FlightPath(legs: path.legs, bar: bar, page: page, carriesHint: true, largeArrivedAt: 100.3)
+        XCTAssertEqual(late.sample(at: 100.3).large, 0)
+        XCTAssertEqual(late.sample(at: 100.35).large, 0.5, accuracy: 0.01)
+        XCTAssertEqual(late.sample(at: 100.41).large, 1)
+        XCTAssertGreaterThanOrEqual(late.beganAt + late.duration, 100.4)
+    }
 
     func testTheCoverLandsWhereThePlayerPagePutsIt() {
         for size in [CGSize(width: 1040, height: 640), CGSize(width: 1280, height: 800), CGSize(width: 1920, height: 1080)] {
@@ -261,6 +378,21 @@ final class MotionTests: XCTestCase {
         group.update(second, member(40, hovering: true), at: 2.05)
         group.update(first, member(0, lifted: true), at: 2.06)
         XCTAssertEqual(group.owner, second)
+    }
+
+    /// 指標離開後只剩提示那一塊，滑過的底色先退；那塊淡完之前移到旁邊，要從那裡滑過去
+    func testTheTipSurfaceStaysBehindWithoutTheHoverSurface() {
+        for (delay, slides) in [(0.2, true), (0.35, false)] {
+            let group = HoverGroup(), first = UUID(), second = UUID()
+            group.update(first, member(0, hovering: true, lifted: true), at: 1)
+            XCTAssertTrue(group.spot.isHovering)
+            group.update(first, member(0, lifted: true), at: 2)
+            XCTAssertTrue(group.spot.isVisible && group.spot.isLifted && group.spot.fades)
+            XCTAssertFalse(group.spot.isHovering)
+            group.update(second, member(40, hovering: true), at: 2 + delay)
+            XCTAssertEqual(group.spot.slides, slides, "after \(delay)")
+            XCTAssertTrue(group.spot.isHovering)
+        }
     }
 
     func testPressingShowsAtOnceAndReleasingFades() {

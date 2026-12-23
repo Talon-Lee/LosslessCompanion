@@ -144,6 +144,18 @@ struct GooeyGeometry: Equatable {
         return max(0, sides.compactMap { side in side.fillet(neck: neck).map { abs($0.center.x - axis) - $0.radius } }.reduce(0, +))
     }
 
+    /// 收回去時，水滴在這個進度就整顆進到按鍵裡，畫面上只剩按鍵自己的底色
+    var hiddenProgress: CGFloat {
+        var low: CGFloat = 0, high = Self.breakPoint
+        for _ in 0..<16 {
+            let middle = (low + high) / 2
+            var geometry = self
+            geometry.progress = middle
+            if geometry.blob.rect.maxY <= source.rect.maxY { low = middle } else { high = middle }
+        }
+        return low
+    }
+
     private var sides: [Fillet.Side] {
         let blob = blob
         return [CGFloat(1), -1].map { Fillet.Side(source: source, blob: blob, axis: axis, direction: $0) }
@@ -430,19 +442,33 @@ struct TipScene {
     var depth = 0.0
     var offset: CGFloat = 0
     var opacity: CGFloat = 1
+
+    /// 往上的提示：以按鍵中心上下翻轉，形狀只要算一種
+    func flipped(_ rect: CGRect) -> CGRect {
+        guard isAbove else { return rect }
+        return CGRect(x: rect.minX, y: source.rect.midY * 2 - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    var geometry: GooeyGeometry {
+        GooeyGeometry(source: source, bubble: GooeyBox(rect: flipped(bubble), radius: GooeyPlacement.bubbleRadius), progress: progress, detach: detach)
+    }
 }
 
 /// 整個視窗共用一個提示
 @Observable
 final class TipCenter {
     /// 出現約 0.32 秒，收起來快一倍
-    static let appear = Animation.linear(duration: 0.32)
-    static let disappear = Animation.easeOut(duration: 0.16)
+    static let appearTime = 0.32
+    static let disappearTime = 0.16
+    static let appear = Animation.linear(duration: appearTime)
+    static let disappear = Animation.easeOut(duration: disappearTime)
     static let glide = Animation.spring(duration: 0.28, bounce: 0)
     static let fade = Animation.easeOut(duration: 0.08)
 
     /// 提示正從這顆按鍵拉出來，按鍵的底色要和提示一樣
     private(set) var liftedID: UUID?
+    /// 那塊底色還剩幾成。水滴一收進按鍵就開始淡，和放開按鍵一樣快
+    private(set) var lift = 1.0
     private(set) var scene: TipScene?
 
     @ObservationIgnored private var logic = TipLogic<UUID>()
@@ -456,6 +482,8 @@ final class TipCenter {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var openedAt: TimeInterval = 0
     @ObservationIgnored private var glidedAt: TimeInterval = 0
+    /// 中途長回來或滑走過，進度不再照 appear 的時間走
+    @ObservationIgnored private var isDetoured = false
 
     /// 訊號路徑面板開著時不提示
     @ObservationIgnored var isBlocked = false {
@@ -597,7 +625,11 @@ final class TipCenter {
     }
 
     private func show(_ id: UUID, _ anchor: TipAnchor, from previous: UUID?) {
-        liftedID = id
+        // 上一個提示的底色可能正淡到一半，從那裡接回來
+        withAnimation(Motion.hover) {
+            liftedID = id
+            lift = 1
+        }
         generation += 1
         let placement = place(anchor)
         let source = GooeyBox(rect: anchor.frame, radius: anchor.radius)
@@ -605,6 +637,7 @@ final class TipCenter {
         // 縮回去的途中又回到同一顆按鍵：從現在的樣子長回來
         if let scene, scene.progress == 0, scene.opacity == 1, scene.source == source, scene.labels.last?.text == anchor.text {
             openedAt = now
+            isDetoured = true
             withAnimation(Self.glide) { self.scene?.progress = 1 }
             return
         }
@@ -614,6 +647,7 @@ final class TipCenter {
             return
         }
         openedAt = now
+        isDetoured = false
         var scene = TipScene(source: source, bubble: placement.rect, isAbove: placement.isAbove, labels: [label(anchor, at: 0)],
                              style: anchor.style, depth: anchor.depth)
         if reducesMotion {
@@ -635,6 +669,7 @@ final class TipCenter {
         next.labels = Array(next.labels.suffix(2))
         self.scene = next
         glidedAt = now
+        isDetoured = true
 
         let last = next.labels.last?.position ?? 0
         let travel = (scene.bubble.width + bubble.width) / 2 + GooeyPlacement.padding.width
@@ -642,7 +677,7 @@ final class TipCenter {
         // 新的文字先放進文字帶，還在提示外面，再一起滑過去
         self.scene = next
         // 頸部還連著上一顆：讓它很快斷開，斷開之後才換到新的按鍵
-        let isAttached = scene.progress < 1 || now - openedAt < 0.32 * GooeyGeometry.settlePoint
+        let isAttached = scene.progress < 1 || now - openedAt < Self.appearTime * GooeyGeometry.settlePoint
         next.offset = next.labels.last?.position ?? 0
         next.bubble = bubble
         next.depth = anchor.depth
@@ -669,29 +704,50 @@ final class TipCenter {
 
     private func hide(fades: Bool) {
         generation += 1
-        guard scene != nil else {
+        guard let scene else {
             liftedID = nil
             return
         }
         let generation = generation
-        let onlyFades = fades || reducesMotion || (scene?.detach ?? 0) > 0
-        // 提示縮回按鍵裡之前，按鍵的底色要留著，否則水滴會掛在空中
-        if onlyFades { liftedID = nil }
-        withAnimation(fades ? Self.fade : onlyFades ? Motion.hover : Self.disappear) {
-            if onlyFades { scene?.opacity = 0 }
-            else { scene?.progress = 0 }
+        guard !fades, !reducesMotion, scene.detach == 0 else {
+            liftedID = nil
+            withAnimation(fades ? Self.fade : Motion.hover) {
+                self.scene?.opacity = 0
+            } completion: { [weak self] in
+                guard let self, self.generation == generation else { return }
+                self.scene = nil
+            }
+            return
+        }
+        withAnimation(Self.disappear) {
+            self.scene?.progress = 0
         } completion: { [weak self] in
             guard let self, self.generation == generation else { return }
             self.scene = nil
+        }
+        // 水滴還露在外面時底色要留著，否則它會掛在空中；一收進去就接著淡，中間不停頓
+        let grown = isDetoured ? 1 : min(1, (now - openedAt) / Self.appearTime)
+        withAnimation(Motion.release.delay(Self.releaseDelay(scene.geometry, from: grown))) {
+            lift = 0
+        } completion: { [weak self] in
+            guard let self, self.generation == generation else { return }
             self.liftedID = nil
         }
     }
 
+    /// 從目前的進度往回收，多久之後水滴整顆進到按鍵裡
+    static func releaseDelay(_ geometry: GooeyGeometry, from progress: CGFloat) -> TimeInterval {
+        let hidden = geometry.hiddenProgress
+        guard progress > hidden else { return 0 }
+        return UnitCurve.easeOut.inverse.value(at: 1 - hidden / progress) * disappearTime
+    }
+
     #if DEBUG
     /// 固定在某一格，用來輸出影格
-    func debugShow(_ scene: TipScene?, lifted: UUID?) {
+    func debugShow(_ scene: TipScene?, lifted: UUID?, lift: Double = 1) {
         self.scene = scene
         liftedID = lifted
+        self.lift = lift
     }
 
     /// 每一顆按鍵的位置，影格與實測時照名稱找
@@ -799,11 +855,12 @@ struct BarTip: ViewModifier {
 struct LiftedSurface: View {
     let radius: CGFloat
     @Environment(\.isTipLifted) private var isLifted
+    @Environment(\.tipCenter) private var tips
 
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
             .fill(Theme.lifted)
-            .opacity(isLifted ? 1 : 0)
+            .opacity(isLifted ? tips?.lift ?? 1 : 0)
             .animation(Motion.hover, value: isLifted)
     }
 }
@@ -847,12 +904,6 @@ struct GooeyTipView: View, Animatable {
         }
     }
 
-    /// 往上的提示：以按鍵中心上下翻轉，形狀只要算一種
-    private func flipped(_ rect: CGRect) -> CGRect {
-        guard scene.isAbove else { return rect }
-        return CGRect(x: rect.minX, y: scene.source.rect.midY * 2 - rect.maxY, width: rect.width, height: rect.height)
-    }
-
     private func flipped(_ path: Path) -> Path {
         guard scene.isAbove else { return path }
         return path.applying(CGAffineTransform(translationX: 0, y: scene.source.rect.midY * 2).scaledBy(x: 1, y: -1))
@@ -861,9 +912,8 @@ struct GooeyTipView: View, Animatable {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let geometry = GooeyGeometry(source: scene.source, bubble: GooeyBox(rect: flipped(scene.bubble), radius: GooeyPlacement.bubbleRadius),
-                                     progress: scene.progress, detach: scene.detach)
-        let blob = GooeyBox(rect: flipped(geometry.blob.rect), radius: geometry.blob.radius)
+        let geometry = scene.geometry
+        let blob = GooeyBox(rect: scene.flipped(geometry.blob.rect), radius: geometry.blob.radius)
         ZStack(alignment: .topLeading) {
             flipped(geometry.blobPath)
                 .fill(scene.style.fill)
