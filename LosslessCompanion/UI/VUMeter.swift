@@ -384,6 +384,14 @@ final class VUNeedleView: NSView {
         link?.isPaused = isCovered || movement.isAtRest || !isOnScreen
     }
 
+    private func makeLink() -> CADisplayLink? {
+        #if DEBUG
+        // 視窗不在螢幕上時，view 自己的 display link 不會動
+        if Self.ignoresOcclusion { return NSScreen.main?.displayLink(target: self, selector: #selector(tick)) }
+        #endif
+        return displayLink(target: self, selector: #selector(tick))
+    }
+
     private var isOnScreen: Bool {
         #if DEBUG
         if Self.ignoresOcclusion { return true }
@@ -402,9 +410,8 @@ final class VUNeedleView: NSView {
         super.viewDidMoveToWindow()
         stop()
         guard let window else { return }
-        let link = displayLink(target: self, selector: #selector(tick))
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        link = makeLink()
+        link?.add(to: .main, forMode: .common)
         occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
             self?.updateLink()
         }
