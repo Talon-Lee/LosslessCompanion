@@ -244,6 +244,9 @@ final class DebugControl: NSObject {
             // film <動作> <毫秒> <資料夾>：做一件事，之後每一格拍下視窗。動作用 + 連起來，中間等 120 毫秒
             film(arguments[0].split(separator: "+").map(String.init), milliseconds: Double(arguments[1]) ?? 400, output: arguments[2])
             return
+        case "tap":
+            // tap <x> <y>：直接交給指標下的 view。視窗不在前景時，點按手勢收不到第一下
+            tap(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
         case "flight":
             fly(arguments[0])
             if let flight = CoverFlight.debugCurrent {
@@ -469,6 +472,17 @@ final class DebugControl: NSObject {
         }
         visit(frame)
         return owners
+    }
+
+    private func tap(x: Double, fromTop: Double) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
+        guard let view = frame.hitTest(frame.convert(location, from: nil)) else { return }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
     }
 
     private func fly(_ action: String) {

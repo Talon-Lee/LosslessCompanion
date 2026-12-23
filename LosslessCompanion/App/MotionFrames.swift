@@ -22,6 +22,7 @@ enum MotionFrames {
         case "tip": Task { reply(await tip(to: directory)) }
         case "panel": Task { reply(await panel(to: directory)) }
         case "queue": Task { reply(await queue(to: directory)) }
+        case "cover": Task { reply(await cover(to: directory)) }
         default: reply(["error": "unknown \(name)"])
         }
     }
@@ -37,7 +38,6 @@ enum MotionFrames {
             .environment(\.tipCenter, tips)
             .environment(\.morphPanels, panels)
             .environment(\.colorScheme, NSApp.effectiveAppearance.name == .darkAqua ? .dark : .light)
-            .environment(\.isSnapshot, true)
             .environmentObject(model.navigation)
             .environmentObject(model)
             .environmentObject(model.settings)
@@ -164,6 +164,60 @@ enum MotionFrames {
         return report
     }
 
+    // MARK: 封面
+
+    private struct CoverSample: View {
+        let flight: CoverFlight
+        let page: Amount
+        var body: some View {
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    NowPlayingBar(showsQueue: .constant(false))
+                    Divider()
+                    Spacer()
+                }
+                // ImageRenderer 畫不出系統的滑桿，會變成黃色方塊，蓋掉
+                .overlay(alignment: .topTrailing) {
+                    Rectangle().fill(Theme.isThemed ? Theme.background : Color(nsColor: .windowBackgroundColor))
+                        .frame(width: 92, height: 24).padding(.top, 36).padding(.trailing, 56)
+                }
+                PlayerPage().opacity(page.value)
+                CoverFlightHost(flight: flight)
+            }
+            .environment(\.coverFlight, flight)
+        }
+    }
+
+    private static func cover(to directory: String) async -> [String: Any] {
+        let flight = CoverFlight(), page = Amount()
+        let size = CGSize(width: 1040, height: 640)
+        guard let source = model.player.currentItem?.artworkSource else { return ["error": "nothing playing"] }
+        for side in [CoverFlight.barSide, PlayerPage.coverFrame(in: size).width] { _ = await ArtworkStore.shared.image(for: source, side: side) }
+        let renderer = await renderer(dressed(CoverSample(flight: flight, page: page), size: size))
+        let crop = CGRect(origin: .zero, size: size)
+        var report: [String: Any] = ["bar": "\(flight.barFrame)", "page": "\(PlayerPage.coverFrame(in: size))"]
+        for (name, spring, isOpening) in [("cover-open", Spring(duration: 0.36, bounce: 0), true), ("cover-close", Spring(duration: 0.28, bounce: 0), false)] {
+            let count = isOpening ? 32 : 26
+            for frame in 0..<count {
+                let time = Double(frame) / rate
+                let amount = spring.value(target: 1.0, time: time), faded = UnitCurve.easeOut.value(at: min(1, time / 0.18))
+                page.value = isOpening ? faded : 1 - faded
+                guard flight.debugShow(source, progress: isOpening ? amount : 1 - amount, carriesHint: isOpening) else { return ["error": "no artwork"] }
+                await snapshot(renderer, crop: crop, to: directory + "/" + name, index: frame + 1)
+            }
+            report[name] = count
+        }
+        // 兩端各畫一張「還在飛」和「已經落地」的，應該分不出來
+        for (index, isPage) in [(1, true), (3, false)] {
+            page.value = isPage ? 1 : 0
+            _ = flight.debugShow(source, progress: isPage ? 1 : 0, carriesHint: false)
+            await snapshot(renderer, crop: crop, to: directory + "/cover-landing", index: index)
+            flight.debugLand()
+            await snapshot(renderer, crop: crop, to: directory + "/cover-landing", index: index + 1)
+        }
+        return report
+    }
+
     // MARK: 清除待播
 
     @Observable final class Amount { var value: CGFloat = 0 }
@@ -193,10 +247,5 @@ enum MotionFrames {
         }
         return report
     }
-}
-
-extension EnvironmentValues {
-    /// 輸出影格時，系統元件畫不進圖片，改畫一個樣子相同的
-    @Entry var isSnapshot = false
 }
 #endif

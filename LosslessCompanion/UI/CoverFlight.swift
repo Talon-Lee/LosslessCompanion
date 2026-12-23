@@ -87,8 +87,9 @@ final class CoverFlight {
         #if DEBUG
         if Self.debugIgnoresEvent { return barFrame != .zero && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         #endif
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, barFrame != .zero, let event = NSApp.currentEvent else { return false }
-        return event.type == .leftMouseUp || event.type == .leftMouseDown
+        // Esc 走的也是關閉按鈕，用鍵盤就不飛
+        let isKeyboard = NSApp.currentEvent.map { [.keyDown, .keyUp].contains($0.type) } ?? false
+        return !isKeyboard && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && barFrame != .zero
     }
 
     private func load(_ source: ArtworkSource, side: CGFloat) -> Bool {
@@ -136,9 +137,12 @@ final class CoverFlight {
                 "reduce": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "flying": isFlying, "progress": progress]
     }
 
-    func debugShow(_ source: ArtworkSource, progress: CGFloat) -> Bool {
+    func debugLand() { land() }
+
+    func debugShow(_ source: ArtworkSource, progress: CGFloat, carriesHint: Bool) -> Bool {
         guard load(source, side: PlayerPage.coverFrame(in: window).width) else { return false }
         isFlying = true
+        self.carriesHint = carriesHint
         self.progress = progress
         return true
     }
@@ -223,6 +227,8 @@ struct FlyingCover: View, Animatable {
         .frame(width: rect.width, height: rect.height)
         .clipShape(shape)
         .overlay { shape.strokeBorder(Theme.ink.opacity(0.08), lineWidth: 0.5) }
+        // 先壓成一張再投影：兩張圖各投一次的話，影子會比播放頁的深一倍，落地時會跳一下
+        .compositingGroup()
         .shadow(color: .black.opacity(0.3 * progress), radius: 28 * progress, y: 14 * progress)
         .offset(x: rect.minX, y: rect.minY)
         // 會動的只有進度。折返時裡面的圖不能再各自接上新的動畫，否則會留下殘影
