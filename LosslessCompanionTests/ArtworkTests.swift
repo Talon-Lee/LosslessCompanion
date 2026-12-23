@@ -369,3 +369,30 @@ final class LibraryScanTests: XCTestCase {
         XCTAssertEqual(library.trackCount(in: second), 1)
     }
 }
+
+final class ArtworkCacheTests: XCTestCase {
+    private func image(_ side: CGFloat) -> NSImage { NSImage(size: CGSize(width: side, height: side)) }
+
+    /// 別的頁面用過的尺寸先借來畫：夠大的裡面挑最小的，都不夠大就挑最大的
+    func testACoverSeenElsewhereIsThereInTheFirstFrame() {
+        let store = ArtworkStore(), cover = ArtworkSource.local(makeTrack(title: "a", album: "One"))
+        XCTAssertNil(store.instant(cover, side: 160))
+        let small = image(36), medium = image(80), large = image(480), exact = image(160)
+        store.keep(medium, for: cover, side: 80)
+        store.keep(small, for: cover, side: 36)
+        XCTAssertIdentical(store.instant(cover, side: 160), medium)
+        XCTAssertNil(store.cached(cover, side: 160), "只是借來的，正確的尺寸還是要載入")
+        store.keep(large, for: cover, side: 480)
+        XCTAssertIdentical(store.instant(cover, side: 160), large)
+        XCTAssertIdentical(store.instant(cover, side: 40), medium)
+        store.keep(exact, for: cover, side: 160)
+        XCTAssertIdentical(store.instant(cover, side: 160), exact)
+        XCTAssertNil(store.instant(.local(makeTrack(title: "a", album: "Two")), side: 160), "別張專輯的不能借")
+    }
+
+    func testOnlyAMissingCoverShowsTheNoteAtOnce() {
+        let store = ArtworkStore()
+        XCTAssertTrue(store.hasNoPicture(.none))
+        XCTAssertFalse(store.hasNoPicture(.local(makeTrack(title: "a", album: "One"))))
+    }
+}

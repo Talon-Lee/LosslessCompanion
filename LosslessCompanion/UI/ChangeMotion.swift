@@ -314,6 +314,26 @@ struct LateRemoteImage: View {
     }
 }
 
+/// 佔位圖上的圖示：圖很快就到的話只看到素色的底，不會先閃一下圖示。確定沒有圖的不用等，一開始就畫
+struct LateSymbol<Symbol: View>: View {
+    static var delay: TimeInterval { 0.2 }
+
+    let waits: Bool
+    @ViewBuilder let symbol: Symbol
+    @State private var isLate = false
+
+    var body: some View {
+        ZStack {
+            if isLate || !waits { symbol.transition(.opacity) }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(Self.delay))
+            guard !Task.isCancelled else { return }
+            withAnimation(ScrollActivity.isScrolling ? nil : Motion.content) { isLate = true }
+        }
+    }
+}
+
 // MARK: - 捲動
 
 /// 正在捲動時，跟著捲進來的東西直接是最後的樣子

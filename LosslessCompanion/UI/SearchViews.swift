@@ -329,9 +329,11 @@ private struct CatalogArtwork: View {
     var body: some View {
         ZStack {
             Theme.ink.opacity(0.08)
-            Image(systemName: symbol)
-                .font(.system(size: side * 0.3))
-                .foregroundStyle(Theme.secondaryInk)
+            LateSymbol(waits: url != nil) {
+                Image(systemName: symbol)
+                    .font(.system(size: side * 0.3))
+                    .foregroundStyle(Theme.secondaryInk)
+            }
             LateRemoteImage(url: url)
         }
         .frame(width: side, height: side)

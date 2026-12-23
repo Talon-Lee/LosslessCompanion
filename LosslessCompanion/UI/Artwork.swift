@@ -9,6 +9,7 @@
 import AppKit
 import CryptoKit
 import ImageIO
+import os
 import SwiftUI
 
 enum ArtworkSource: Hashable {
@@ -57,6 +58,8 @@ final class ArtworkStore: ObservableObject {
     @Published private(set) var generation = 0
 
     private let memory = NSCache<NSString, NSImage>()
+    /// 記憶體裡有過哪些尺寸，由大到小。圖在背景執行緒存進來
+    private let sides = OSAllocatedUnfairLock(initialState: [Int]())
     /// 確定找不到封面的本地專輯，捲動時不必一直重新翻檔案
     private let absent = NSCache<NSString, NSNumber>()
     private let diskQueue = DispatchQueue(label: "ArtworkStore.disk", qos: .userInitiated, attributes: .concurrent)
@@ -90,13 +93,41 @@ final class ArtworkStore: ObservableObject {
             else if case .local = source { absent.setObject(true, forKey: key as NSString) }
         }
         guard let data, let image = Self.thumbnail(from: data, side: side) else { return nil }
-        memory.setObject(image, forKey: memoryKey)
+        keep(image, for: source, side: side)
         return image
+    }
+
+    func keep(_ image: NSImage, for source: ArtworkSource, side: CGFloat) {
+        guard let key = source.cacheKey else { return }
+        let side = Int(side)
+        memory.setObject(image, forKey: "\(key)#\(side)" as NSString)
+        sides.withLock { sides in
+            let index = sides.firstIndex { $0 <= side } ?? sides.endIndex
+            if index == sides.endIndex || sides[index] != side { sides.insert(side, at: index) }
+        }
     }
 
     /// 已經在記憶體裡的圖，不用等
     func cached(_ source: ArtworkSource, side: CGFloat) -> NSImage? {
         source.cacheKey.flatMap { memory.object(forKey: "\($0)#\(Int(side))" as NSString) }
+    }
+
+    /// 第一格就要畫的圖：沒有這個尺寸，先借同一張封面在別的頁面用過的尺寸。夠大的裡面挑最小的，都不夠大就挑最大的，
+    /// 正確的尺寸一兩格之後就換上來
+    func instant(_ source: ArtworkSource, side: CGFloat) -> NSImage? {
+        guard let key = source.cacheKey else { return nil }
+        if let exact = memory.object(forKey: "\(key)#\(Int(side))" as NSString) { return exact }
+        var best: NSImage?
+        for other in sides.withLock({ $0 }) {
+            guard let image = memory.object(forKey: "\(key)#\(other)" as NSString) else { continue }
+            if best == nil || CGFloat(other) >= side { best = image }
+        }
+        return best
+    }
+
+    /// 確定沒有封面，不必等
+    func hasNoPicture(_ source: ArtworkSource) -> Bool {
+        source.cacheKey.map { absent.object(forKey: $0 as NSString) != nil } ?? true
     }
 
     /// 換過檔案裡的封面後，已快取的圖不會自己更新
@@ -219,6 +250,8 @@ struct ArtworkView: View {
 
     @ObservedObject private var store = ArtworkStore.shared
     @State private var image: NSImage?
+    /// 讀過了，沒有封面
+    @State private var isMissing = false
     @State private var order = 0
 
     /// 佔位圖已經看得到了，圖才算晚到
@@ -227,7 +260,7 @@ struct ArtworkView: View {
     var body: some View {
         ZStack {
             // 第一格就有圖可用時直接畫，不先閃一下佔位圖
-            if let image = image ?? store.cached(source, side: side) {
+            if let image = image ?? store.instant(source, side: side) {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
@@ -238,9 +271,11 @@ struct ArtworkView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(Theme.ink.opacity(0.07))
-                    Image(systemName: "music.note")
-                        .font(.system(size: side * 0.34, weight: .medium))
-                        .foregroundStyle(Theme.tertiaryInk)
+                    LateSymbol(waits: !isMissing && !store.hasNoPicture(source)) {
+                        Image(systemName: "music.note")
+                            .font(.system(size: side * 0.34, weight: .medium))
+                            .foregroundStyle(Theme.tertiaryInk)
+                    }
                 }
                 .coverLayer(order)
             }
@@ -261,9 +296,11 @@ struct ArtworkView: View {
     /// 快取裡的直接畫。讀檔或下載晚到的淡入，捲動中的不淡，不然一路都在閃
     private func load() async {
         let began = CACurrentMediaTime(), isKeyboard = Motion.isKeyboard
-        let wasEmpty = image == nil && store.cached(source, side: side) == nil
+        let wasEmpty = image == nil && store.instant(source, side: side) == nil
         let new = await store.image(for: source, side: side)
-        guard !Task.isCancelled, new !== image else { return }
+        guard !Task.isCancelled else { return }
+        if isMissing != (new == nil) { isMissing = new == nil }
+        guard new !== image else { return }
         let fades = crossfades ? image != nil && !isKeyboard
             : wasEmpty && CACurrentMediaTime() - began > Self.lateAfter && !ScrollActivity.isScrolling
         guard fades else {
