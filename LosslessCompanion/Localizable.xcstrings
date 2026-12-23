@@ -6720,66 +6720,6 @@
         }
       }
     },
-    "待播清單（⌥⌘U）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queue (⌥⌘U)"
-          }
-        }
-      }
-    },
-    "上一首（⌘←）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Previous (⌘←)"
-          }
-        }
-      }
-    },
-    "下一首（⌘→）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Next (⌘→)"
-          }
-        }
-      }
-    },
-    "暫停（空白鍵）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pause (Space)"
-          }
-        }
-      }
-    },
-    "播放（空白鍵）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Play (Space)"
-          }
-        }
-      }
-    },
-    "（⌘R）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": " (⌘R)"
-          }
-        }
-      }
-    },
     "打開播放視窗（⌘L）": {
       "localizations": {
         "en": {
@@ -6810,26 +6750,6 @@
         }
       }
     },
-    "回到音樂庫（Esc）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back to Library (Esc)"
-          }
-        }
-      }
-    },
-    "停止並交還 DAC（⌘.）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stop and release the DAC (⌘.)"
-          }
-        }
-      }
-    },
     "前往專輯": {
       "localizations": {
         "en": {
@@ -6856,6 +6776,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cleared %lld"
+          }
+        }
+      }
+    },
+    "訊號路徑：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signal path: %@"
+          }
+        }
+      }
+    },
+    "回到音樂庫": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to Library"
+          }
+        }
+      }
+    },
+    "停止並交還 DAC": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop and release the DAC"
           }
         }
       }

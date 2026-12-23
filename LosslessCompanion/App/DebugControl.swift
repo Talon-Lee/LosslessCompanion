@@ -244,6 +244,12 @@ final class DebugControl: NSObject {
             // film <動作> <毫秒> <資料夾>：做一件事，之後每一格拍下視窗。動作用 + 連起來，中間等 120 毫秒
             film(arguments[0].split(separator: "+").map(String.init), milliseconds: Double(arguments[1]) ?? 400, output: arguments[2])
             return
+        case "wheel":
+            // 在指標的位置送出真的捲動事件
+            if let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0),
+               let event = NSEvent(cgEvent: scroll) {
+                NSApp.postEvent(event, atStart: false)
+            }
         case "tap":
             // tap <x> <y>：直接交給指標下的 view。視窗不在前景時，點按手勢收不到第一下
             tap(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)

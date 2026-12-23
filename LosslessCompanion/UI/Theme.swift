@@ -149,13 +149,13 @@ enum Theme {
     static let compactCoverSide: CGFloat = 128
     static let rowHeight: CGFloat = 50
 
-    fileprivate static func color(_ hex: UInt32) -> NSColor {
+    static func color(_ hex: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
                 blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
 
     /// 和半透明疊色的結果一樣。NSColor.blended 在別的色彩空間裡混，深色會偏亮
-    fileprivate static func mix(_ base: NSColor, _ ink: NSColor, _ amount: CGFloat) -> NSColor {
+    static func mix(_ base: NSColor, _ ink: NSColor, _ amount: CGFloat) -> NSColor {
         guard let base = base.usingColorSpace(.sRGB), let ink = ink.usingColorSpace(.sRGB) else { return base }
         func channel(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * amount }
         return NSColor(srgbRed: channel(base.redComponent, ink.redComponent), green: channel(base.greenComponent, ink.greenComponent),
@@ -181,7 +181,10 @@ struct LiftedStyle: Equatable {
     let fill: Color
     let secondary: Color
 
-    static var standard: LiftedStyle { LiftedStyle(fill: Theme.lifted, secondary: Theme.solidSecondaryInk) }
+    /// 預設主題淺色時，系統的次要文字色在這塊底色上只有 3.8:1，所以從主要文字色淡下來
+    static var standard: LiftedStyle {
+        LiftedStyle(fill: Theme.lifted, secondary: Theme.isThemed ? Theme.secondaryInk : Color(nsColor: .labelColor).opacity(Theme.secondaryInkAlpha))
+    }
 
     /// 播放頁鋪著封面的顏色，拉起來的一塊也要帶著它，否則按鍵會在提示出現時突然變成另一個顏色。
     /// opacity 是封面色塊在頁面上的濃度。次要文字不夠清楚時先把字加深，還不夠才讓封面的顏色少一點

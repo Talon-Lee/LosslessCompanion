@@ -227,7 +227,14 @@ private struct Fillet {
         /// 腰剛好是這個寬度的圓弧；兩塊在那裡已經疊在一起時沒有這種圓弧，回傳 0
         private func radius(waist: CGFloat) -> CGFloat {
             guard distance(track(at: waist, 0)) > 0 else { return 0 }
-            return Self.bisect(0, 400) { distance(track(at: waist + $0, $0)) <= $0 }
+            func touches(_ radius: CGFloat) -> Bool { distance(track(at: waist + radius, radius)) <= radius }
+            // 要的是最小的那個。圓弧再大又會碰不到（按鍵下緣是直邊或很大的圓時），所以先由小往大找到它在哪一段，再細分
+            var low: CGFloat = 0, high: CGFloat = 0.5
+            while !touches(high) {
+                guard high < 400 else { return high }
+                (low, high) = (high, high * 1.2)
+            }
+            return Self.bisect(low, high, touches)
         }
 
         func fillet(neck: CGFloat) -> Fillet? {
@@ -377,7 +384,7 @@ struct TipText: Equatable {
     var shortcut: String?
 
     /// 給 VoiceOver 的提示
-    var spoken: String { shortcut.map { "\(title)（\($0)）" } ?? title }
+    var spoken: String { shortcut.map { String(localized: "\(title)（\($0)）") } ?? title }
 
     var size: CGSize {
         func measure(_ text: String) -> CGSize {
