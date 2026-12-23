@@ -61,8 +61,8 @@ struct PlayerPage: View {
             }
             .buttonStyle(IconButtonStyle(side: 32, resting: 0.08))
             .keyboardShortcut(.cancelAction)
-            .help("回到音樂庫（Esc）")
             .accessibilityLabel("關閉播放視窗")
+            .barTip("回到音樂庫", shortcut: "Esc")
             .padding(22)
         }
         .onChange(of: player.currentItem == nil) { _, isEmpty in
@@ -191,24 +191,27 @@ private struct PlayerProgress: View {
 private struct PlayerTransport: View {
     @EnvironmentObject private var player: PlaybackCoordinator
 
+    /// 播放鍵半徑 29，再空 10 點
+    private static let tipDistance: CGFloat = 39
+
     var body: some View {
         HStack(spacing: 14) {
             Spacer()
             control("backward.fill", label: String(localized: "上一首"), size: 20) { player.previous() }
-                .help("上一首（⌘←）")
-            PlayPauseButton(side: 58, symbolSize: 24, weight: .semibold, resting: 0.1)
+                .barTip("上一首", shortcut: "⌘←", distance: Self.tipDistance)
+            PlayPauseButton(side: 58, symbolSize: 24, weight: .semibold, resting: 0.1, tipDistance: Self.tipDistance)
             control("forward.fill", label: String(localized: "下一首"), size: 20) { player.next() }
-                .help("下一首（⌘→）")
                 .disabled(!player.canGoNext)
+                .barTip("下一首", shortcut: "⌘→", distance: Self.tipDistance)
             Spacer()
         }
         .overlay(alignment: .leading) {
-            RepeatButton(side: 36, symbolSize: 14)
+            RepeatButton(side: 36, symbolSize: 14, tipDistance: Self.tipDistance)
         }
         .overlay(alignment: .trailing) {
             control("stop.fill", label: String(localized: "停止"), size: 13, side: 36) { player.stop() }
                 .foregroundStyle(Theme.secondaryInk)
-                .help("停止並交還 DAC（⌘.）")
+                .barTip("停止並交還 DAC", shortcut: "⌘.", distance: Self.tipDistance)
         }
     }
 

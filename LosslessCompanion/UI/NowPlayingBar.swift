@@ -20,8 +20,8 @@ struct NowPlayingBar: View {
         NowPlayingBarLayout(gap: 18) {
             HStack(spacing: 12) {
                 if let showsSidebar {
-                    let title: LocalizedStringKey = showsSidebar.wrappedValue ? "隱藏側邊欄" : "顯示側邊欄"
-                    BarToggleButton(isOn: showsSidebar, symbol: "sidebar.left", title: title, help: title, marksOn: false)
+                    BarToggleButton(isOn: showsSidebar, symbol: "sidebar.left", title: showsSidebar.wrappedValue ? "隱藏側邊欄" : "顯示側邊欄",
+                                    shortcut: "⌃⌘S", marksOn: false)
                 }
                 TransportControls()
             }
@@ -29,7 +29,7 @@ struct NowPlayingBar: View {
             HStack(spacing: 14) {
                 SignalStatus()
                 VolumeControl()
-                BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單", help: "待播清單（⌥⌘U）")
+                BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單", shortcut: "⌥⌘U")
             }
         }
         // 兩端都是 28 點的圖示鍵，邊距一樣
@@ -48,9 +48,8 @@ struct NowPlayingBar: View {
 private struct BarToggleButton: View {
     @Binding var isOn: Bool
     let symbol: String
-    let title: LocalizedStringKey
-    /// 滑過的提示，多寫快捷鍵
-    let help: LocalizedStringKey
+    let title: LocalizedStringResource
+    let shortcut: String
     /// 側欄平常就是開的，不用一直標出來
     var marksOn = true
 
@@ -63,8 +62,8 @@ private struct BarToggleButton: View {
                 .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
         }
         .buttonStyle(IconButtonStyle(resting: isOn && marksOn ? 0.08 : 0))
-        .help(help)
-        .accessibilityLabel(title)
+        .barTip(title, shortcut: shortcut)
+        .accessibilityLabel(Text(title))
         .accessibilityAddTraits(isOn && marksOn ? .isSelected : [])
     }
 }
@@ -116,9 +115,9 @@ struct TransportControls: View {
                     .font(.system(size: 15))
             }
             .buttonStyle(IconButtonStyle(side: 32))
-            .help("上一首（⌘←）")
             .accessibilityLabel("上一首")
             .disabled(isIdle)
+            .barTip("上一首", shortcut: "⌘←")
 
             PlayPauseButton(side: 40, symbolSize: 22)
 
@@ -129,9 +128,9 @@ struct TransportControls: View {
                     .font(.system(size: 15))
             }
             .buttonStyle(IconButtonStyle(side: 32))
-            .help("下一首（⌘→）")
             .accessibilityLabel("下一首")
             .disabled(!player.canGoNext)
+            .barTip("下一首", shortcut: "⌘→")
         }
     }
 }
@@ -142,6 +141,7 @@ struct PlayPauseButton: View {
     let symbolSize: CGFloat
     var weight = Font.Weight.regular
     var resting = 0.0
+    var tipDistance = BarTip.barDistance
 
     @EnvironmentObject private var player: PlaybackCoordinator
 
@@ -156,9 +156,9 @@ struct PlayPauseButton: View {
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(IconButtonStyle(side: side, resting: resting))
-        .help(isPlaying ? "暫停（空白鍵）" : "播放（空白鍵）")
         .accessibilityLabel(isPlaying ? "暫停" : "播放")
         .disabled(player.status == .idle || player.status == .preparing)
+        .barTip(isPlaying ? "暫停" : "播放", shortcut: String(localized: "空白鍵"), distance: tipDistance)
     }
 }
 
@@ -166,6 +166,7 @@ struct PlayPauseButton: View {
 struct RepeatButton: View {
     let side: CGFloat
     let symbolSize: CGFloat
+    var tipDistance = BarTip.barDistance
 
     @EnvironmentObject private var player: PlaybackCoordinator
 
@@ -180,9 +181,9 @@ struct RepeatButton: View {
                 .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
         }
         .buttonStyle(IconButtonStyle(side: side, resting: isOn ? 0.08 : 0))
-        .help(player.repeatMode.menuTitle + String(localized: "（⌘R）"))
         .accessibilityLabel("重複播放")
         .accessibilityValue(player.repeatMode.menuTitle)
+        .barTip(verbatim: player.repeatMode.menuTitle, shortcut: "⌘R", distance: tipDistance)
     }
 }
 
@@ -373,6 +374,12 @@ struct SignalStatus: View {
         return String(localized: "規格未知")
     }
 
+    /// 警告圖示太小，滑過整塊都說明原因
+    private func tip(for item: QueueItem) -> String {
+        let warning = item.route == .appleMusic ? model.streamWarning : model.isDeviceAttenuated ? String(localized: "DAC 音量未達 100%") : nil
+        return warning.map { String(localized: "訊號路徑：\($0)") } ?? String(localized: "訊號路徑")
+    }
+
     var body: some View {
         if let item = player.currentItem {
             let content = SignalStatusLabel(
@@ -391,12 +398,12 @@ struct SignalStatus: View {
                         .frame(height: 40)
                 }
                 .buttonStyle(SurfaceButtonStyle())
-                .help("訊號路徑")
                 .accessibilityLabel("訊號路徑")
                 .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(quality)，\(model.outputDeviceName)")
                 .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
                     SignalPathView()
                 }
+                .barTip(verbatim: tip(for: item), radius: 8)
                 Rectangle()
                     .fill(Theme.ink.opacity(0.14))
                     .frame(width: 1, height: 26)
@@ -441,14 +448,12 @@ private struct SignalStatusLabel: View, Equatable {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.orange)
-                        .help("DAC 音量未達 100%")
                         .accessibilityLabel("DAC 音量未達 100%")
                 }
                 if let streamWarning {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.orange)
-                        .help(streamWarning)
                         .accessibilityLabel(streamWarning)
                 }
             }
@@ -649,6 +654,9 @@ struct VolumeControl: View {
     @EnvironmentObject private var volume: MusicVolume
     @State private var isAdjusting = false
 
+    /// 提示的底色往兩邊多出來的部分，版面不變
+    private static let surfaceMargin: CGFloat = 6
+
     private var isExclusive: Bool { player.activeRoute == .local }
 
     private var symbol: String {
@@ -683,10 +691,14 @@ struct VolumeControl: View {
             .frame(width: 78)
             .disabled(isExclusive)
         }
+        .frame(height: IconButtonStyle.minimumHitSide)
+        .padding(.horizontal, Self.surfaceMargin)
+        .background { LiftedSurface(radius: 8) }
         // 觸控板在兩端給一下，像旋鈕碰到底。只在用手拖的時候
         .sensoryFeedback(.levelChange, trigger: stop) { _, new in isAdjusting && new != nil }
-        .help(isExclusive ? String(localized: "獨佔輸出不經過軟體音量，請用 DAC 或耳擴調整")
-                          : String(localized: "Apple Music 音量 \(Int(volume.value.rounded()))%"))
+        .barTip(verbatim: isExclusive ? String(localized: "獨佔輸出不經過軟體音量，請用 DAC 或耳擴調整")
+                                      : String(localized: "Apple Music 音量 \(Int(volume.value.rounded()))%"), radius: 8)
+        .padding(.horizontal, -Self.surfaceMargin)
     }
 }
 

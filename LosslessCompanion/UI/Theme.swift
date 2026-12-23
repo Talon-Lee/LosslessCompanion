@@ -122,6 +122,9 @@ enum Theme {
     static var selection: Color { Color(nsColor: colors.selection) }
     /// 分段選擇的選取框。主題用同一個選取色；預設主題沿用系統的樣子：淺色是白、深色是淡白
     static var segmentThumb: Color { isThemed ? selection : colors.segmentThumb }
+    /// 從播放列拉起來的一塊：按鍵的提示與訊號路徑面板。和滑過時的底色同一個深淺，但是不透明，浮在頁面上也讀得清楚
+    static var lifted: Color { colors.lifted }
+    static let liftedLevel: CGFloat = 0.08
     /// 列表的選取底色畫在 AppKit 的列裡，要 NSColor
     static var selectionNSColor: NSColor { colors.selection }
 
@@ -151,12 +154,20 @@ enum Theme {
                 blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
 
+    /// 和半透明疊色的結果一樣。NSColor.blended 在別的色彩空間裡混，深色會偏亮
+    fileprivate static func mix(_ base: NSColor, _ ink: NSColor, _ amount: CGFloat) -> NSColor {
+        guard let base = base.usingColorSpace(.sRGB), let ink = ink.usingColorSpace(.sRGB) else { return base }
+        func channel(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * amount }
+        return NSColor(srgbRed: channel(base.redComponent, ink.redComponent), green: channel(base.greenComponent, ink.greenComponent),
+                       blue: channel(base.blueComponent, ink.blueComponent), alpha: 1)
+    }
+
     static func swiftUIColor(_ hex: UInt32) -> Color { Color(nsColor: color(hex)) }
 }
 
 /// 一套主題的顏色，每個都隨深淺色外觀變化。預先建好，換主題時只換用哪一套，顏色物件不會每次重畫都重建
 private struct ThemeColors {
-    let accent, onAccent, background, ink, secondaryInk, tertiaryInk, segmentThumb: Color
+    let accent, onAccent, background, ink, secondaryInk, tertiaryInk, segmentThumb, lifted: Color
     let sidebarTop, sidebarBottom, backdropTop, backdropBottom: Color
     let selection: NSColor
 
@@ -184,6 +195,17 @@ private struct ThemeColors {
         sidebarBottom = token(\.sidebarBottom) { _ in .clear }
         backdropTop = token(\.backdropTop) { _ in .windowBackgroundColor }
         backdropBottom = token(\.backdropBottom) { _ in .windowBackgroundColor }
+        lifted = Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            var blended = NSColor.windowBackgroundColor
+            appearance.performAsCurrentDrawingAppearance {
+                let palette = theme.palette(isDark: isDark)
+                let base = palette.map { Theme.color($0.background) } ?? .windowBackgroundColor
+                let ink = palette.map { Theme.color($0.ink) } ?? (isDark ? .white : .black)
+                blended = Theme.mix(base, ink, Theme.liftedLevel)
+            }
+            return blended
+        })
         // 預設主題的側欄是系統材質，用半透明的文字色，淺色時是淡灰、深色時是淡白
         selection = dynamic(\.selection) { NSColor(white: $0 ? 1 : 0, alpha: $0 ? 0.12 : 0.08) }
     }

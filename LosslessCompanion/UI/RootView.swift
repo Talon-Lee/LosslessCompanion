@@ -105,6 +105,7 @@ struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var sidebarVisibility = NavigationSplitViewVisibility.all
     @State private var isFullScreen = false
+    @State private var tips = TipCenter()
     /// 開啟時先顯示標誌。預覽與測試不顯示，LC_PREVIEW_SPLASH 可以強制顯示來截圖
     @State private var showsSplash = AppRuntime.current.isLive || ProcessInfo.processInfo.environment["LC_PREVIEW_SPLASH"] != nil
     private static let splashDuration: TimeInterval = 1.6
@@ -160,6 +161,10 @@ struct RootView: View {
             }
         }
         .animation(Motion.page, value: navigation.showsPlayer)
+        .overlay { GooeyTipHost(center: tips).ignoresSafeArea() }
+        .environment(\.tipCenter, tips)
+        // 換頁後指標底下已經是別的東西
+        .onChange(of: PageState(navigation)) { tips.dismiss() }
         .appTheme(settings.colorTheme)
         .overlay {
             if showsSplash {
@@ -184,6 +189,21 @@ struct RootView: View {
         } set: { shows in
             withAnimation(Motion.moving(Motion.panel)) { sidebarVisibility = shows ? .all : .detailOnly }
         }
+    }
+}
+
+/// 目前看的是哪一頁，改變時收起播放列的提示
+private struct PageState: Equatable {
+    let selection: SidebarItem?
+    let path: [Destination]
+    let isSearching: Bool
+    let showsPlayer: Bool
+
+    init(_ navigation: NavigationModel) {
+        selection = navigation.selection
+        path = navigation.path
+        isSearching = !navigation.searchText.isEmpty
+        showsPlayer = navigation.showsPlayer
     }
 }
 

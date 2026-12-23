@@ -231,6 +231,10 @@ final class DebugControl: NSObject {
         case "capture":
             reply(["captured": captureWindows(output: arguments[0])])
             return
+        case "frames":
+            // frames <名稱> <資料夾>：把動畫逐格存圖
+            MainActor.assumeIsolated { MotionFrames.render(arguments[0], to: arguments[1]) { [weak self] in self?.reply($0) } }
+            return
         case "click":
             click(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
             return
