@@ -26,6 +26,7 @@ struct SettingsView: View {
     @State private var highlighted: String?
     @State private var revealCount = 0
     @State private var isNarrow = false
+    @State private var light = SelectionLight()
 
     private static let directoryWidth: CGFloat = 220
     /// 待播清單打開、視窗又窄時，目錄讓一點寬度給右邊的內容
@@ -75,35 +76,50 @@ struct SettingsView: View {
         VStack(spacing: 6) {
             SidebarSearchField(text: $query, prompt: "搜尋設定", focusesOnCommandF: false)
                 .padding(.horizontal, Theme.selectionInset)
-            List(selection: directorySelection) {
-                if !isSearching {
-                    ForEach(SettingsCategory.allCases) { category in
-                        Label(category.title, systemImage: category.systemImage)
-                            .selectableRow(SettingsDirectoryItem.category(category), selection: directorySelection.wrappedValue,
-                                           iconTint: Theme.accent)
-                    }
-                }
-                else if results.isEmpty {
-                    Text("沒有符合的設定")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.solidSecondaryInk)
-                        .selectionDisabled()
-                }
-                else {
-                    ForEach(resultGroups, id: \.category) { group in
-                        Section(group.category.title) {
-                            ForEach(group.entries) { entry in
-                                SettingsResultRow(entry: entry, query: query)
-                                    .selectableRow(SettingsDirectoryItem.entry(entry.id), selection: directorySelection.wrappedValue)
-                            }
-                        }
-                    }
-                }
+            // 搜尋時整份換掉，淡過去；打字過程中只換結果，不做動畫
+            ZStack {
+                if isSearching { resultList.transition(Self.exchange) }
+                else { categoryList.transition(Self.exchange) }
             }
+            .animation(.easeOut(duration: 0.14), value: isSearching)
             .listStyle(.sidebar)
+            .selectionLight(light, follows: directorySelection.wrappedValue)
             .scrollContentBackground(.hidden)
             // 這裡不在側欄的材質上，文字要用實色，預設主題才不會淡掉
             .foregroundStyle(Theme.solidInk)
+        }
+    }
+
+    /// 舊的先讓開，兩份的字才不會疊在一起
+    private static let exchange = AnyTransition.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.05)),
+                                                           removal: .opacity.animation(.easeOut(duration: 0.08)))
+
+    private var categoryList: some View {
+        List(selection: directorySelection) {
+            ForEach(SettingsCategory.allCases) { category in
+                Label(category.title, systemImage: category.systemImage)
+                    .selectableRow(SettingsDirectoryItem.category(category), selection: directorySelection.wrappedValue,
+                                   iconTint: Theme.accent)
+            }
+        }
+    }
+
+    private var resultList: some View {
+        List(selection: directorySelection) {
+            if results.isEmpty {
+                Text("沒有符合的設定")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.solidSecondaryInk)
+                    .selectionDisabled()
+            }
+            ForEach(resultGroups, id: \.category) { group in
+                Section(group.category.title) {
+                    ForEach(group.entries) { entry in
+                        SettingsResultRow(entry: entry, query: query)
+                            .selectableRow(SettingsDirectoryItem.entry(entry.id), selection: directorySelection.wrappedValue)
+                    }
+                }
+            }
         }
     }
 
@@ -124,6 +140,7 @@ struct SettingsView: View {
             if isSearching { return revealed.map { .entry($0) } }
             return .category(category)
         } set: { item in
+            if let item { light.press(item) }
             switch item {
             case .category(let category):
                 revealed = nil

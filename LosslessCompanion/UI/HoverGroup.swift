@@ -3,7 +3,7 @@
 //  LosslessCompanion
 //
 //  一排傳輸鍵共用一塊滑過的底色：指標移到旁邊的按鍵時，同一塊底色滑過去並換成那顆的大小。
-//  按下的顏色與點按仍由按鍵自己畫，不等它滑到。只給傳輸鍵用。
+//  按下的顏色與點按仍由按鍵自己畫，不等它滑到。側欄的列也用同一套規則，見 Flashlight.swift。
 //
 
 import Observation
@@ -12,7 +12,8 @@ import SwiftUI
 @Observable
 final class HoverGroup {
     /// 一出手就走完大半，指標停下來時底色已經在那裡
-    static let slide = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.14)
+    static let slide = Animation.timingCurve(0.23, 1, 0.32, 1, duration: glideTime)
+    static let glideTime = 0.14
     static let space = "hoverGroup"
 
     struct Member: Equatable {

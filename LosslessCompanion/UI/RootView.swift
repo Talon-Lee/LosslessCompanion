@@ -518,6 +518,8 @@ struct SidebarView: View {
     @EnvironmentObject private var inbox: InboxModel
     /// 側欄頂端被標題列佔去的高度。全螢幕時是 0，搜尋欄會直接貼在側欄圓角面板的上緣
     @State private var topSafeArea: CGFloat = 0
+    /// 列表和底部的「設定」共用一塊選取底色
+    @State private var light = SelectionLight(lightsEdge: true)
 
     /// 分組標題列比內容列往右延伸得多，+ 要往內收這麼多才會和右邊的數字對齊
     private static let headerTrailingInset: CGFloat = 17
@@ -603,6 +605,7 @@ struct SidebarView: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
         .safeAreaBar(edge: .bottom, spacing: 0) { footer }
+        .selectionLight(light, follows: navigation.selection)
         // 主題的側欄是由上到下的漸層，像參考色票的色條；預設主題保留系統的側欄材質
         .scrollContentBackground(Theme.isThemed ? .hidden : .automatic)
         .background {
@@ -641,7 +644,10 @@ struct SidebarView: View {
         Binding {
             navigation.selection
         } set: { item in
-            if let item { navigation.open(item) }
+            guard let item else { return }
+            // 換頁要花一點時間，底色先出發
+            light.press(item)
+            navigation.open(item)
         }
     }
 
@@ -675,6 +681,7 @@ struct SidebarView: View {
     private var settingsButton: some View {
         let isSelected = navigation.selection == .settings
         return Button {
+            light.press(SidebarItem.settings)
             navigation.open(.settings)
         } label: {
             Label("設定", systemImage: "gearshape")
@@ -683,12 +690,11 @@ struct SidebarView: View {
                 .foregroundStyle(Theme.ink)
                 .padding(.leading, Theme.sidebarIconLeading)
                 .frame(maxWidth: .infinity, minHeight: Theme.selectionHeight, alignment: .leading)
-                .background {
-                    RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
-                        .fill(isSelected ? Theme.selection : .clear)
-                }
+                .background { LightSpot(SidebarItem.settings) }
+                .background { LightField(watchesPointer: true) }
+                .contentShape(Rectangle())
         }
-        .buttonStyle(SurfaceButtonStyle(radius: Theme.selectionRadius))
+        .buttonStyle(BareButtonStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

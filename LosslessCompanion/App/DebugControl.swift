@@ -248,6 +248,18 @@ final class DebugControl: NSObject {
             // watch <動作> <毫秒> <資料夾>：和 film 一樣，但在背景拍，主執行緒卡住時也看得到畫面有沒有在動
             watch(arguments[0].replacingOccurrences(of: ",", with: " "), milliseconds: Double(arguments[1]) ?? 600, output: arguments[2])
             return
+        case "lists":
+            // lists <數量>：側欄最前面多幾張假的播放列表，0 拿掉。只在記憶體裡
+            let kept = model.playlists.playlists.filter { !$0.id.hasPrefix("debug-") }
+            let fakes = (0..<(Int(arguments[0]) ?? 0)).map {
+                MusicPlaylist(id: "debug-\($0)", name: "測試播放列表 \($0 + 1)", isSmart: false, isSubscription: false, entries: [])
+            }
+            model.playlists.debugReplace(MusicSnapshot(playlists: fakes + kept, library: model.playlists.library))
+        case "table":
+            // table <x> <y> <毫秒> <指令,參數>：指標下的表格裡有哪些 view；0.1 秒後執行指令，記下每一輪各列實際畫在哪裡
+            watchTable(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0, milliseconds: Double(arguments[2]) ?? 0,
+                       action: arguments.count > 3 ? arguments[3].split(separator: ",").map(String.init) : [])
+            return
         case "wheel":
             // 在指標的位置送出真的捲動事件
             if let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0),
@@ -257,6 +269,10 @@ final class DebugControl: NSObject {
         case "tap":
             // tap <x> <y>：直接交給指標下的 view。視窗不在前景時，點按手勢收不到第一下
             tap(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
+        case "row":
+            // row <x> <y>：按一下側欄的列。視窗不在前景時表格不理會點按，所以直接改它的選取
+            frameTimer.mark()
+            pressRow(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
         case "flight":
             fly(arguments[0])
             if let flight = CoverFlight.debugCurrent {
@@ -487,6 +503,40 @@ final class DebugControl: NSObject {
         return owners
     }
 
+    private func watchTable(x: Double, fromTop: Double, milliseconds: Double, action: [String]) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        var view = frame.hitTest(NSPoint(x: x, y: frame.bounds.height - fromTop))
+        while let current = view, !(current is NSTableView) { view = current.superview }
+        guard let table = view as? NSTableView else { return reply(["error": "no table"]) }
+        func describe() -> [String] {
+            table.subviews.prefix(40).map { row in
+                let shown = row.layer?.presentation()?.frame ?? .zero
+                return "\(type(of: row)) row=\(table.row(for: row)) y=\(Int(row.frame.minY)) shown=\(Int(shown.minY)) h=\(Int(row.frame.height)) w=\(Int(row.frame.width))"
+            }
+        }
+        var report: [String: Any] = ["class": "\(type(of: table))", "layer": table.layer != nil, "flipped": table.isFlipped, "before": describe(),
+                                     "chain": sequence(first: table as NSView, next: \.superview).prefix(14).map { "\(type(of: $0)) \($0.frame)" }]
+        guard milliseconds > 0 else { return reply(report) }
+        let began = CACurrentMediaTime()
+        var lines = [String]()
+        isWatching = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            if let command = action.first { self?.run(command, Array(action.dropFirst())) }
+        }
+        sweepTimer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            let elapsed = (CACurrentMediaTime() - began) * 1000
+            lines.append("\(Int(elapsed)): " + table.subviews.prefix(24).map { row in
+                "\(table.row(for: row)):\(Int(row.frame.minY))/\(Int(row.layer?.presentation()?.frame.minY ?? -1))"
+            }.joined(separator: " "))
+            guard elapsed > milliseconds else { return }
+            timer.invalidate()
+            report["over time"] = lines
+            self?.isWatching = false
+            self?.reply(report)
+        }
+        sweepTimer.map { RunLoop.main.add($0, forMode: .common) }
+    }
+
     private func tap(x: Double, fromTop: Double) {
         guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
         let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
@@ -496,6 +546,19 @@ final class DebugControl: NSObject {
                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
             if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
         }
+    }
+
+    private func pressRow(x: Double, fromTop: Double) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
+        var view = frame.hitTest(location)
+        while let current = view, !(current is NSTableView) { view = current.superview }
+        guard let table = view as? NSTableView else { return }
+        let stage = table.subviews.lazy.compactMap { $0 as? LightStage }.first
+        stage?.setPressed(location)
+        // 表格收到按下之後走的也是這一步：改選取，再通知 SwiftUI
+        table.selectRowIndexes(IndexSet(integer: table.row(at: table.convert(location, from: nil))), byExtendingSelection: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { stage?.setPressed(nil) }
     }
 
     private func fly(_ action: String) {
@@ -612,12 +675,21 @@ final class DebugControl: NSObject {
 
     /// 帶字的是 ⌘ 快捷鍵，沒帶的是 Esc
     private func postKey(code: UInt16, characters: String) {
+        // 125 下、126 上：直接給列表，才看得到方向鍵換列
+        let arrows: [UInt16: String] = [125: "\u{F701}", 126: "\u{F700}"]
+        let characters = arrows[code] ?? characters
         guard let window = NSApp.windows.first(where: \.canBecomeMain),
-              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: characters == "\u{1b}" ? [] : .command,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                                           modifierFlags: arrows[code] != nil ? [.function, .numericPad] : characters == "\u{1b}" ? [] : .command,
                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                                            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
         CoverFlight.debugIgnoresEvent = false
+        if arrows[code] != nil, let table = window.contentView.flatMap(Self.firstTable) { window.makeFirstResponder(table) }
         NSApp.postEvent(event, atStart: false)
+    }
+
+    private static func firstTable(in view: NSView) -> NSTableView? {
+        view as? NSTableView ?? view.subviews.lazy.compactMap(firstTable).first
     }
 
     private func appKey(code: UInt16) {

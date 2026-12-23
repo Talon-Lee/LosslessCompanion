@@ -45,29 +45,29 @@ enum ColorTheme: String, CaseIterable, Identifiable {
         case (.moonHaze, false):
             return ThemePalette(background: 0xF2EEE7, sidebarTop: 0xEAE4D9, sidebarBottom: 0xDFD6C6, ink: 0x232836,
                                 accent: 0x3A404E, onAccent: 0xF2EEE7, backdropTop: 0xEDE7DD, backdropBottom: 0xD9D1C3,
-                                selection: 0xC9C2B6)
+                                selection: 0xC9C2B6, light: LightLevel(spill: 0.42, glint: 0.85, trail: 0.30))
         case (.moonHaze, true):
             return ThemePalette(background: 0x232836, sidebarTop: 0x343A49, sidebarBottom: 0x292E3C, ink: 0xE2D8C7,
                                 accent: 0xE2D8C7, onAccent: 0x232836, backdropTop: 0x3A404E, backdropBottom: 0x1C202B,
-                                selection: 0x4F5464)
+                                selection: 0x4F5464, light: LightLevel(spill: 0.10, glint: 0.24, trail: 0.10))
         // 港灣黎明：深海軍藍，往下透出黎明的玫瑰色
         case (.harborDawn, false):
             return ThemePalette(background: 0xF8F0EC, sidebarTop: 0xF2E5E0, sidebarBottom: 0xE6CCC2, ink: 0x0F1A30,
                                 accent: 0x263953, onAccent: 0xF8F0EC, backdropTop: 0xF1E2DC, backdropBottom: 0xE0BFB4,
-                                selection: 0xD9B6AB)
+                                selection: 0xD9B6AB, light: LightLevel(spill: 0.42, glint: 0.85, trail: 0.30))
         case (.harborDawn, true):
             return ThemePalette(background: 0x0F1A30, sidebarTop: 0x17253E, sidebarBottom: 0x38344F, ink: 0xF1E3DC,
                                 accent: 0xD9AB9E, onAccent: 0x0F1A30, backdropTop: 0x0F1A30, backdropBottom: 0x3B3550,
-                                selection: 0x524A5E)
+                                selection: 0x524A5E, light: LightLevel(spill: 0.10, glint: 0.24, trail: 0.10))
         // 雪國：帶一點藍的冷灰
         case (.snowCountry, false):
             return ThemePalette(background: 0xF1F3F5, sidebarTop: 0xE7EAEE, sidebarBottom: 0xD6DADF, ink: 0x252A32,
                                 accent: 0x2F353F, onAccent: 0xF1F3F5, backdropTop: 0xEBEEF1, backdropBottom: 0xD2D7DD,
-                                selection: 0xBFC5CD)
+                                selection: 0xBFC5CD, light: LightLevel(spill: 0.42, glint: 0.85, trail: 0.30))
         case (.snowCountry, true):
             return ThemePalette(background: 0x1F232A, sidebarTop: 0x2C313A, sidebarBottom: 0x252A32, ink: 0xD6DADF,
                                 accent: 0xC7CDD4, onAccent: 0x1F232A, backdropTop: 0x2C313A, backdropBottom: 0x171A1F,
-                                selection: 0x454C57)
+                                selection: 0x454C57, light: LightLevel(spill: 0.10, glint: 0.24, trail: 0.10))
         }
     }
 }
@@ -87,6 +87,8 @@ struct ThemePalette {
     let backdropBottom: UInt32
     /// 側欄與設定目錄的選取底色，介於側欄漸層和強調色之間。上面的文字與圖示用 ink，對比至少 4.5:1
     let selection: UInt32
+    /// 選取底色上緣的光。加上光之後，文字的對比仍要在 4.5:1 以上
+    let light: LightLevel
 }
 
 enum Theme {
@@ -125,8 +127,13 @@ enum Theme {
     /// 從播放列拉起來的一塊：按鍵的提示與訊號路徑面板。和滑過時的底色同一個深淺，但是不透明，浮在頁面上也讀得清楚
     static var lifted: Color { colors.lifted }
     static let liftedLevel: CGFloat = 0.08
-    /// 列表的選取底色畫在 AppKit 的列裡，要 NSColor
+    /// 選取底色畫在 AppKit 的圖層裡，要 NSColor
     static var selectionNSColor: NSColor { colors.selection }
+    static var segmentThumbNSColor: NSColor { isThemed ? colors.selection : colors.segmentThumbColor }
+    static var inkNSColor: NSColor { colors.inkColor }
+    static func light(isDark: Bool) -> LightLevel {
+        current.palette(isDark: isDark)?.light ?? (isDark ? LightLevel(spill: 0.10, glint: 0.24, trail: 0.10) : LightLevel(spill: 0.5, glint: 0.9, trail: 0.3))
+    }
 
     /// 次要文字是 ink 的幾成。0.7 時六套主題在內容區、面板與側欄上都有 4.5:1
     static let secondaryInkAlpha: CGFloat = 0.7
@@ -257,7 +264,7 @@ struct LiftedStyle: Equatable {
 private struct ThemeColors {
     let accent, onAccent, background, ink, secondaryInk, tertiaryInk, segmentThumb, lifted: Color
     let sidebarTop, sidebarBottom, backdropTop, backdropBottom: Color
-    let selection: NSColor
+    let selection, segmentThumbColor, inkColor: NSColor
 
     init(_ theme: ColorTheme) {
         // 系統開了「增加對比」時，半透明的文字色加深
@@ -275,10 +282,12 @@ private struct ThemeColors {
         accent = token(\.accent) { Theme.color($0 ? 0xECE9E3 : 0x2A2A2C) }
         onAccent = token(\.onAccent) { Theme.color($0 ? 0x1B1B1D : 0xF7F5F1) }
         background = token(\.background) { _ in .windowBackgroundColor }
-        ink = token(\.ink) { _ in .labelColor }
+        inkColor = dynamic(\.ink) { _ in .labelColor }
+        ink = Color(nsColor: inkColor)
         secondaryInk = token(\.ink, alpha: Theme.secondaryInkAlpha) { _ in .secondaryLabelColor }
         tertiaryInk = token(\.ink, alpha: 0.45) { _ in .tertiaryLabelColor }
-        segmentThumb = token(\.selection) { NSColor(white: 1, alpha: $0 ? 0.2 : 1) }
+        segmentThumbColor = dynamic(\.selection) { NSColor(white: 1, alpha: $0 ? 0.2 : 1) }
+        segmentThumb = Color(nsColor: segmentThumbColor)
         sidebarTop = token(\.sidebarTop) { _ in .clear }
         sidebarBottom = token(\.sidebarBottom) { _ in .clear }
         backdropTop = token(\.backdropTop) { _ in .windowBackgroundColor }

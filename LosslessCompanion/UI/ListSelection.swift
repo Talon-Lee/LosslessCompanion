@@ -3,7 +3,7 @@
 //  LosslessCompanion
 //
 //  側欄與設定目錄的選取外觀。系統的選取底色是強調色配白字，深色主題的強調色很淺，白字幾乎看不見；
-//  這裡關掉系統的底色，改畫主題的選取色，文字與圖示用 ink。選取本身仍是 List(selection:)，
+//  這裡關掉系統的底色，改用會滑動的選取底色，文字與圖示用 ink。選取本身仍是 List(selection:)，
 //  方向鍵與輔助使用的「已選取」都照舊。
 //
 
@@ -11,36 +11,47 @@ import AppKit
 import SwiftUI
 
 extension View {
-    /// 列表裡可以選取的一列：設定 tag，選到時畫主題的選取底色。iconTint 是沒選到時圖示的顏色，nil 用系統預設
+    /// 列表裡可以選取的一列：設定 tag，選到時選取底色滑過來。iconTint 是沒選到時圖示的顏色，nil 用強調色。
+    /// 外面要有 selectionLight，底色才知道要去哪裡
     func selectableRow<Tag: Hashable>(_ tag: Tag, selection: Tag?, iconTint: Color? = nil) -> some View {
         self.tag(tag)
-            .themedSelection(isSelected: selection == tag, iconTint: iconTint)
-    }
-
-    /// 只畫選取外觀，不設定 tag
-    func themedSelection(isSelected: Bool, iconTint: Color? = nil) -> some View {
-        // 圖示在側欄預設是強調色，選到時和文字一樣用 ink，對比才夠
-        listItemTint(isSelected ? Theme.solidInk : iconTint)
-            .listRowBackground(SelectionFill(isSelected: isSelected))
+            .labelStyle(SelectableLabelStyle(isSelected: selection == tag, iconTint: iconTint ?? Theme.accent))
+            .listRowBackground(SelectionFill(item: tag))
     }
 }
 
-/// 一列的選取底色，左右離列表邊緣 Theme.selectionInset，和側欄搜尋欄、「設定」鍵一樣寬
-struct SelectionFill: View {
+/// 圖示在側欄預設是強調色，選到時和文字一樣用 ink，對比才夠。底色滑過來的同時淡過去
+private struct SelectableLabelStyle: LabelStyle {
     let isSelected: Bool
+    let iconTint: Color
 
-    /// 一般的列高 32 點，底色 28 點，和搜尋欄、「設定」鍵同高；兩行的搜尋結果跟著變高
-    private static let verticalInset: CGFloat = 2
+    func makeBody(configuration: Configuration) -> some View {
+        Label {
+            configuration.title
+        } icon: {
+            configuration.icon
+                .foregroundStyle(isSelected ? Theme.solidInk : iconTint)
+                .animation(LightMotion.ink, value: isSelected)
+        }
+    }
+}
+
+/// 一列的選取底色在哪裡，左右離列表邊緣 Theme.selectionInset，和側欄搜尋欄、「設定」鍵一樣寬。
+/// 底色本身只有一塊，畫在所有列的後面，見 Flashlight.swift
+struct SelectionFill<Item: Hashable>: View {
+    let item: Item
 
     var body: some View {
-        RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
-            .fill(isSelected ? Theme.selection : .clear)
-            .padding(.vertical, Self.verticalInset)
-            .padding(.horizontal, Theme.selectionInset)
+        LightSpot(item)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ListAppearanceAdjuster())
             .accessibilityHidden(true)
     }
+}
+
+enum SelectionRow {
+    /// 一般的列高 32 點，底色 28 點，和搜尋欄、「設定」鍵同高；兩行的搜尋結果跟著變高
+    static let verticalInset: CGFloat = 2
 }
 
 /// 調整背後的 NSTableView：關掉系統的選取底色；捲軸固定浮在內容上，

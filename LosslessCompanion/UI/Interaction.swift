@@ -348,6 +348,11 @@ struct SurfaceButtonStyle: ButtonStyle {
     }
 }
 
+/// 滑過、按下與選取都由背後的 LightStage 畫的按鈕：側欄的「設定」、分段選擇
+struct BareButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
 /// 整列是一顆按鈕：歌手、類型、作曲者清單
 struct RowButtonStyle: ButtonStyle {
     var isStriped = false
@@ -425,7 +430,7 @@ struct SegmentedPicker<Value: Hashable>: View {
     let options: [Value]
     let label: (Value) -> String
 
-    @Namespace private var namespace
+    @State private var light = SelectionLight()
     @State private var hovered: Value?
 
     private static var inset: CGFloat { 2 }
@@ -442,9 +447,10 @@ struct SegmentedPicker<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self, content: segment)
         }
+        .background { LightField(look: .segment) }
+        .selectionLight(light, follows: selection)
         .padding(Self.inset)
         .background(Theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
-        .animation(Motion.moving(Motion.panel), value: selection)
         .fixedSize()
         .accessibilityRepresentation {
             Picker(title, selection: $selection) {
@@ -456,24 +462,20 @@ struct SegmentedPicker<Value: Hashable>: View {
     private func segment(_ option: Value) -> some View {
         let isSelected = option == selection
         return Button {
+            light.press(option)
             selection = option
         } label: {
             Text(label(option))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(isSelected || hovered == option ? Theme.ink : Theme.secondaryInk)
+                .animation(LightMotion.ink, value: isSelected)
                 .lineLimit(1)
                 .padding(.horizontal, 12)
                 .frame(height: Theme.selectionHeight - Self.inset * 2)
-                .background {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: Self.radius - Self.inset, style: .continuous)
-                            .fill(Theme.segmentThumb)
-                            .matchedGeometryEffect(id: "thumb", in: namespace)
-                    }
-                }
+                .background { LightSpot(option) }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(BareButtonStyle())
         .onHover { hovered = $0 ? option : (hovered == option ? nil : hovered) }
     }
 }
