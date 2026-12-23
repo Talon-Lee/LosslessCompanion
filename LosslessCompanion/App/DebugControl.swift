@@ -154,6 +154,14 @@ final class DebugControl: NSObject {
             model.enqueue(tracks: arguments.compactMap { try? LibraryInspector.inspect(url: URL(fileURLWithPath: $0)) })
         case "nextfile":
             model.playNext(tracks: arguments.compactMap { try? LibraryInspector.inspect(url: URL(fileURLWithPath: $0)) })
+        case "addqueue":
+            // addqueue <首數> [next]：把音樂庫的前幾首加進待播，和右鍵選單走同一條路
+            let tracks = Array(model.library.tracks.prefix(Int(arguments[0]) ?? 1))
+            if arguments.contains("next") { model.playNext(tracks: tracks) }
+            else { model.enqueue(tracks: tracks) }
+        case "loading":
+            // loading <0|1>：假裝正在載入這首歌，看轉圈怎麼出現
+            DebugFlags.shared.isLoading = arguments.first == "1"
         case "localalbum":
             let playlist = model.playlists.playlists[Int(arguments[0]) ?? 0]
             reply(["rows": model.sortedEntries(of: playlist).compactMap { entry in
@@ -1157,6 +1165,13 @@ final class DebugControl: NSObject {
         guard !isWatching, let directory, let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: directory.appendingPathComponent("out"), options: .atomic)
     }
+}
+
+/// 只在 Debug 組建：靜音的預覽不會真的載入，用這個看那些畫面
+@Observable
+final class DebugFlags {
+    static let shared = DebugFlags()
+    var isLoading = false
 }
 
 /// 量動畫期間主執行緒最長停了多久

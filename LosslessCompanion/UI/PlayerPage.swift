@@ -18,6 +18,7 @@ struct PlayerPage: View {
     @Environment(\.coverFlight) private var flight
     /// 右半邊封面色塊的平均，按鍵都在那裡
     @State private var tint: NSColor?
+    @State private var direction = SwapDirection()
 
     private static let infoWidth: CGFloat = 400
     private static let columnSpacing: CGFloat = 56
@@ -38,6 +39,7 @@ struct PlayerPage: View {
     }
 
     var body: some View {
+        let _ = direction.follow(player.currentIndex)
         GeometryReader { geometry in
             ZStack {
                 // 主題的底色是由上往下的漸層，封面的色塊疊在上面
@@ -51,7 +53,7 @@ struct PlayerPage: View {
                     ArtworkBackdrop(source: item.artworkSource, style: .fullPage)
                     HStack(spacing: Self.columnSpacing) {
                         let side = Self.artworkSide(in: geometry.size)
-                        ArtworkView(source: item.artworkSource, side: side, radius: CoverFlight.pageRadius)
+                        ArtworkView(source: item.artworkSource, side: side, radius: CoverFlight.pageRadius, crossfades: true)
                             .shadow(color: .black.opacity(0.3), radius: 28, y: 14)
                             .hiddenInFlight()
                             .onChange(of: item.artworkSource, initial: true) { flight?.pageSide = side }
@@ -102,16 +104,22 @@ struct PlayerPage: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if model.isFavorite(item) { FavoriteStar(size: 15) }
+                    if model.isFavorite(item) { FavoriteStar(size: 15).transition(.opacity) }
                     Text(item.title)
                         .font(.system(size: 30, weight: .bold))
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .animation(Motion.swap, value: model.isFavorite(item))
+                // 寬度固定，新歌名才不會在換過去的途中照舊的寬度折行
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: item.title, direction: direction, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     if !item.artist.isEmpty { ArtistLink(name: item.artist, font: .system(size: 15, weight: .medium)) }
                     if !item.album.isEmpty { AlbumLink(item: item) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: [item.artist, item.album], direction: direction, alignment: .leading)
             }
             specButton(for: item)
             // 兩個錶面約 1.57 倍，剛好填滿資訊欄寬度，左右和波形、標籤對齊；單色半透明底，疊在封面色漸層上也讀得清楚
@@ -126,8 +134,13 @@ struct PlayerPage: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
+                    .swaps(on: message, alignment: .leading)
+                    .transition(.row)
             }
         }
+        // 歌名從一行變兩行、多了一行說明時，其他東西平順讓開
+        .animation(Motion.unlessKeyboard(Motion.swap).flatMap(Motion.moving), value: [item.title, item.artist, item.album, player.message ?? ""])
+        .modifier(MeterGlide())
     }
 
     /// 點一下整排展開成完整的訊號路徑
@@ -153,9 +166,13 @@ private struct SpecChips: View {
             let specs = specs(for: item)
             HStack(spacing: 6) {
                 RouteChip(route: item.route).morphPiece(0)
-                ForEach(Array(specs.enumerated()), id: \.offset) { index, spec in SpecChip(text: spec).morphPiece(index + 1) }
+                ForEach(Array(specs.enumerated()), id: \.offset) { index, spec in
+                    SpecChip(text: spec).morphPiece(index + 1)
+                }
                 if item.route == .local, let path = player.outputPath { PathChip(path: path).morphPiece(specs.count + 1) }
             }
+            // 標籤的寬度各不相同，整排一起換，不逐個變寬變窄
+            .swaps(on: specs + [item.route.rawValue, player.outputPath?.rawValue ?? ""], alignment: .leading)
             .padding(6)
         }
     }
@@ -180,6 +197,7 @@ private struct SpecChip: View {
         Text(text)
             .font(.system(size: 10.5, weight: .medium))
             .monospacedDigit()
+            .fixedSize()
             .padding(.horizontal, 7)
             .frame(height: 18)
             .background(Theme.ink.opacity(0.07), in: Capsule())
@@ -196,6 +214,7 @@ private struct PathChip: View {
                 .frame(width: 6, height: 6)
             Text(path == .directInteger ? "整數直通" : "Float32")
                 .font(.system(size: 10.5, weight: .medium))
+                .fixedSize()
         }
         .padding(.horizontal, 7)
         .frame(height: 18)
@@ -219,6 +238,8 @@ private struct PlayerProgress: View {
             }
             .font(.system(size: 11))
             .monospacedDigit()
+            // 換歌時整欄一起移動，時間直接換
+            .contentTransition(.identity)
             .foregroundStyle(preview == nil ? Theme.secondaryInk : Theme.ink)
         }
     }

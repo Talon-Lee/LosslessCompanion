@@ -1,0 +1,261 @@
+//
+//  ChangeMotion.swift
+//  LosslessCompanion
+//
+//  內容改變時的動畫，全 App 共用：文字換掉、列出現與離開、圖晚一點才到。
+//  離開比進來快，兩份內容不會重疊著看不清楚；從鍵盤來的改變直接換，捲動中也不動。
+//
+
+import AppKit
+import Observation
+import SwiftUI
+
+extension Motion {
+    /// 文字與圖換成另一份：前三分之一舊的淡掉，之後新的才進來
+    static let swap = Animation.easeOut(duration: 0.2)
+    /// 整頁內容換掉：只有新的淡入，舊的立刻讓開
+    static let content = Animation.easeOut(duration: 0.14)
+    /// 列出現或離開，旁邊的讓開或補上
+    static let reveal = Animation.easeOut(duration: 0.18)
+
+    /// 剛發生的事是不是從鍵盤來的，包括選單的快捷鍵。鍵盤一天上百次，直接到位。
+    /// 換歌、同步這些事可能過了很久才發生，那時最後一個事件還是舊的，不能算
+    static var isKeyboard: Bool {
+        guard let event = NSApp?.currentEvent else { return false }
+        return isKeyboard(event.type, at: event.timestamp, now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    static let keyboardMemory: TimeInterval = 0.6
+
+    static func isKeyboard(_ type: NSEvent.EventType, at time: TimeInterval, now: TimeInterval) -> Bool {
+        [.keyDown, .keyUp].contains(type) && now - time < keyboardMemory
+    }
+
+    /// 給會被鍵盤觸發的改變：滑鼠用這個動畫，鍵盤直接到位
+    static func unlessKeyboard(_ animation: Animation) -> Animation? { isKeyboard ? nil : animation }
+}
+
+// MARK: - 換掉
+
+/// 往哪個方向換。畫面更新時就要知道，所以放在參考型別裡，舊的那一份離開時讀到的也是最新的方向
+final class SwapDirection {
+    private(set) var sign: CGFloat = 0
+    private var index: Int?
+
+    /// 待播清單裡往後是 1、往前是 -1；換成另一份清單時不移動
+    func follow(_ index: Int?) {
+        defer { self.index = index }
+        guard let index, let old = self.index, old != index else { return }
+        sign = abs(index - old) == 1 ? CGFloat(index - old) : 0
+    }
+
+    static let distance: CGFloat = 6
+
+    /// 進來的從要去的那一側來，離開的往另一側去。「減少動態效果」時只淡不移動
+    static func offset(_ progress: CGFloat, sign: CGFloat, side: CGFloat, reduceMotion: Bool) -> CGFloat {
+        reduceMotion ? 0 : sign * side * distance * (1 - progress)
+    }
+}
+
+/// 一份內容進來或離開的樣子。progress 從 0 到 1，visible 是哪一段在淡
+private struct SwapFade: ViewModifier, Animatable {
+    var progress: CGFloat
+    let visible: ClosedRange<CGFloat>
+    var direction: SwapDirection?
+    /// 離開的往另一邊走
+    var side: CGFloat = 0
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(MorphGeometry.ramp(progress, visible.lowerBound, visible.upperBound))
+            .offset(x: SwapDirection.offset(progress, sign: direction?.sign ?? 0, side: side,
+                                            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
+    }
+}
+
+extension AnyTransition {
+    /// 換成另一份：舊的先走，新的再來
+    static func swap(_ direction: SwapDirection? = nil) -> AnyTransition {
+        .asymmetric(insertion: fade(0.4...1, direction, side: 1), removal: fade(0.6...1, direction, side: -1))
+    }
+
+    /// 一列出現或離開。放在會動的容器裡，旁邊的列同時讓開或補上：位置讓出來才淡入，離開的先淡掉
+    static var row: AnyTransition { .asymmetric(insertion: fade(0.4...1), removal: fade(0.5...1)) }
+
+    /// 新的圖蓋在舊的上面淡入，舊的等它差不多蓋滿才走，中途不會透出底色
+    fileprivate static var cover: AnyTransition { .asymmetric(insertion: fade(0...1), removal: fade(0...0.4)) }
+
+    private static func fade(_ visible: ClosedRange<CGFloat>, _ direction: SwapDirection? = nil, side: CGFloat = 0) -> AnyTransition {
+        .modifier(active: SwapFade(progress: 0, visible: visible, direction: direction, side: side),
+                  identity: SwapFade(progress: 1, visible: visible, direction: direction, side: side))
+    }
+}
+
+extension View {
+    /// key 換了就是另一份內容，用淡入淡出換過去；鍵盤造成的直接換
+    func swaps<Key: Hashable>(on key: Key, direction: SwapDirection? = nil, alignment: Alignment = .center) -> some View {
+        SwapOnChange(content: self, key: key, direction: direction, alignment: alignment)
+    }
+
+    /// 數字用滾動的方式換。第一次出現不動
+    func rollsNumber<Value: Equatable>(_ value: Value) -> some View {
+        contentTransition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .opacity : .numericText())
+            .animation(Motion.unlessKeyboard(Motion.swap), value: value)
+    }
+}
+
+/// 內容存成值，不用 ViewModifier 的 content：那個會跟著更新，正在離開的那一份會變成新的字
+private struct SwapOnChange<Content: View, Key: Hashable>: View {
+    let content: Content
+    let key: Key
+    let direction: SwapDirection?
+    let alignment: Alignment
+
+    var body: some View {
+        // 換掉的那一刻兩份都在，疊在一起，不會互相擠開
+        ZStack(alignment: alignment) {
+            content
+                .id(key)
+                .transition(.swap(direction))
+        }
+        .animation(Motion.unlessKeyboard(Motion.swap), value: key)
+    }
+}
+
+/// 一疊圖裡新的在上面。換圖時才加一
+private struct CoverLayer: ViewModifier {
+    let order: Int
+
+    func body(content: Content) -> some View { content.zIndex(Double(order)).transition(.cover) }
+}
+
+extension View {
+    /// 換圖時新的蓋上來，見 `AnyTransition.cover`
+    func coverLayer(_ order: Int) -> some View { modifier(CoverLayer(order: order)) }
+}
+
+// MARK: - 晚一點才出現
+
+/// 超過一段時間才算數：很快就好的事不閃一下轉圈
+@Observable
+final class LateFlag {
+    static let spinnerDelay: TimeInterval = 0.2
+
+    private(set) var isOn = false
+    @ObservationIgnored private let delay: TimeInterval
+    @ObservationIgnored private var waiting: Task<Void, Never>?
+
+    init(delay: TimeInterval = LateFlag.spinnerDelay) { self.delay = delay }
+
+    func update(_ value: Bool) {
+        waiting?.cancel()
+        waiting = nil
+        guard value else {
+            if isOn { isOn = false }
+            return
+        }
+        guard !isOn else { return }
+        waiting = Task { @MainActor [weak self, delay] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.isOn = true
+        }
+    }
+}
+
+/// 封面上的轉圈，等了 0.2 秒還沒載入好才淡入
+struct LateSpinner: View {
+    let isLoading: Bool
+    @State private var flag = LateFlag()
+
+    init(isLoading: Bool) {
+        #if DEBUG
+        self.isLoading = isLoading || DebugFlags.shared.isLoading
+        #else
+        self.isLoading = isLoading
+        #endif
+    }
+
+    var body: some View {
+        ZStack {
+            if flag.isOn {
+                // 封面可能很花，先壓暗一點才看得到
+                ZStack {
+                    Rectangle().fill(.black.opacity(0.4))
+                    ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(Motion.hover, value: flag.isOn)
+        .onChange(of: isLoading, initial: true) { flag.update(isLoading) }
+    }
+}
+
+// MARK: - 捲動
+
+/// 正在捲動時，跟著捲進來的東西直接是最後的樣子
+enum ScrollActivity {
+    private static var last = -TimeInterval.infinity
+    private static var isWatching = false
+    private static let quiet: TimeInterval = 0.15
+
+    /// 第一個視窗出現時開始看
+    static func watch() {
+        guard !isWatching else { return }
+        isWatching = true
+        NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            last = event.timestamp
+            return event
+        }
+        // 拖捲軸沒有滾輪事件
+        for name in [NSScrollView.didLiveScrollNotification, NSScrollView.didEndLiveScrollNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                last = ProcessInfo.processInfo.systemUptime
+            }
+        }
+    }
+
+    static var isScrolling: Bool { ProcessInfo.processInfo.systemUptime - last < quiet }
+}
+
+// MARK: - 加入待播
+
+/// 剛加了幾首到待播清單，待播鍵上短暫顯示「+n」。接著又加的合在一起算
+@Observable
+final class QueueAdditions {
+    static let stay: TimeInterval = 1.2
+
+    /// nil 是沒有東西要顯示
+    private(set) var count: Int?
+    /// 每加一次就換，按鍵跟著脹一下
+    private(set) var stamp = 0
+    @ObservationIgnored private let stay: TimeInterval
+    @ObservationIgnored private var leaving: Task<Void, Never>?
+    @ObservationIgnored var announce: (Int) -> Void = { count in
+        AccessibilityNotification.Announcement(String(localized: "已加入 \(count) 首到待播清單")).post()
+    }
+
+    init(stay: TimeInterval = QueueAdditions.stay) { self.stay = stay }
+
+    /// 按鍵只有 28 點寬
+    var text: String? { count.map { $0 > 999 ? "999+" : "+\($0)" } }
+
+    func add(_ added: Int) {
+        guard added > 0 else { return }
+        count = (count ?? 0) + added
+        stamp += 1
+        announce(added)
+        leaving?.cancel()
+        leaving = Task { @MainActor [weak self, stay] in
+            try? await Task.sleep(for: .seconds(stay))
+            guard !Task.isCancelled else { return }
+            self?.count = nil
+        }
+    }
+}

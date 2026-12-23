@@ -67,6 +67,8 @@ final class AppModel: ObservableObject {
     let player: PlaybackCoordinator
     let musicVolume = MusicVolume()
     let navigation = NavigationModel()
+    /// 剛加進待播清單的首數，待播鍵上顯示一下
+    let queueAdditions = QueueAdditions()
     let review = MatchReviewStore()
     let playCounts = PlayCountStore()
     let albumMerges = AlbumMergeStore()
@@ -664,11 +666,11 @@ final class AppModel: ObservableObject {
     }
 
     func playNext(streamItems items: [StreamIndex.Item]) {
-        player.playNext(items.flatMap { queueItems([$0.entry], in: $0.playlist) })
+        addToQueue(items.flatMap { queueItems([$0.entry], in: $0.playlist) }, next: true)
     }
 
     func enqueue(streamItems items: [StreamIndex.Item]) {
-        player.enqueue(items.flatMap { queueItems([$0.entry], in: $0.playlist) })
+        addToQueue(items.flatMap { queueItems([$0.entry], in: $0.playlist) }, next: false)
     }
 
     /// 整張專輯，包含 Apple Music 沒有的歌
@@ -677,11 +679,11 @@ final class AppModel: ObservableObject {
     }
 
     func playNext(_ album: MusicAlbum) {
-        player.playNext(queueItems(songs(of: album), in: album.playlist))
+        addToQueue(queueItems(songs(of: album), in: album.playlist), next: true)
     }
 
     func enqueue(_ album: MusicAlbum) {
-        player.enqueue(queueItems(songs(of: album), in: album.playlist))
+        addToQueue(queueItems(songs(of: album), in: album.playlist), next: false)
     }
 
     func play(tracks: [LibraryTrack], from track: LibraryTrack? = nil, shuffled: Bool = false) {
@@ -692,19 +694,27 @@ final class AppModel: ObservableObject {
     }
 
     func playNext(tracks: [LibraryTrack]) {
-        player.playNext(tracks.map { QueueItem(track: $0) })
+        addToQueue(tracks.map { QueueItem(track: $0) }, next: true)
     }
 
     func playNext(_ entries: [MusicPlaylistEntry], in playlist: MusicPlaylist) {
-        player.playNext(queueItems(entries, in: playlist))
+        addToQueue(queueItems(entries, in: playlist), next: true)
     }
 
     func enqueue(tracks: [LibraryTrack]) {
-        player.enqueue(tracks.map { QueueItem(track: $0) })
+        addToQueue(tracks.map { QueueItem(track: $0) }, next: false)
     }
 
     func enqueue(_ entries: [MusicPlaylistEntry], in playlist: MusicPlaylist) {
-        player.enqueue(queueItems(entries, in: playlist))
+        addToQueue(queueItems(entries, in: playlist), next: false)
+    }
+
+    /// 閒置時會直接開始播放，那時不用說加了幾首
+    private func addToQueue(_ items: [QueueItem], next: Bool) {
+        let isIdle = player.status == .idle
+        if next { player.playNext(items) }
+        else { player.enqueue(items) }
+        if !isIdle { queueAdditions.add(items.count) }
     }
 
     private func queueItems(_ entries: [MusicPlaylistEntry], in playlist: MusicPlaylist) -> [QueueItem] {

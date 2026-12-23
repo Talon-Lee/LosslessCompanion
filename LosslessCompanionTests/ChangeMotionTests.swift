@@ -41,4 +41,95 @@ final class ChangeMotionTests: XCTestCase {
         XCTAssertEqual(edges.buttonsInset, 30)
         XCTAssertEqual(edges.overflow, 100)
     }
+
+    // MARK: - 鍵盤與滑鼠
+
+    func testOnlyAFreshKeyPressCountsAsTheKeyboard() {
+        XCTAssertTrue(Motion.isKeyboard(.keyDown, at: 10, now: 10.1))
+        XCTAssertTrue(Motion.isKeyboard(.keyUp, at: 10, now: 10.1))
+        XCTAssertFalse(Motion.isKeyboard(.keyDown, at: 10, now: 12), "兩秒前的按鍵和現在的換歌無關")
+        XCTAssertFalse(Motion.isKeyboard(.leftMouseUp, at: 10, now: 10.1))
+        XCTAssertFalse(Motion.isKeyboard(.scrollWheel, at: 10, now: 10))
+    }
+
+    // MARK: - 換歌的方向
+
+    func testTheTitleMovesOnlyToANeighbour() {
+        let direction = SwapDirection()
+        direction.follow(3)
+        XCTAssertEqual(direction.sign, 0, "第一次出現不動")
+        direction.follow(4)
+        XCTAssertEqual(direction.sign, 1)
+        direction.follow(4)
+        XCTAssertEqual(direction.sign, 1, "重算畫面不會改變方向")
+        direction.follow(3)
+        XCTAssertEqual(direction.sign, -1)
+        direction.follow(20)
+        XCTAssertEqual(direction.sign, 0, "跳到遠處的歌只淡，不移動")
+        direction.follow(nil)
+        direction.follow(21)
+        XCTAssertEqual(direction.sign, 0)
+    }
+
+    func testReduceMotionKeepsTheTitleInPlace() {
+        XCTAssertEqual(SwapDirection.offset(0, sign: 1, side: 1, reduceMotion: false), SwapDirection.distance)
+        XCTAssertEqual(SwapDirection.offset(0, sign: 1, side: -1, reduceMotion: false), -SwapDirection.distance)
+        XCTAssertEqual(SwapDirection.offset(1, sign: 1, side: 1, reduceMotion: false), 0)
+        XCTAssertEqual(SwapDirection.offset(0, sign: 1, side: 1, reduceMotion: true), 0)
+    }
+
+    // MARK: - 轉圈
+
+    func testAQuickLoadNeverShowsTheSpinner() async {
+        let flag = LateFlag(delay: 0.08)
+        flag.update(true)
+        XCTAssertFalse(flag.isOn)
+        try? await Task.sleep(for: .milliseconds(20))
+        flag.update(false)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(flag.isOn)
+    }
+
+    func testASlowLoadShowsTheSpinnerAndHidesItAtOnce() async {
+        let flag = LateFlag(delay: 0.03)
+        flag.update(true)
+        await wait { flag.isOn }
+        XCTAssertTrue(flag.isOn)
+        flag.update(false)
+        XCTAssertFalse(flag.isOn)
+    }
+
+    // MARK: - 加入待播
+
+    func testAdditionsAddUpWhileTheCountIsShowing() async {
+        let additions = QueueAdditions(stay: 0.1)
+        var announced = [Int]()
+        additions.announce = { announced.append($0) }
+        additions.add(0)
+        XCTAssertNil(additions.text)
+        XCTAssertEqual(additions.stamp, 0)
+        additions.add(3)
+        XCTAssertEqual(additions.text, "+3")
+        additions.add(12)
+        XCTAssertEqual(additions.text, "+15")
+        XCTAssertEqual(additions.stamp, 2, "每加一次脹一下")
+        XCTAssertEqual(announced, [3, 12], "旁白每次說這次加了幾首")
+        await wait { additions.count == nil }
+        XCTAssertNil(additions.text)
+        additions.add(1)
+        XCTAssertEqual(additions.text, "+1", "消失之後重新算")
+    }
+
+    func testAVeryLargeAdditionStillFitsTheButton() {
+        let additions = QueueAdditions(stay: 5)
+        additions.announce = { _ in }
+        additions.add(4200)
+        XCTAssertEqual(additions.text, "999+")
+        XCTAssertEqual(additions.count, 4200)
+    }
+
+    /// 等到條件成立，最多兩秒：忙碌的機器上計時會晚一點
+    private func wait(until isDone: () -> Bool) async {
+        for _ in 0..<200 where !isDone() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
 }

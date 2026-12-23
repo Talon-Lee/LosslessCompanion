@@ -30,9 +30,10 @@ struct NowPlayingBar: View {
             HStack(spacing: 14) {
                 SignalStatus()
                 VolumeControl()
-                BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單", shortcut: "⌥⌘U")
+                QueueToggleButton(showsQueue: $showsQueue, additions: AppModel.shared.queueAdditions)
             }
         }
+        .modifier(SignalGlide())
         // 兩端都是 28 點的圖示鍵，邊距一樣
         .padding(.leading, showsSidebar == nil ? 12 : 14)
         .modifier(WindowButtonsInset(detail: detail))
@@ -79,19 +80,88 @@ private struct BarToggleButton: View {
     let shortcut: String
     /// 側欄平常就是開的，不用一直標出來
     var marksOn = true
+    /// 暫時代替圖示的字，例如「+3」
+    var note: String?
+    /// 換了就脹一下
+    var pulse = 0
+
+    private var resting: Double { (isOn && marksOn) || note != nil ? 0.08 : 0 }
 
     var body: some View {
         Button {
             isOn.toggle()
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
+            ZStack {
+                if note == nil {
+                    Image(systemName: symbol)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
+                        .animation(Motion.unlessKeyboard(Motion.hover), value: isOn)
+                        .transition(.swap())
+                }
+                else if let note {
+                    Text(note)
+                        .font(.system(size: note.count > 3 ? 9.5 : 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize()
+                        .contentTransition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .opacity : .numericText())
+                        .transition(.swap())
+                }
+            }
+            .animation(Motion.unlessKeyboard(Motion.swap), value: note)
+            .modifier(Pulse(trigger: pulse))
         }
-        .buttonStyle(IconButtonStyle(resting: isOn && marksOn ? 0.08 : 0))
-        .barTip(title, shortcut: shortcut, resting: isOn && marksOn ? 0.08 : 0)
+        .buttonStyle(IconButtonStyle(resting: resting))
+        .barTip(title, shortcut: shortcut, resting: resting)
         .accessibilityLabel(Text(title))
         .accessibilityAddTraits(isOn && marksOn ? .isSelected : [])
+    }
+}
+
+/// 待播清單的開關。加入歌曲時圖示換成「+n」一下，面板關著也知道加進去了
+private struct QueueToggleButton: View {
+    @Binding var showsQueue: Bool
+    let additions: QueueAdditions
+
+    var body: some View {
+        BarToggleButton(isOn: $showsQueue, symbol: "list.bullet", title: "待播清單", shortcut: "⌥⌘U",
+                        note: additions.text, pulse: additions.stamp)
+    }
+}
+
+/// 脹一下就回來，沒有回彈。「減少動態效果」與鍵盤操作時不脹
+private struct Pulse: ViewModifier {
+    let trigger: Int
+
+    func body(content: Content) -> some View {
+        let peak = Motion.isKeyboard || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 1.16
+        content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { content, scale in
+            content.scaleEffect(scale)
+        } keyframes: { _ in
+            CubicKeyframe(peak, duration: 0.1)
+            CubicKeyframe(1, duration: 0.18)
+        }
+    }
+}
+
+/// 訊號摘要變寬變窄時，中央面板平順讓開，不跳一下。自己讀狀態，播放列其他部分不跟著重算
+private struct SignalGlide: ViewModifier {
+    @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var model: AppModel
+
+    private struct Key: Equatable {
+        let route: PlaybackRoute?
+        let quality, device: String
+        let isWarning: Bool
+        let isEmpty: Bool
+    }
+
+    func body(content: Content) -> some View {
+        let item = player.currentItem
+        content.animation(Motion.moving(Motion.swap),
+                          value: Key(route: item?.route, quality: model.signalQuality, device: model.outputDeviceName,
+                                     isWarning: model.isDeviceAttenuated || model.streamWarning != nil, isEmpty: item == nil))
     }
 }
 
@@ -223,6 +293,7 @@ struct NowPlayingDisplay: View {
     @Environment(\.coverFlight) private var flight
     @State private var width: CGFloat = 0
     @State private var isHovering = false
+    @State private var direction = SwapDirection()
 
     private static let height = CoverFlight.barSide
     private static let radius = CoverFlight.barRadius
@@ -230,30 +301,32 @@ struct NowPlayingDisplay: View {
     private static let minimumWidthForVU: CGFloat = 600
 
     var body: some View {
+        let _ = direction.follow(player.currentIndex)
         HStack(spacing: 0) {
             if let item = player.currentItem {
-                ArtworkView(source: item.artworkSource, side: Self.height, radius: 0)
+                ArtworkView(source: item.artworkSource, side: Self.height, radius: 0, crossfades: true)
                     .overlay {
-                        if player.status == .preparing { ProgressView().controlSize(.small) }
-                        else {
-                            CoverExpandHint()
-                                .opacity(isHovering ? 1 : 0)
-                                .animation(Motion.hover, value: isHovering)
-                        }
+                        CoverExpandHint()
+                            .opacity(isHovering && player.status != .preparing ? 1 : 0)
+                            .animation(Motion.hover, value: isHovering && player.status != .preparing)
                     }
+                    .overlay { LateSpinner(isLoading: player.status == .preparing) }
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { flight?.barFrame = $0 }
                     .hiddenInFlight()
                 VStack(spacing: 5) {
                     HStack(spacing: 5) {
-                        if model.isFavorite(item) { FavoriteStar(size: 10) }
+                        if model.isFavorite(item) { FavoriteStar(size: 10).transition(.opacity) }
                         Text(item.title)
                             .font(.system(size: 15, weight: .semibold))
                             .lineLimit(1)
                     }
+                    .animation(Motion.swap, value: model.isFavorite(item))
+                    .swaps(on: item.title, direction: direction)
                     Text(subtitle(for: item))
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)
+                        .swaps(on: subtitle(for: item), direction: direction)
                     PlaybackProgress()
                         .padding(.top, 3)
                 }
@@ -269,6 +342,7 @@ struct NowPlayingDisplay: View {
                     .frame(maxWidth: .infinity)
             }
         }
+        .modifier(MeterGlide())
         .frame(height: Self.height)
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -299,6 +373,13 @@ struct NowPlayingDisplay: View {
     }
 }
 
+/// 從選單打開或關掉 VU 錶時，旁邊的內容平順讓開
+struct MeterGlide: ViewModifier {
+    @EnvironmentObject private var settings: AppSettings
+
+    func body(content: Content) -> some View { content.animation(Motion.moving(Motion.swap), value: settings.showsVUMeter) }
+}
+
 /// LCD 右側的 VU 錶。獨立成一個視圖，響度資料備妥時只有這裡重算。
 /// 本地歌曲先把位置留下來，資料備妥後才不會把文字擠開
 struct LCDVUSlot: View {
@@ -313,22 +394,23 @@ struct LCDVUSlot: View {
 
     var body: some View {
         if isWideEnough, settings.showsVUMeter, let item = player.currentItem {
-            Group {
-                if isLive(item) {
-                    // 沒有錄音權限收不到聲音，就不顯示
-                    if model.streamSampling != .noAudio { StereoVUMeter(source: .live, scale: scale, reference: settings.vuReference) }
+            let profile = isLive(item) || item.route != .local ? nil : (item.local?.path).flatMap(loudness.profile(for:))
+            // 沒有錄音權限收不到聲音，就不顯示
+            let isShown = isLive(item) ? model.streamSampling != .noAudio : profile != nil
+            // 換歌時錶面留在原地，只有本來沒有資料時才淡入
+            ZStack {
+                if let profile {
+                    StereoVUMeter(source: .profile(profile), scale: scale, reference: settings.vuReference).id(profile.id).transition(.identity)
                 }
-                else if item.route == .local, let path = item.local?.path {
-                    if let profile = loudness.profile(for: path) {
-                        StereoVUMeter(source: .profile(profile), scale: scale, reference: settings.vuReference).id(profile.id)
-                    }
-                    else {
-                        Color.clear
-                    }
+                else if isLive(item), isShown {
+                    StereoVUMeter(source: .live, scale: scale, reference: settings.vuReference).transition(.identity)
                 }
             }
+            .opacity(isShown ? 1 : 0)
+            .animation(Motion.unlessKeyboard(Motion.content), value: isShown)
             .frame(width: StereoVUMeter.size.width * scale, height: StereoVUMeter.size.height * scale)
             .padding(.trailing, trailingPadding)
+            .transition(.row)
         }
     }
 
@@ -467,13 +549,16 @@ private struct SignalStatusLabel: View, Equatable {
                     Text(route == .local ? "本地" : "串流")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(route == .local ? Theme.ink : Theme.secondaryInk)
+                        .contentTransition(.opacity)
                 }
+                .animation(Motion.unlessKeyboard(Motion.swap), value: route)
                 Text(quality)
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .fixedSize()
+                    .rollsNumber(quality)
             }
             .morphPiece(0)
             HStack(spacing: 4) {

@@ -214,9 +214,15 @@ struct ArtworkView: View {
     let side: CGFloat
     var radius: CGFloat = Theme.smallArtworkRadius
     var showsPlaceholder = true
+    /// 同一個位置會換歌（播放列、播放頁）：舊的封面留到新的好了，新的才蓋上來
+    var crossfades = false
 
     @ObservedObject private var store = ArtworkStore.shared
     @State private var image: NSImage?
+    @State private var order = 0
+
+    /// 佔位圖已經看得到了，圖才算晚到
+    private static let lateAfter: TimeInterval = 0.1
 
     var body: some View {
         ZStack {
@@ -225,13 +231,18 @@ struct ArtworkView: View {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
+                    .id(ObjectIdentifier(image))
+                    .coverLayer(order)
             }
             else if showsPlaceholder {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Theme.ink.opacity(0.07))
-                Image(systemName: "music.note")
-                    .font(.system(size: side * 0.34, weight: .medium))
-                    .foregroundStyle(Theme.tertiaryInk)
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Theme.ink.opacity(0.07))
+                    Image(systemName: "music.note")
+                        .font(.system(size: side * 0.34, weight: .medium))
+                        .foregroundStyle(Theme.tertiaryInk)
+                }
+                .coverLayer(order)
             }
         }
         .frame(width: side, height: side)
@@ -243,8 +254,24 @@ struct ArtworkView: View {
             }
         }
         .task(id: ArtworkRequest(source: source, generation: store.generation)) {
-            image = await store.image(for: source, side: side)
+            await load()
         }
+    }
+
+    /// 快取裡的直接畫。讀檔或下載晚到的淡入，捲動中的不淡，不然一路都在閃
+    private func load() async {
+        let began = CACurrentMediaTime(), isKeyboard = Motion.isKeyboard
+        let wasEmpty = image == nil && store.cached(source, side: side) == nil
+        let new = await store.image(for: source, side: side)
+        guard !Task.isCancelled, new !== image else { return }
+        let fades = crossfades ? image != nil && !isKeyboard
+            : wasEmpty && CACurrentMediaTime() - began > Self.lateAfter && !ScrollActivity.isScrolling
+        guard fades else {
+            image = new
+            return
+        }
+        order += 1
+        withAnimation(crossfades ? Motion.swap : Motion.content) { image = new }
     }
 }
 

@@ -125,6 +125,7 @@ struct ControlSurface<S: Shape>: ViewModifier {
                         // 共用的底色在按鍵後面，已經含著平常的深度。它淡掉多少，這裡就補回多少，兩塊才不會疊在一起變亮
                         shape
                             .fill(tint.opacity(resting))
+                            .animation(Motion.unlessKeyboard(Motion.hover), value: resting)
                             .opacity(group == nil ? 1 : 1 - lift)
                             .animation(isPressed ? nil : Motion.hover, value: isLifted)
                             .animation(nil, value: isPressed)
@@ -238,6 +239,7 @@ private struct IconButtonBody: View {
     var body: some View {
         configuration.label
             .opacity(isEnabled ? 1 : 0.35)
+            .animation(Motion.unlessKeyboard(Motion.hover), value: isEnabled)
             .offset(x: configuration.isPressed && !reduceMotion ? nudge : 0)
             .animation(configuration.isPressed ? nil : Motion.release, value: configuration.isPressed)
             .frame(width: side, height: side)
@@ -298,6 +300,7 @@ private struct PillBody: View {
             .frame(height: isCompact ? 26 : 32)
             .modifier(ControlSurface(shape: Capsule(), base: base, tint: tint, isPressed: configuration.isPressed))
             .opacity(isEnabled ? 1 : 0.4)
+            .animation(Motion.unlessKeyboard(Motion.hover), value: isEnabled)
             .modifier(PressScale(isPressed: configuration.isPressed))
     }
 }

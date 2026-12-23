@@ -190,7 +190,10 @@ struct RootView: View {
             tips.dismiss()
             panels.close(fades: true)
         }
-        .onAppear { panels.onChange = { [tips] in tips.isBlocked = $0 } }
+        .onAppear {
+            panels.onChange = { [tips] in tips.isBlocked = $0 }
+            ScrollActivity.watch()
+        }
         .appTheme(settings.colorTheme)
         .overlay {
             if showsSplash {

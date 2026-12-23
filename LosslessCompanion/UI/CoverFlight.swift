@@ -142,8 +142,7 @@ final class CoverFlight {
         if Self.debugIgnoresEvent { return barFrame != .zero && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         #endif
         // Esc 走的也是關閉按鈕，用鍵盤就不飛
-        let isKeyboard = NSApp.currentEvent.map { [.keyDown, .keyUp].contains($0.type) } ?? false
-        return !isKeyboard && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && barFrame != .zero
+        return !Motion.isKeyboard && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && barFrame != .zero
     }
 
     private func load(_ source: ArtworkSource, side: CGFloat, needsLarge: Bool) -> Bool {

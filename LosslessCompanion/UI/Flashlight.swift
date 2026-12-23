@@ -635,9 +635,7 @@ final class SelectionLight {
     private var scrolledAt = -TimeInterval.infinity
 
     /// 鍵盤一天上百次，直接到位。選單的快捷鍵也是鍵盤
-    static var isKeyboard: Bool {
-        NSApp.currentEvent.map { [.keyDown, .keyUp].contains($0.type) } ?? false
-    }
+    private static var isKeyboard: Bool { Motion.isKeyboard }
 
     // MARK: 換選取
 

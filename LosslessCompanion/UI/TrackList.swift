@@ -136,22 +136,32 @@ struct TrackArtworkButton: View {
     var isDisabled = false
     let action: () -> Void
 
+    private enum Face: Equatable { case none, symbol, bars }
+
+    private var face: Face { isHovering && !isDisabled ? .symbol : isCurrent ? .bars : .none }
+
     var body: some View {
         Button(action: action) {
             ZStack {
                 ArtworkView(source: source, side: side)
-                if isCurrent || (isHovering && !isDisabled) {
-                    RoundedRectangle(cornerRadius: Theme.smallArtworkRadius, style: .continuous)
-                        .fill(.black.opacity(0.46))
-                    if isHovering {
+                ZStack {
+                    if face != .none {
+                        RoundedRectangle(cornerRadius: Theme.smallArtworkRadius, style: .continuous)
+                            .fill(.black.opacity(0.46))
+                            .transition(.opacity)
+                    }
+                    if face == .symbol {
                         Image(systemName: isCurrent && isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace))
+                            .animation(Motion.unlessKeyboard(Motion.release), value: isPlaying)
+                            .transition(.opacity)
                     }
-                    else {
-                        PlayingIndicator(isAnimating: isPlaying)
-                    }
+                    if face == .bars { PlayingIndicator(isAnimating: isPlaying).transition(.opacity) }
                 }
+                // 捲動時指標下一直換列，跟著淡入淡出會拖出一串
+                .animation(ScrollActivity.isScrolling ? nil : Motion.unlessKeyboard(Motion.hover), value: face)
             }
             .frame(width: side, height: side)
             .contentShape(Rectangle())
