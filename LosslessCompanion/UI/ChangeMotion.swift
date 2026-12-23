@@ -194,17 +194,25 @@ extension View {
     func emptyState() -> some View { frame(maxWidth: .infinity).fadesInOnAppear() }
 }
 
+/// 用狀態驅動。之前用 keyframeAnimator，換頁時有效，分段選擇底下的內容卻一格都沒淡（數值有跑，原因沒查到）。
+/// 改這裡時要拍下來量亮度，看程式與數值都看不出來
 private struct FadeOnChange<Key: Equatable>: ViewModifier {
     let key: Key
     let start: Double
+    @State private var settled: Key
+
+    init(key: Key, start: Double) {
+        self.key = key
+        self.start = start
+        _settled = State(initialValue: key)
+    }
 
     func body(content: Content) -> some View {
-        content.keyframeAnimator(initialValue: 1.0, trigger: key) { content, opacity in
-            content.opacity(opacity)
-        } keyframes: { _ in
-            MoveKeyframe(start)
-            LinearKeyframe(1, duration: Motion.contentTime, timingCurve: .easeOut)
-        }
+        let isSettled = settled == key
+        content
+            // 換掉的那一刻直接變淡，接著才淡入。動畫只給透明度，裡面的列不會跟著算
+            .animation(isSettled ? Motion.content : nil) { $0.opacity(isSettled ? 1 : start) }
+            .onChange(of: key) { settled = key }
     }
 }
 
