@@ -146,8 +146,9 @@ enum MotionFrames {
             try? await Task.sleep(for: .milliseconds(40))
             _ = renderer.cgImage
         }
-        let left = source.source.maxX - MorphPanelView.width - 28
-        let crop = CGRect(x: left.rounded(), y: 0, width: size.width - left.rounded(), height: 300)
+        let left = source.source.maxX - MorphPanelView.width - 32
+        // 右邊只留到音量之前：ImageRenderer 畫不出系統的滑桿
+        let crop = CGRect(x: left.rounded(), y: 0, width: (source.source.maxX + 16 - left).rounded(), height: 280)
         var report: [String: Any] = ["source": "\(source.source)", "size": "\(panels.size ?? .zero)"]
         for (name, spring, isOpening) in [("panel-open", Spring(duration: MorphPanelCenter.openingTime, bounce: 0), true),
                                           ("panel-close", Spring(duration: 0.22, bounce: 0), false)] {
