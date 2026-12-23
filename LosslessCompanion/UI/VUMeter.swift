@@ -73,6 +73,18 @@ final class VUBallistics {
     private var position: (Float, Float) = (0, 0)
     private var velocity: (Float, Float) = (0, 0)
     private var lastDate: Date?
+    /// 指針現在照哪一首的 0 VU 在畫
+    private(set) var zeroVU: Float?
+    private var song: AnyHashable?
+
+    /// 換了一首歌，0 VU 也跟著換：指針留在錶面上同一個位置，從那裡接下去，不會跳一下。同一首歌裡只記下來
+    func calibrate(to zeroVU: Float, song: AnyHashable) {
+        defer { (self.zeroVU, self.song) = (zeroVU, song) }
+        guard let old = self.zeroVU, song != self.song else { return }
+        let ratio = powf(10, (zeroVU - old) / 20)
+        position = (position.0 * ratio, position.1 * ratio)
+        velocity = (velocity.0 * ratio, velocity.1 * ratio)
+    }
 
     /// 回傳兩個聲道指針目前代表的線性振幅
     func step(to target: (left: Float, right: Float), at date: Date) -> (left: Float, right: Float) {
@@ -111,6 +123,17 @@ final class VUBallistics {
 enum VUSource {
     case profile(LoudnessProfile)
     case live
+    /// 這首的資料還沒備妥：指針落回原位等著，錶面留在原地
+    case waiting
+
+    /// 哪一首的校準。Apple Music 全部共用一份
+    var song: AnyHashable {
+        switch self {
+        case .profile(let profile): return profile.id
+        case .live: return "live"
+        case .waiting: return "waiting"
+        }
+    }
 }
 
 struct StereoVUMeter: View {
@@ -133,6 +156,7 @@ struct StereoVUMeter: View {
         switch source {
         case .profile(let profile): return profile.rms(at: position)
         case .live: return LiveLevelMeter.levels()
+        case .waiting: return (0, 0)
         }
     }
 
@@ -142,6 +166,7 @@ struct StereoVUMeter: View {
         case .profile(let profile): calibrated = VUScale.zeroVU(forReference: profile.referenceDBFS)
         // 固定基準時也照常更新估計，切回依歌曲校準時不必從頭估
         case .live: calibrated = LiveReference.shared.zeroVU(updatingWith: target, at: date, isPlaying: isPlaying)
+        case .waiting: calibrated = ballistics.zeroVU ?? VUScale.zeroVU(forReference: VUScale.defaultReferenceDBFS)
         }
         if case .fixed(let dBFS) = reference { return dBFS }
         return calibrated
@@ -150,8 +175,9 @@ struct StereoVUMeter: View {
     var body: some View {
         InterpolatedPlayback(keepsRunning: isSettling) { position, date, isPlaying in
             let target = target(at: position, isPlaying: isPlaying)
-            let smoothed = ballistics.step(to: target, at: date)
             let zero = zeroVU(target: target, date: date, isPlaying: isPlaying)
+            let _ = ballistics.calibrate(to: zero, song: source.song)
+            let smoothed = ballistics.step(to: target, at: date)
             HStack(spacing: Self.gap * scale) {
                 VUFace(vu: VUScale.vu(fromLinear: smoothed.left, zeroVU: zero), label: "L", referenceLabel: reference.faceLabel, scale: scale)
                 VUFace(vu: VUScale.vu(fromLinear: smoothed.right, zeroVU: zero), label: "R", referenceLabel: reference.faceLabel, scale: scale)

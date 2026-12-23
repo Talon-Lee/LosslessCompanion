@@ -381,7 +381,7 @@ struct MeterGlide: ViewModifier {
 }
 
 /// LCD 右側的 VU 錶。獨立成一個視圖，響度資料備妥時只有這裡重算。
-/// 本地歌曲先把位置留下來，資料備妥後才不會把文字擠開
+/// 從頭到尾是同一組錶：換歌、等資料、本地與 Apple Music 之間切換時錶面都留在原地，只有指針在動
 struct LCDVUSlot: View {
     var isWideEnough = true
     var scale: CGFloat = 1
@@ -394,24 +394,22 @@ struct LCDVUSlot: View {
 
     var body: some View {
         if isWideEnough, settings.showsVUMeter, let item = player.currentItem {
-            let profile = isLive(item) || item.route != .local ? nil : (item.local?.path).flatMap(loudness.profile(for:))
-            // 沒有錄音權限收不到聲音，就不顯示
-            let isShown = isLive(item) ? model.streamSampling != .noAudio : profile != nil
-            // 換歌時錶面留在原地，只有本來沒有資料時才淡入
+            let source = source(for: item)
             ZStack {
-                if let profile {
-                    StereoVUMeter(source: .profile(profile), scale: scale, reference: settings.vuReference).id(profile.id).transition(.identity)
-                }
-                else if isLive(item), isShown {
-                    StereoVUMeter(source: .live, scale: scale, reference: settings.vuReference).transition(.identity)
-                }
+                if let source { StereoVUMeter(source: source, scale: scale, reference: settings.vuReference).transition(.opacity) }
             }
-            .opacity(isShown ? 1 : 0)
-            .animation(Motion.unlessKeyboard(Motion.content), value: isShown)
+            .animation(Motion.unlessKeyboard(Motion.content), value: source != nil)
             .frame(width: StereoVUMeter.size.width * scale, height: StereoVUMeter.size.height * scale)
             .padding(.trailing, trailingPadding)
             .transition(.row)
         }
+    }
+
+    /// 不會有東西可以顯示就是 nil：沒有錄音權限收不到聲音，或檔案讀不出來
+    private func source(for item: QueueItem) -> VUSource? {
+        if isLive(item) { return model.streamSampling == .noAudio ? nil : .live }
+        guard item.route == .local, let path = item.local?.path, !loudness.hasFailed(path) else { return nil }
+        return loudness.profile(for: path).map(VUSource.profile) ?? .waiting
     }
 
     private func isLive(_ item: QueueItem) -> Bool {

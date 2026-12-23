@@ -14,7 +14,7 @@ import Foundation
 final class LoudnessStore: ObservableObject {
     static let shared = LoudnessStore()
 
-    /// 目前這首的路徑與資料。資料還沒備妥或分析失敗時 profile 是 nil
+    /// 目前這首的路徑與資料。資料還沒備妥或分析失敗時 profile 是 nil。比播放狀態晚一輪才更新，畫面用 `profile(for:)`
     @Published private(set) var currentPath: String?
     @Published private(set) var currentProfile: LoudnessProfile?
 
@@ -22,16 +22,19 @@ final class LoudnessStore: ObservableObject {
 
     private var memory = [String: LoudnessProfile]()
     private var recency = [String]()
-    private var failed = Set<String>()
+    @Published private var failed = Set<String>()
     private var chain: Task<Void, Never>?
     private var wanted = [String]()
     private var subscriptions = Set<AnyCancellable>()
 
-    /// 目前這首的資料；路徑對不上（例如剛換歌、新資料還沒到）就回傳 nil
+    /// 這首的資料，還沒備妥就是 nil。下一首通常已經先備好，剛換歌的那一格就拿得到，波形與 VU 錶不會空一下
     func profile(for path: String?) -> LoudnessProfile? {
-        guard let path, path == currentPath else { return nil }
-        return currentProfile
+        guard let path else { return nil }
+        return (path == currentPath ? currentProfile : nil) ?? memory[path]
     }
+
+    /// 讀不出來的檔案，不會有資料了
+    func hasFailed(_ path: String) -> Bool { failed.contains(path) }
 
     /// 訂閱播放狀態與設定，只在兩個顯示都關閉時不分析
     func attach(to player: PlaybackCoordinator, settings: AppSettings) {
