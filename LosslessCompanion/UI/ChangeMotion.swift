@@ -271,9 +271,11 @@ final class LateFlag {
 /// 封面上的轉圈，等了 0.2 秒還沒載入好才淡入
 struct LateSpinner: View {
     let isLoading: Bool
+    let isOnCover: Bool
     @State private var flag = LateFlag()
 
-    init(isLoading: Bool) {
+    init(isLoading: Bool, isOnCover: Bool = true) {
+        self.isOnCover = isOnCover
         #if DEBUG
         self.isLoading = isLoading || DebugFlags.shared.isLoading
         #else
@@ -286,8 +288,11 @@ struct LateSpinner: View {
             if flag.isOn {
                 // 封面可能很花，先壓暗一點才看得到
                 ZStack {
-                    Rectangle().fill(.black.opacity(0.4))
-                    ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
+                    if isOnCover {
+                        Rectangle().fill(.black.opacity(0.4))
+                        ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
+                    }
+                    else { ProgressView().controlSize(.small) }
                 }
                 .transition(.opacity)
             }

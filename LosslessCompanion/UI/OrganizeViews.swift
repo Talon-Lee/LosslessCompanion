@@ -114,6 +114,7 @@ private struct MusicFileWarning: View {
             Label("有 \(count) 個檔案也在 Apple Music 資料庫裡，改名或搬移後 Music 可能會找不到它們", systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
+                .transition(.row)
         }
     }
 }
@@ -165,7 +166,9 @@ struct OrganizeSheet: View {
         let rows = self.rows
         let moves = self.moves(rows)
         let tags = self.tags(rows)
-        let planError = self.planError(moves)
+        // 開始之後檔案一個一個改名，原來的計畫當然對不上了
+        let planError = progress == nil ? self.planError(moves) : nil
+        let notices = [errorMessage ?? planError ?? "", "\(model.musicFileCount(in: moves.map(\.from)) > 0)", "\(failures.count)", "\(source)"]
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 SheetHeader(title: String(localized: "整理檔案"), subtitle: request.title)
@@ -180,10 +183,15 @@ struct OrganizeSheet: View {
                     }
                 }
                 .padding(.vertical, 6)
+                // 列不跟著下面的提示一起移動
+                .transaction { $0.animation = nil }
             }
+            // 換資料來源時檔名整份換掉，用淡的
+            .fadesIn(on: source)
             Divider()
             footer(moves: moves, tags: tags, planError: planError)
         }
+        .animation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving), value: notices)
         .frame(width: 780, height: 620)
         .disabled(progress != nil)
         .onAppear {
@@ -215,10 +223,11 @@ struct OrganizeSheet: View {
                 ForEach(FileNameTemplate.allCases) { Text($0.label).tag($0) }
             }
             .fixedSize()
-            Spacer()
             Text(source == .appleMusic ? "\(matchedCount) / \(request.tracks.count) 首有 Apple Music 資料" : "用檔案標籤組成檔名")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .swaps(on: source, alignment: .trailing)
         }
         .onChange(of: source) { editedNames = [:] }
         .onChange(of: template) { editedNames = [:] }
@@ -232,8 +241,8 @@ struct OrganizeSheet: View {
                     if isOn { excluded.remove(row.id) }
                     else { excluded.insert(row.id) }
                 }))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
+                .toggleStyle(DrawnCheckboxStyle(showsLabel: false))
+                .padding(.top, 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.track.url.lastPathComponent)
                     .font(.system(size: 12))
@@ -257,6 +266,7 @@ struct OrganizeSheet: View {
                 }
             }
             .opacity(excluded.contains(row.id) ? 0.4 : 1)
+            .animation(Motion.unlessKeyboard(Motion.hover), value: excluded.contains(row.id))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
@@ -267,12 +277,15 @@ struct OrganizeSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             if source == .appleMusic {
                 Toggle("同時把 Apple Music 的資料寫入檔案標籤", isOn: $writesTags)
+                    .toggleStyle(DrawnCheckboxStyle())
                     .font(.system(size: 13))
+                    .transition(.row)
             }
             if let message = errorMessage ?? planError {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
+                    .transition(.row)
             }
             MusicFileWarning(paths: moves.map(\.from))
             if !failures.isEmpty {
@@ -283,18 +296,24 @@ struct OrganizeSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 70)
+                .transition(.row)
             }
             HStack {
-                if let progress {
-                    ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
-                        .frame(width: 180)
+                ZStack(alignment: .leading) {
+                    if let progress {
+                        ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+                            .frame(width: 180)
+                    }
+                    else {
+                        Text(summary(moves: moves, tags: tags))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.secondaryInk)
+                            .rewords(on: summary(moves: moves, tags: tags))
+                    }
                 }
-                else {
-                    Text(summary(moves: moves, tags: tags))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.secondaryInk)
-                }
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // 只有數字變時原地淡過去；句子多了或少了一段時整句換掉，長短不同的句子疊在一起看不清楚
+                .swaps(on: [progress != nil, moves.isEmpty, tags.isEmpty], alignment: .leading)
                 Button(failures.isEmpty ? "取消" : "關閉") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 DefaultActionButton("套用") { apply(moves: moves, tags: tags) }
@@ -319,12 +338,15 @@ struct OrganizeSheet: View {
         request.moves = moves
         request.tags = tags
         model.organize(request, progress: { done, total in progress = (done, total) }) { result in
-            progress = nil
             switch result {
+            case .success(let outcome) where outcome.failures.isEmpty:
+                // 進度留著：退場的途中不要再換回按下之前的說明
+                dismiss()
             case .success(let outcome):
-                if outcome.failures.isEmpty { dismiss() }
-                else { failures = outcome.failures }
+                progress = nil
+                failures = outcome.failures
             case .failure(let error):
+                progress = nil
                 errorMessage = error.localizedDescription
             }
         }
@@ -394,6 +416,7 @@ struct AlbumMergeSheet: View {
             Divider()
             footer
         }
+        .animation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving), value: notices)
         .frame(width: 620, height: 600)
         .disabled(isRunning)
         .onAppear { model.refreshMusicFiles() }
@@ -404,9 +427,7 @@ struct AlbumMergeSheet: View {
             if selected.remove(album.id) == nil { selected.insert(album.id) }
         } label: {
             HStack(spacing: 11) {
-                Image(systemName: selected.contains(album.id) ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(selected.contains(album.id) ? Theme.accent : Theme.secondaryInk.opacity(0.5))
+                DrawnCheck(isOn: selected.contains(album.id), isRound: true, side: 17)
                 ArtworkView(source: .local(album.representative), side: 38)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(album.title)
@@ -428,23 +449,35 @@ struct AlbumMergeSheet: View {
         .accessibilityAddTraits(selected.contains(album.id) ? .isSelected : [])
     }
 
+    /// 哪些提示正在顯示。出現與消失時展開收合，列表讓出位置
+    private var notices: [String] {
+        ["\(duplicates > 0 && !selected.isEmpty)", errorMessage ?? "",
+         "\(movesFiles && model.musicFileCount(in: chosen.flatMap(\.tracks).map(\.path)) > 0)"]
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("同時把檔案搬到這張專輯的資料夾", isOn: $movesFiles)
+                .toggleStyle(DrawnCheckboxStyle())
                 .font(.system(size: 13))
             Text(movesFiles ? "音軌或檔名重複時會放進 Disc 2 這類子資料夾，封面圖留在原處，不會刪除任何檔案。"
                             : "只改變 App 裡的顯示，檔案留在原位，隨時可以取消合併。")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: movesFiles, alignment: .leading)
             if duplicates > 0, !selected.isEmpty {
                 Label("有 \(duplicates) 首歌名重複，可能是同一張專輯的另一個版本，合併後會出現兩次", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
+                    .rewords(on: duplicates)
+                    .transition(.row)
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
+                    .transition(.row)
             }
             if movesFiles {
                 MusicFileWarning(paths: chosen.flatMap(\.tracks).map(\.path))
@@ -454,6 +487,7 @@ struct AlbumMergeSheet: View {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 DefaultActionButton("合併 \(selected.count) 張專輯", action: merge)
+                    .rewords(on: selected.count)
                     .disabled(selected.isEmpty || title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -487,9 +521,10 @@ struct ExportSheet: View {
         Group {
             if let job {
                 ExportPanel(job: job, request: request) { dismiss() }
+                    .fadesInOnAppear()
             }
             else {
-                ProgressView().controlSize(.small)
+                LateSpinner(isLoading: true, isOnCover: false)
                     .frame(maxWidth: .infinity, minHeight: 150)
             }
         }
@@ -525,32 +560,65 @@ private struct ExportPanel: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
-            status
-            HStack {
-                Spacer()
-                buttons
+            // 進度和按鍵在同一列，開始、做完與失敗都不會改變面板的高度
+            HStack(spacing: 12) {
+                status
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .swaps(on: stage, alignment: .leading)
+                HStack { buttons }
+                    .fixedSize()
+                    .swaps(on: buttonSet, alignment: .trailing)
             }
         }
         .padding(18)
     }
 
+    /// 進行中與做完是同一個環，中途不換掉，才能從環收成勾
+    private enum Stage: Hashable { case ready, progress, failed(String) }
+
+    private var stage: Stage {
+        switch job.state {
+        case .ready: return .ready
+        case .running, .finished: return .progress
+        case .failed(let reason): return .failed(reason)
+        }
+    }
+
+    private var buttonSet: Int {
+        switch job.state {
+        case .running: return 1
+        case .finished: return 2
+        case .ready, .failed: return 0
+        }
+    }
+
     @ViewBuilder
     private var status: some View {
-        switch job.state {
-        case .running:
-            ProgressView(value: job.fraction)
-        case .finished(let url):
-            Label(url.lastPathComponent, systemImage: "checkmark.circle.fill")
+        switch stage {
+        case .progress:
+            HStack(spacing: 8) {
+                ProgressCheck(fraction: job.fraction, isDone: finishedFile != nil)
+                Group {
+                    if let finishedFile { Text(finishedFile).lineLimit(1).truncationMode(.middle).help(finishedFile) }
+                    else { Text(job.fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
+                }
                 .font(.system(size: 13))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: finishedFile, alignment: .leading)
+            }
         case .failed(let reason):
             Label(reason, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
         case .ready:
-            EmptyView()
+            Color.clear.frame(height: 1)
         }
+    }
+
+    private var finishedFile: String? {
+        if case .finished(let url) = job.state { return url.lastPathComponent }
+        return nil
     }
 
     @ViewBuilder
@@ -570,6 +638,10 @@ private struct ExportPanel: View {
     }
 
     private func start() {
+        #if DEBUG
+        // 預覽用：不開儲存面板，直接寫到這裡
+        if let path = ProcessInfo.processInfo.environment["LC_PREVIEW_EXPORT"] { return job.start(destination: URL(fileURLWithPath: path)) }
+        #endif
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.zip]
         panel.nameFieldStringValue = FileNamer.fileName(stem: request.title, extension: "zip")
@@ -591,11 +663,13 @@ struct OrganizeBanner: View {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle")
                     .foregroundStyle(Theme.secondaryInk)
-                Text(errorMessage ?? "\(record.title)：\(record.summary)")
+                let message = errorMessage ?? "\(record.title)：\(record.summary)"
+                Text(message)
                     .font(.system(size: 13))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .swaps(on: message, alignment: .leading)
                 Button("復原") {
                     model.undo(record) { error in errorMessage = error?.localizedDescription }
                 }
@@ -608,7 +682,7 @@ struct OrganizeBanner: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(Theme.ink.opacity(0.05))
-            .transition(.opacity)
+            .transition(.row)
         }
     }
 }

@@ -207,6 +207,23 @@ final class DebugControl: NSObject {
             // folderlist add <資料夾> | remove <n>
             if arguments[0] == "add" { model.openFolderPlaylist(for: arguments.dropFirst().joined(separator: " ")) }
             else { model.removeFolderPlaylist(model.folderPlaylists.playlists[Int(arguments[1]) ?? 0]) }
+        case "sheet":
+            // sheet organize|merge|export <專輯的位置> | sheet pick <第幾首未匹配>：打開對話框
+            let index = Int(arguments.dropFirst().first ?? "") ?? 0
+            guard let album = model.albums.dropFirst(index).first ?? model.albums.first else { return }
+            switch arguments[0] {
+            case "organize": model.navigation.organizeRequest = OrganizeSheetRequest(title: album.title, tracks: album.tracks)
+            case "merge": model.navigation.mergeRequest = AlbumMergeSheetRequest(album: album)
+            case "export": model.navigation.exportRequest = ExportSheetRequest(title: album.title, albums: [album])
+            case "pick": model.playlists.library.dropFirst(index).first.map { model.navigation.matchLocal($0) }
+            case "notice": model.organizeNotice = model.organizer.history.first
+            case "close": NSApp.windows.first(where: \.canBecomeMain).map { window in window.sheets.forEach { window.endSheet($0) } }
+                model.navigation.organizeRequest = nil
+                model.navigation.mergeRequest = nil
+                model.navigation.exportRequest = nil
+                model.navigation.localMatchRequest = nil
+            default: break
+            }
         case "inboxfake":
             showFakeInbox(step: Int(arguments[0]) ?? 0)
         case "library":
@@ -516,8 +533,13 @@ final class DebugControl: NSObject {
 
     /// 把滑鼠事件直接送進視窗，不移動使用者的游標，用來確認標題列有沒有擋住底下的按鈕。
     /// App 不在前景時 (active=false) 這一下只算啟用視窗，按鈕有反應，點按手勢不會觸發
+    /// 開著對話框時是對話框，否則是主視窗
+    private var frontWindow: NSWindow? {
+        NSApp.windows.first(where: \.canBecomeMain).map { $0.sheets.last ?? $0 }
+    }
+
     private func click(x: Double, fromTop: Double) {
-        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        guard let window = frontWindow, let frame = window.contentView?.superview else { return }
         let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
         let hit = frame.hitTest(location).map { "\(type(of: $0))" } ?? "nil"
         post(.leftMouseDown, at: location, in: window)
@@ -668,7 +690,7 @@ final class DebugControl: NSObject {
 
     /// 動作是 flight、hover、press、page 等指令，用逗號隔開參數、用 + 連接，「wait,毫秒」是中間等多久。時間從第一個動作算起
     private func watch(_ script: String, milliseconds: Double, output: String) {
-        guard let window = NSApp.windows.first(where: \.canBecomeMain) else { return }
+        guard let window = frontWindow else { return }
         let number = UInt32(window.windowNumber)
         let began = CACurrentMediaTime() + 0.1
         isWatching = true

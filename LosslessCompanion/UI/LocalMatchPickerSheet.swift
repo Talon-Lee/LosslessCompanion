@@ -74,13 +74,14 @@ struct LocalMatchPickerSheet: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if let current { currentLine(current) }
+            if let current { currentLine(current).transition(.row) }
             searchRow
-            resultList
-            if let chosen { notice(chosen) }
+            resultList.fadesIn(on: mode)
+            if let chosen { notice(chosen).transition(.row) }
             Divider()
             footer
         }
+        .animation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving), value: [current?.track.path, chosen?.url.path])
         .frame(width: 680, height: 600)
         .task { await load() }
         .onChange(of: query) {
@@ -122,6 +123,14 @@ struct LocalMatchPickerSheet: View {
     // MARK: Finder
 
     private func chooseFile() {
+        #if DEBUG
+        // 預覽用：不開 Finder，直接當成選了這個檔案
+        if let path = ProcessInfo.processInfo.environment["LC_PREVIEW_CHOOSE"] {
+            let url = URL(fileURLWithPath: path)
+            chosen = ChosenFile(url: url, status: library.status(ofFile: url))
+            return
+        }
+        #endif
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -219,7 +228,7 @@ struct LocalMatchPickerSheet: View {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         else if results.isEmpty {
-            emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+            emptyState.frame(maxWidth: .infinity, maxHeight: .infinity).fadesInOnAppear()
         }
         else {
             let currentPath = current?.track.path
@@ -240,6 +249,7 @@ struct LocalMatchPickerSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
             }
+            .fadesInOnAppear()
         }
     }
 
@@ -274,6 +284,26 @@ struct LocalMatchPickerSheet: View {
 
     private func notice(_ file: ChosenFile) -> some View {
         HStack(spacing: 10) {
+            noticeText(file)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: "\(file.isWaiting) \(file.status)", alignment: .leading)
+            Button {
+                chosen = nil
+            } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(IconButtonStyle(side: 20))
+            .accessibilityLabel("關閉")
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Theme.ink.opacity(0.04))
+    }
+
+    /// 開始掃描、掃描完還是不能連結時換過去
+    private func noticeText(_ file: ChosenFile) -> some View {
+        HStack(spacing: 10) {
             if file.isWaiting {
                 ProgressView().controlSize(.small)
                 Text("正在掃描「\(file.url.lastPathComponent)」，完成後會自動連結")
@@ -297,18 +327,7 @@ struct LocalMatchPickerSheet: View {
                 case .playable, .unplayable: EmptyView()
                 }
             }
-            Button {
-                chosen = nil
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(IconButtonStyle(side: 20))
-            .accessibilityLabel("關閉")
         }
-        .font(.system(size: 12))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Theme.ink.opacity(0.04))
     }
 
     private func explanation(_ status: LocalLibrary.FileStatus) -> String {

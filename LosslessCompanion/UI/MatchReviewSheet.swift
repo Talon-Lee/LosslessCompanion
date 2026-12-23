@@ -23,6 +23,8 @@ struct MatchReviewSheet: View {
     @State private var position = 0
     @State private var query = ""
     @State private var isConfirmingBulkLink = false
+    /// 下一首從右邊來，上一首從左邊來
+    @State private var direction = SwapDirection()
 
     private var track: LibraryTrack { request.tracks[position] }
 
@@ -36,11 +38,13 @@ struct MatchReviewSheet: View {
     }
 
     var body: some View {
+        let _ = direction.follow(position)
         VStack(spacing: 0) {
             header
             Divider()
             searchField
-            candidateList
+            // 候選跟著曲目一起換；打字搜尋時直接換
+            candidateList.swaps(on: position, direction: direction)
             Divider()
             footer
         }
@@ -49,7 +53,7 @@ struct MatchReviewSheet: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            ArtworkView(source: .local(track), side: 72, radius: Theme.artworkRadius)
+            ArtworkView(source: .local(track), side: 72, radius: Theme.artworkRadius, crossfades: true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("本地音檔")
                     .font(.system(size: 11, weight: .medium))
@@ -67,10 +71,12 @@ struct MatchReviewSheet: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .swaps(on: position, direction: direction, alignment: .leading)
             Text("第 \(position + 1) / \(request.tracks.count) 首")
                 .font(.system(size: 12))
-                .monospacedDigit()
+                .rewords(on: position)
+                .fixedSize()
                 .foregroundStyle(Theme.secondaryInk)
         }
         .padding(16)

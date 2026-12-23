@@ -129,26 +129,23 @@ struct RootView: View {
                               detail: isFullScreen ? nil : detail,
                               showsSidebar: isFullScreen ? showsSidebar : nil)
                 Divider()
-                StallBanner()
-                FolderAccessBanner()
-                OrganizeBanner()
-                PageStack()
-                    // 頁面再窄也不能撐開視窗：撐開時側欄和待播清單會一起被推出視窗外
-                    .frame(minWidth: 0, maxWidth: .infinity)
-                    .clipped()
-                    .inspector(isPresented: $navigation.showsQueue) {
-                        QueueView()
-                            .themedBackground()
-                            .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
-                    }
-                    // 減少動態效果時面板直接出現，不滑
-                    .transaction(value: navigation.showsQueue) { if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { $0.disablesAnimations = true } }
-                    // 面板出現的途中會比視窗寬，整個視窗（連側欄和播放列）會被推向左邊再彈回來。
-                    // 寬度固定用分到的，靠左對齊：頁面留在原地，面板從右緣進來。不能再加 clipped，頁面會鑽到側欄底下
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                BannerStack {
+                    PageStack()
+                        // 頁面再窄也不能撐開視窗：撐開時側欄和待播清單會一起被推出視窗外
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .clipped()
+                        .inspector(isPresented: $navigation.showsQueue) {
+                            QueueView()
+                                .themedBackground()
+                                .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
+                        }
+                        // 減少動態效果時面板直接出現，不滑
+                        .transaction(value: navigation.showsQueue) { if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { $0.disablesAnimations = true } }
+                        // 面板出現的途中會比視窗寬，整個視窗（連側欄和播放列）會被推向左邊再彈回來。
+                        // 寬度固定用分到的，靠左對齊：頁面留在原地，面板從右緣進來。不能再加 clipped，頁面會鑽到側欄底下
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
             }
-            // 提示列淡入，底下的頁面平順讓開
-            .animation(Motion.moving(Motion.page), value: BannerState(model))
             // 側欄進來的途中這一欄有一部分在視窗外，內容只排在看得到的寬度裡，右邊的按鍵與待播清單才不會被推出去
             .modifier(FitsWindow(detail: detail))
             .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
@@ -350,6 +347,23 @@ struct BackButton: View {
     }
 }
 
+/// 提示列淡入，底下的頁面平順讓開。
+/// 要自己觀察 model：分欄的內容在另一個 host 裡，動畫寫在 RootView 的話，提示列先換好、動畫才到，就會直接跳出來
+private struct BannerStack<Page: View>: View {
+    @EnvironmentObject private var model: AppModel
+    @ViewBuilder let page: Page
+
+    var body: some View {
+        VStack(spacing: 0) {
+            StallBanner()
+            FolderAccessBanner()
+            OrganizeBanner()
+            page
+        }
+        .animation(Motion.moving(Motion.page), value: BannerState(model))
+    }
+}
+
 /// 目前有哪些提示列，改變時才做動畫
 private struct BannerState: Equatable {
     let isStalled: Bool
@@ -406,7 +420,7 @@ struct FolderAccessBanner: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Theme.ink.opacity(0.05))
-            .transition(.opacity)
+            .transition(.row)
         }
     }
 }
@@ -433,7 +447,7 @@ struct StallBanner: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Theme.ink.opacity(0.05))
-            .transition(.opacity)
+            .transition(.row)
         }
     }
 }

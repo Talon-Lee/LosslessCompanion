@@ -271,7 +271,7 @@ struct FormatFilterMenu: View {
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 6) {
                 ForEach(values, id: \.self) { value in
                     Toggle(title(value), isOn: isSelected(value, in: selection))
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(DrawnCheckboxStyle())
                         .font(.system(size: 12))
                 }
             }
