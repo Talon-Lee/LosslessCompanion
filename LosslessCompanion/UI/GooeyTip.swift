@@ -494,7 +494,12 @@ final class TipCenter {
         scene.isAbove = placement.isAbove
         scene.style = anchor.style
         if let last = scene.labels.indices.last { scene.labels[last].text = anchor.text }
-        withAnimation(reducesMotion ? nil : Self.glide) { self.scene = scene }
+        // 這裡是從 onChange 進來的。在那裡面開始動畫，畫面會漏掉同一輪的其他變化，所以等到下一輪
+        let generation = generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == generation, self.scene != nil else { return }
+            withAnimation(self.reducesMotion ? nil : Self.glide) { self.scene = scene }
+        }
     }
 
     func remove(_ id: UUID) {

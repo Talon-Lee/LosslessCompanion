@@ -87,12 +87,23 @@ struct ControlSurface<S: Shape>: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.isTipLifted) private var isLifted
     @Environment(\.liftedStyle) private var liftedStyle
+    @Environment(\.hoverGroup) private var group
     @State private var isHovering = false
+    @State private var id = UUID()
+    @State private var frame = CGRect.zero
 
     private var level: Double {
+        // 提示出來時共用的底色是不透明的一整塊，上面不再疊
+        if group != nil, isLifted, !isPressed { return 0 }
         guard isEnabled else { return resting }
+        // 按下的顏色由按鍵自己畫，共用的底色還沒滑到也一樣深
         if isPressed { return resting + 0.1 }
+        if group != nil { return resting }
         return isHovering ? resting + 0.06 : resting
+    }
+
+    private var member: HoverGroup.Member {
+        HoverGroup.Member(frame: frame, isHovering: isHovering && isEnabled, isLifted: isLifted, isPressed: isPressed && isEnabled)
     }
 
     func body(content: Content) -> some View {
@@ -109,13 +120,15 @@ struct ControlSurface<S: Shape>: ViewModifier {
                         // 提示從這裡拉出來時，按鍵、頸部與提示要是同一個顏色
                         shape
                             .fill((liftedStyle ?? .standard).fill)
-                            .opacity(isLifted && !isPressed ? 1 : 0)
+                            .opacity(isLifted && !isPressed && group == nil ? 1 : 0)
                             .animation(isPressed ? nil : Motion.hover, value: isLifted)
                     }
             }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(HoverGroup.space)) } action: { if group != nil { frame = $0 } }
             .padding(hitOutset)
             .contentShape(shape)
             .tracksHover($isHovering)
+            .onChange(of: member) { group?.update(id, member) }
     }
 }
 
@@ -185,9 +198,11 @@ struct IconButtonStyle: ButtonStyle {
     var side = minimumHitSide
     /// 開著的開關、浮在封面色塊上的按鈕平常就有底色
     var resting = 0.0
+    /// 按住時圖示往哪邊推、推多少。上一首往左、下一首往右
+    var nudge: CGFloat = 0
 
     func makeBody(configuration: Configuration) -> some View {
-        IconButtonBody(configuration: configuration, side: side, resting: resting)
+        IconButtonBody(configuration: configuration, side: side, resting: resting, nudge: nudge)
     }
 }
 
@@ -195,12 +210,16 @@ private struct IconButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let side: CGFloat
     let resting: Double
+    let nudge: CGFloat
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         configuration.label
             .opacity(isEnabled ? 1 : 0.35)
+            .offset(x: configuration.isPressed && !reduceMotion ? nudge : 0)
+            .animation(configuration.isPressed ? nil : Motion.release, value: configuration.isPressed)
             .frame(width: side, height: side)
             .modifier(ControlSurface(shape: Circle(), resting: resting, isPressed: configuration.isPressed,
                                      hitOutset: max(0, IconButtonStyle.minimumHitSide - side) / 2))

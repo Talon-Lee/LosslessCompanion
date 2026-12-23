@@ -114,7 +114,7 @@ struct TransportControls: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 15))
             }
-            .buttonStyle(IconButtonStyle(side: 32))
+            .buttonStyle(IconButtonStyle(side: 32, nudge: -1.5))
             .accessibilityLabel("上一首")
             .disabled(isIdle)
             .barTip("上一首", shortcut: "⌘←")
@@ -127,11 +127,12 @@ struct TransportControls: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 15))
             }
-            .buttonStyle(IconButtonStyle(side: 32))
+            .buttonStyle(IconButtonStyle(side: 32, nudge: 1.5))
             .accessibilityLabel("下一首")
             .disabled(!player.canGoNext)
             .barTip("下一首", shortcut: "⌘→")
         }
+        .sharesHoverSurface()
     }
 }
 
@@ -174,10 +175,11 @@ struct RepeatButton: View {
 
     var body: some View {
         Button {
-            player.cycleRepeatMode()
+            withAnimation(Motion.moving(Motion.release)) { player.cycleRepeatMode() }
         } label: {
             Image(systemName: player.repeatMode.symbol)
                 .font(.system(size: symbolSize))
+                .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
         }
         .buttonStyle(IconButtonStyle(side: side, resting: isOn ? 0.08 : 0))
@@ -689,6 +691,9 @@ struct VolumeControl: View {
             // 圖示寬度會變，固定欄寬並靠左，滑桿才不會跟著動
             Image(systemName: symbol)
                 .font(.system(size: 11))
+                .contentTransition(.symbolEffect(.replace))
+                // 只在用手拖的時候換得柔和，從 Music 那邊改音量時直接換
+                .animation(isAdjusting ? Motion.moving(Motion.release) : nil, value: symbol)
                 .foregroundStyle(Theme.secondaryInk)
                 .frame(width: 20, alignment: isExclusive ? .center : .leading)
             Slider(value: Binding(get: { isExclusive ? 100 : volume.value }, set: { volume.set($0) }), in: 0...100) {

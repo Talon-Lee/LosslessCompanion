@@ -235,6 +235,11 @@ final class DebugControl: NSObject {
             // frames <名稱> <資料夾>：把動畫逐格存圖
             MainActor.assumeIsolated { MotionFrames.render(arguments[0], to: arguments[1]) { [weak self] in self?.reply($0) } }
             return
+        case "sweep":
+            // sweep <x0> <x1> <y> <毫秒> <資料夾>
+            sweep(from: Double(arguments[0]) ?? 0, to: Double(arguments[1]) ?? 0, fromTop: Double(arguments[2]) ?? 0,
+                  milliseconds: Double(arguments[3]) ?? 100, output: arguments[4])
+            return
         case "frametime":
             // frametime start 開始計時，frametime stop 回報主執行緒兩次畫面更新之間最長隔了多久
             reply(frameTimer.run(arguments.first ?? "stop"))
@@ -417,7 +422,12 @@ final class DebugControl: NSObject {
     /// 直接通知追蹤區域的擁有者，不移動使用者的游標。和真的滑鼠一樣，進入與離開各只通知一次：
     /// SwiftUI 沒收到進入就不理會移動，重複收到進入則會忘記前一個滑過的元件
     private func hover(x: Double, fromTop: Double) {
-        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        let owners = moveHover(x: x, fromTop: fromTop)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.reply(["owners": owners]) }
+    }
+
+    private func moveHover(x: Double, fromTop: Double) -> [String] {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return [] }
         let location = NSPoint(x: x, y: frame.bounds.height - fromTop)
         let time = ProcessInfo.processInfo.systemUptime
         func crossing(_ kind: NSEvent.EventType, _ area: NSTrackingArea) -> NSEvent? {
@@ -426,7 +436,7 @@ final class DebugControl: NSObject {
                                    userData: nil)
         }
         guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: time,
-                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return }
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return [] }
         var owners = [String]()
         func visit(_ view: NSView) {
             for area in view.trackingAreas where area.options.contains([.mouseMoved, .mouseEnteredAndExited]) {
@@ -448,7 +458,31 @@ final class DebugControl: NSObject {
             view.subviews.forEach(visit)
         }
         visit(frame)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.reply(["owners": owners]) }
+        return owners
+    }
+
+    /// 指標從 x0 等速滑到 x1，同時每一格拍下視窗，看滑過的底色跟不跟得上
+    private var sweepTimer: Timer?
+
+    private func sweep(from start: Double, to end: Double, fromTop: Double, milliseconds: Double, output: String) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain) else { return }
+        let began = CACurrentMediaTime()
+        var shots = [(time: Int, x: Int, image: NSBitmapImageRep)]()
+        sweepTimer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { return }
+            let elapsed = (CACurrentMediaTime() - began) * 1000
+            let x = start + (end - start) * min(1, elapsed / milliseconds)
+            // 先拍現在的樣子，再移動指標，圖上標的就是這一格的指標位置
+            if let image = Self.capture(window) { shots.append((Int(elapsed), Int(x), image)) }
+            _ = self.moveHover(x: x, fromTop: fromTop)
+            guard elapsed > milliseconds + 260 else { return }
+            timer.invalidate()
+            for (index, shot) in shots.enumerated() {
+                try? shot.image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output + String(format: "/%04d.png", index + 1)))
+            }
+            self.reply(["times": shots.map { "\($0.time)ms x=\($0.x)" }])
+        }
+        sweepTimer.map { RunLoop.main.add($0, forMode: .common) }
     }
 
     /// 送一個按鍵，回報之前的焦點在哪裡，用來確認空白鍵和方向鍵會到對的地方

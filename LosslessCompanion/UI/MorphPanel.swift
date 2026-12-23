@@ -218,7 +218,6 @@ struct MorphButton<Label: View, Content: View>: View {
     @Environment(\.liftedStyle) private var style
     @State private var id = UUID()
     @State private var frame = CGRect.zero
-    @State private var residue = 0.0
 
     private var isShown: Bool { center?.panel?.id == id }
 
@@ -234,13 +233,9 @@ struct MorphButton<Label: View, Content: View>: View {
         .background {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill((style ?? .standard).fill)
-                .opacity(residue)
-        }
-        .onChange(of: isShown) {
-            // 收回來的那一刻，面板的底色留在這裡淡掉
-            guard !isShown, center?.opacity == 1 else { return }
-            residue = 1
-            withAnimation(Motion.hover) { residue = 0 }
+                // 面板展開著時不畫，圓角不同會露出來；收回來的那一刻留在這裡淡掉
+                .opacity(isShown && center?.isOpen == false && center?.opacity == 1 ? 1 : 0)
+                .animation(isShown ? nil : Motion.hover, value: isShown)
         }
         .onChange(of: frame) {
             center?.update(id, source: frame, style: style ?? .standard)

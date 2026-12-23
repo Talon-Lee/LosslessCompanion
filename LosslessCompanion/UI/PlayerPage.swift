@@ -220,14 +220,15 @@ private struct PlayerTransport: View {
     var body: some View {
         HStack(spacing: 14) {
             Spacer()
-            control("backward.fill", label: String(localized: "上一首"), size: 20) { player.previous() }
+            control("backward.fill", label: String(localized: "上一首"), size: 20, nudge: -2) { player.previous() }
                 .barTip("上一首", shortcut: "⌘←", distance: Self.tipDistance)
             PlayPauseButton(side: 58, symbolSize: 24, weight: .semibold, resting: 0.1, tipDistance: Self.tipDistance)
-            control("forward.fill", label: String(localized: "下一首"), size: 20) { player.next() }
+            control("forward.fill", label: String(localized: "下一首"), size: 20, nudge: 2) { player.next() }
                 .disabled(!player.canGoNext)
                 .barTip("下一首", shortcut: "⌘→", distance: Self.tipDistance)
             Spacer()
         }
+        .sharesHoverSurface()
         .overlay(alignment: .leading) {
             RepeatButton(side: 36, symbolSize: 14, tipDistance: Self.tipDistance)
         }
@@ -238,12 +239,13 @@ private struct PlayerTransport: View {
         }
     }
 
-    private func control(_ symbol: String, label: String, size: CGFloat, side: CGFloat = 44, action: @escaping () -> Void) -> some View {
+    private func control(_ symbol: String, label: String, size: CGFloat, side: CGFloat = 44, nudge: CGFloat = 0,
+                         action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size))
         }
-        .buttonStyle(IconButtonStyle(side: side))
+        .buttonStyle(IconButtonStyle(side: side, nudge: nudge))
         .accessibilityLabel(label)
     }
 }
