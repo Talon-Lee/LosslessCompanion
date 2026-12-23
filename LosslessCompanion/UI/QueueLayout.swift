@@ -139,17 +139,25 @@ struct QueueLayout: Equatable {
         return max(rows, currentTop + viewport)
     }
 
-    /// 捲到 top 時要畫的部分，上下多留幾列，捲動與換歌時才不會露出空白
-    func elements(from top: CGFloat, serials: [Int], overscan: Int = 8) -> [Element] {
-        let count = sections.upcoming.upperBound
-        // 標題最多三個，寬鬆地算，多畫幾列沒有關係
-        let first = max(0, Int((top - Self.headingHeight * 3) / Self.rowHeight) - overscan)
-        let last = min(count, Int(((top + viewport) / Self.rowHeight).rounded(.up)) + overscan)
+    /// 捲到哪裡以幾點為單位，捲不到一段就不必重算
+    static let step = rowHeight * 4
+
+    /// 上下固定多畫這麼遠，換到下一首時不必再多畫
+    static let slack = rowHeight * 2
+
+    static func snapped(_ offset: CGFloat) -> CGFloat { (offset / step).rounded(.down) * step }
+
+    /// 捲到 top（已經取整）時要畫的部分。reach 是上下還要多畫多遠：清單正在捲過去時，走過的那一段也要在
+    func elements(from top: CGFloat, serials: [Int], reach: CGFloat = 0) -> [Element] {
+        let count = sections.upcoming.upperBound, start = top - Self.slack - reach, end = top + Self.step + viewport + reach
+        // 標題最多三個，寬鬆地算，多畫兩列沒有關係
+        let first = max(0, Int((start - Self.headingHeight * 3) / Self.rowHeight))
+        let last = min(count, max(0, Int((end / Self.rowHeight).rounded(.up))))
         var elements = [Element]()
         func add(_ heading: Heading, _ range: Range<Int>) {
             guard !range.isEmpty else { return }
-            let y = y(of: heading), margin = CGFloat(overscan) * Self.rowHeight
-            if y > top - margin, y < top + viewport + margin { elements.append(.heading(heading)) }
+            let y = y(of: heading)
+            if y > start, y < end { elements.append(.heading(heading)) }
             guard first < last else { return }
             for index in range.clamped(to: first..<last) { elements.append(.row(index: index, serial: serials[index])) }
         }

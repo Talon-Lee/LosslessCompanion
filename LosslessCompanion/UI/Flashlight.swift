@@ -150,6 +150,7 @@ final class LightStage: NSView {
     private(set) var rim = Glide(CGFloat(0))
     private(set) var shown = Glide(CGFloat(0))
     var isShown: Bool { shown.target > 0 }
+    private var isCarried = false
 
     private let trail = CAGradientLayer()
     private let hover = CALayer()
@@ -253,8 +254,9 @@ final class LightStage: NSView {
         render()
     }
 
-    /// 從現在的地方滑過去
-    func slide(to target: CGRect, now: CFTimeInterval = CACurrentMediaTime()) {
+    /// 從現在的地方滑過去。isCarried：底色跟著清單一起捲，走動由清單做，這裡只管光落後多少
+    func slide(to target: CGRect, isCarried: Bool = false, now: CFTimeInterval = CACurrentMediaTime()) {
+        self.isCarried = isCarried
         rect.head(to: target, over: LightMotion.pill, now: now)
         glow.head(to: focus(of: target), over: LightMotion.light, after: LightMotion.lightDelay, now: now)
         rim.head(to: target.midY, over: LightMotion.edge, now: now)
@@ -352,7 +354,12 @@ final class LightStage: NSView {
     }
 
     func sample(at time: CFTimeInterval) -> Sample {
-        let pill = rect.value(at: time), glow = self.glow.value(at: time), shown = min(1, max(0, self.shown.value(at: time)))
+        var pill = rect.value(at: time), glow = self.glow.value(at: time)
+        if isCarried {
+            glow.y += rect.target.minY - pill.minY
+            pill.origin.y = rect.target.minY
+        }
+        let shown = min(1, max(0, self.shown.value(at: time)))
         let home = focus(of: pill)
         let distance = hypot(glow.x - home.x, glow.y - home.y)
         return Sample(pill: pill, spill: CGPoint(x: glow.x - pill.minX, y: glow.y - pill.minY), glow: glow, shown: shown,
@@ -489,6 +496,8 @@ final class LightStage: NSView {
                     slide.toValue = NSValue(point: spot.frame.origin)
                     slide.duration = HoverGroup.glideTime
                     slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+                    // 和選取的底色一樣，不加的話會先閃到終點
+                    slide.fillMode = .backwards
                     hover.add(slide, forKey: "position")
                 }
             }
@@ -826,7 +835,7 @@ struct LightSpot: NSViewRepresentable {
 
 /// 位置自己算好的清單（待播清單）用這個：直接說底色該去哪裡、怎麼去
 final class RowLight {
-    /// carry：那一列自己被挪動，底色和光跟著，滑到一半的繼續滑
+    /// slide 與 carry 的走動都由清單做，才會和列用同一個時鐘。slide 的光會落後，carry 是那一列自己被挪動，光也跟著
     enum Move { case jump, slide, fade, carry }
 
     private weak var stage: LightStage?
@@ -843,19 +852,16 @@ final class RowLight {
         self.frame = frame
         guard let stage else { return }
         guard let frame else { return stage.hide(fades: true) }
-        let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         switch move {
         case .carry: stage.isShown ? stage.carry(to: frame) : stage.jump(to: frame)
         case .jump: stage.jump(to: frame)
         case .fade: stage.fade(to: frame)
-        case .slide:
-            // 列的動畫從下一次畫面更新才開始，底色也等到那時候：換歌時主執行緒忙，早出發的那幾格看不到
-            DispatchQueue.main.async { [weak self] in
-                guard self?.frame == frame else { return }
-                stage.isShown && !reduces ? stage.slide(to: frame) : stage.fade(to: frame)
-            }
+        case .slide: canSlide ? stage.slide(to: frame, isCarried: true) : stage.fade(to: frame)
         }
     }
+
+    /// 看得到底色才滑得過去
+    var canSlide: Bool { stage?.isShown == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// 清單變寬變窄
     func resize(to width: CGFloat) {

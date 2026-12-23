@@ -721,6 +721,7 @@ final class DebugControl: NSObject {
         guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
         let start = NSPoint(x: x, y: frame.bounds.height - fromTop)
         let steps = 10
+        frame.hitTest(start).map(takeFirstClick)
         post(.leftMouseDown, at: start, in: window)
         for step in 1...steps {
             let offset = distance * Double(step) / Double(steps)
@@ -738,14 +739,18 @@ final class DebugControl: NSObject {
         }
     }
 
+    /// App 不在前景時第一下只算啟用視窗。測試不該搶走使用者的前景，所以讓這個 view 收第一下，其餘照平常的路徑走
+    private func takeFirstClick(_ view: NSView) {
+        let accepts: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+        class_replaceMethod(type(of: view), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(accepts), "B@:@")
+    }
+
     private func scrub(x: Double, fromTop: Double, by distance: Double, vertically drop: Double, ending: String) {
         guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
         let start = NSPoint(x: x, y: frame.bounds.height - fromTop), origin = window.frame.origin
         let view = frame.hitTest(start), hit = view.map { "\(type(of: $0))" } ?? "nil"
-        // App 不在前景時第一下只算啟用視窗。測試不該搶走使用者的前景，所以讓這個 view 收第一下，其餘照平常的路徑走
         if let view {
-            let accepts: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
-            class_replaceMethod(type(of: view), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(accepts), "B@:@")
+            takeFirstClick(view)
         }
         let steps = 10
         var trail = [Double]()
