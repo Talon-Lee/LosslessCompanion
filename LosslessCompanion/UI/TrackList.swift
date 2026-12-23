@@ -109,10 +109,15 @@ struct TrackListHeader: View {
                 HStack(spacing: 3) {
                     Text(title)
                     if sort.wrappedValue.key == key {
-                        Image(systemName: sort.wrappedValue.ascending ? "chevron.up" : "chevron.down")
+                        // 再按一次是反過來，箭頭轉半圈；列表直接換
+                        Image(systemName: "chevron.up")
                             .font(.system(size: 8, weight: .bold))
+                            .rotationEffect(.degrees(sort.wrappedValue.ascending ? 0 : 180))
+                            .animation(Motion.unlessKeyboard(Motion.turn).flatMap(Motion.moving), value: sort.wrappedValue.ascending)
+                            .transition(.opacity)
                     }
                 }
+                .animation(Motion.unlessKeyboard(Motion.hover), value: sort.wrappedValue.key == key)
             }
             .buttonStyle(ColumnHeaderButtonStyle(isActive: sort.wrappedValue.key == key, alignment: alignment))
             .accessibilityLabel("依\(title)排序")
@@ -348,6 +353,7 @@ struct TrackListView<Menu: View>: View {
                     }
                     .background { if isSelected { ScrollIntoView(isEnabled: followsSelection) } }
                     .contextMenu { menu(row) }
+                    .transition(.row)
                 }
             }
             .focusable()

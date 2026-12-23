@@ -198,6 +198,17 @@ final class DebugControl: NSObject {
             model.library.setFolders(model.library.folders + [arguments[0]])
         case "removefolder":
             model.library.setFolders(model.library.folders.filter { $0 != arguments[0] })
+        case "mark", "unmark":
+            // mark <n>：把前 n 首未匹配的歌標記為僅本地；unmark <n> 復原。只寫這份測試資料夾的紀錄
+            let count = Int(arguments[0]) ?? 1
+            if command == "mark" { model.review.markLocalOnly(Array(model.index.unmatchedTracks.prefix(count))) }
+            else { model.review.undo(Array(model.index.localOnlyTracks.prefix(count).map(\.path))) }
+        case "folderlist":
+            // folderlist add <資料夾> | remove <n>
+            if arguments[0] == "add" { model.openFolderPlaylist(for: arguments.dropFirst().joined(separator: " ")) }
+            else { model.removeFolderPlaylist(model.folderPlaylists.playlists[Int(arguments[1]) ?? 0]) }
+        case "inboxfake":
+            showFakeInbox(step: Int(arguments[0]) ?? 0)
         case "library":
             reply(["folders": model.library.folders, "tracks": model.library.tracks.count, "scanning": model.library.isScanning,
                    "counts": model.library.folders.map { model.library.trackCount(in: $0) }])
@@ -968,6 +979,22 @@ final class DebugControl: NSObject {
                 "titleVisibility": window.titleVisibility.rawValue,
                 "toolbar": window.toolbar != nil,
                 "toolbarVisible": window.toolbar?.isVisible ?? false]
+    }
+
+    /// 假的收件匣，一步一步走：0 兩首處理中、一首要確認；1 換下一個步驟；2 一首處理好了；3 要確認的也歸檔了
+    private func showFakeInbox(step: Int) {
+        func item(_ name: String, _ status: InboxModel.Item.Status) -> InboxModel.Item {
+            InboxModel.Item(path: "/preview/收件匣/\(name)", status: status, plan: nil, note: "已轉成 FLAC，和原檔逐樣本相同", size: 1, modified: 0)
+        }
+        func entry(_ index: Int, _ name: String) -> InboxModel.LogEntry {
+            InboxModel.LogEntry(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000\(index)")!, date: .now.addingTimeInterval(-3600),
+                                name: name, destination: "/preview/日文/\(name)", note: nil)
+        }
+        var items = [item("a.m4a", .working(step == 0 ? "轉成 FLAC" : "比對 Apple Music")), item("b.flac", .waiting), item("c.flac", .review), item("d.flac", .failed("無法讀取檔案"))]
+        var log = [entry(1, "x.flac"), entry(2, "y.flac")]
+        if step >= 2 { log.insert(entry(3, "a.flac"), at: 0); items.removeFirst() }
+        if step >= 3 { log.insert(entry(4, "c.flac"), at: 0); items.removeAll { $0.name == "c.flac" } }
+        model.inbox.debugShow(items: items, log: log)
     }
 
     private func open(page: String, argument: String) {

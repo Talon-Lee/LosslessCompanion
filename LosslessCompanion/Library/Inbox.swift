@@ -97,6 +97,11 @@ final class InboxModel: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// 只給畫面檢查用：換成假的內容，不碰任何檔案
+    func debugShow(items: [Item], log: [LogEntry]) { (self.items, self.log) = (items, log) }
+    #endif
+
     var root: URL? { rootPath().map { URL(fileURLWithPath: $0, isDirectory: true) } }
     var folder: URL? { root?.appendingPathComponent(Self.folderName, isDirectory: true) }
 

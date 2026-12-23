@@ -19,6 +19,9 @@ extension Motion {
     /// 列出現或離開，旁邊的讓開或補上
     static let reveal = Animation.easeOut(duration: 0.18)
 
+    /// 排序箭頭轉半圈
+    static let turn = Animation.easeOut(duration: 0.16)
+
     /// 剛發生的事是不是從鍵盤來的，包括選單的快捷鍵。鍵盤一天上百次，直接到位。
     /// 換歌、同步這些事可能過了很久才發生，那時最後一個事件還是舊的，不能算
     static var isKeyboard: Bool {
@@ -86,7 +89,7 @@ extension AnyTransition {
     }
 
     /// 一列出現或離開。放在會動的容器裡，旁邊的列同時讓開或補上：位置讓出來才淡入，離開的先淡掉
-    static var row: AnyTransition { .asymmetric(insertion: fade(0.4...1), removal: fade(0.5...1)) }
+    static var row: AnyTransition { .asymmetric(insertion: fade(0.4...1), removal: fade(0.65...1)) }
 
     /// 新的圖蓋在舊的上面淡入，舊的等它差不多蓋滿才走，中途不會透出底色
     fileprivate static var cover: AnyTransition { .asymmetric(insertion: fade(0...1), removal: fade(0...0.4)) }
@@ -103,10 +106,19 @@ extension View {
         SwapOnChange(content: self, key: key, direction: direction, alignment: alignment)
     }
 
-    /// 數字用滾動的方式換。第一次出現不動
+    /// 數字用滾動的方式換。第一次出現不動。只給單獨的數字與很短的標籤：
+    /// 句子裡的數字一滾，後面沒變的字也會跟著模糊，句子用 `rewords(on:)`
     func rollsNumber<Value: Equatable>(_ value: Value) -> some View {
         contentTransition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .opacity : .numericText())
             .animation(Motion.unlessKeyboard(Motion.swap), value: value)
+    }
+}
+
+extension View {
+    /// 句子裡只有幾個字變了：原地淡過去，沒變的字看起來沒動
+    func rewords<Value: Equatable>(on value: Value) -> some View {
+        // 等寬數字：後面的字不會因為數字寬窄不同而移動
+        monospacedDigit().contentTransition(.opacity).animation(Motion.unlessKeyboard(Motion.swap), value: value)
     }
 }
 
@@ -125,6 +137,44 @@ private struct SwapOnChange<Content: View, Key: Hashable>: View {
                 .transition(.swap(direction))
         }
         .animation(Motion.unlessKeyboard(Motion.swap), value: key)
+    }
+}
+
+// MARK: - 清單少了幾列
+
+/// 處理掉幾列時收合，其他列補上。同步或重新掃描一次換掉幾百列，直接到位。
+/// 列數不變（排序）與打字篩選都不算：給它的是沒篩選過的總數
+final class RowChange {
+    static let limit = 20
+    private var count: Int?
+    private var list: AnyHashable?
+    private var animation: Animation?
+
+    /// 換到另一份清單（分段選擇）時列數也會變，不算
+    func animation(for count: Int, in list: AnyHashable) -> Animation? {
+        guard count != self.count || list != self.list else { return animation }
+        defer { (self.count, self.list) = (count, list) }
+        guard let old = self.count, list == self.list, abs(count - old) <= Self.limit else {
+            animation = nil
+            return nil
+        }
+        animation = Motion.moving(Motion.reveal)
+        return animation
+    }
+}
+
+private struct CollapseRows: ViewModifier {
+    let total: Int
+    let list: AnyHashable
+    @State private var change = RowChange()
+
+    func body(content: Content) -> some View { content.animation(change.animation(for: total, in: list), value: total) }
+}
+
+extension View {
+    /// total 少了幾列時，離開的列先淡掉、下面的補上。列要加 `.transition(.row)`。list 是現在顯示哪一份清單
+    func collapsesRows<List: Hashable>(total: Int, in list: List) -> some View {
+        modifier(CollapseRows(total: total, list: AnyHashable(list)))
     }
 }
 

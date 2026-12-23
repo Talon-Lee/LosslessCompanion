@@ -233,6 +233,7 @@ struct FormatFilterMenu: View {
             showsOptions.toggle()
         } label: {
             PageMenuLabel(title: label, systemImage: "line.3.horizontal.decrease")
+                .rewords(on: label)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -303,7 +304,7 @@ struct AlbumGrid: View {
     var body: some View {
         LazyVGrid(columns: fixedTileWidth.map { [GridItem(.adaptive(minimum: $0, maximum: $0), spacing: 22, alignment: .topLeading)] } ?? albumGridColumns,
                   alignment: .leading, spacing: 24) {
-            ForEach(albums) { AlbumCard(album: $0) }
+            ForEach(albums) { AlbumCard(album: $0).transition(.row) }
         }
     }
 }
@@ -587,6 +588,7 @@ struct UnmatchedView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
+                    .rewords(on: summary)
 
                 ControlRow {
                     SegmentedPicker("檢視方式", selection: $mode, options: Mode.allCases, label: \.title)
@@ -624,6 +626,7 @@ struct UnmatchedView: View {
                         ReviewedList()
                     }
                 }
+                .collapsesRows(total: rowCount, in: mode)
                 .fadesIn(on: mode)
             }
             .padding(Theme.pagePadding)
@@ -632,6 +635,15 @@ struct UnmatchedView: View {
     }
 
     private static let sortKey = "local.unmatched"
+
+    private var rowCount: Int {
+        switch mode {
+        case .albums: return model.index.unmatchedAlbums.count
+        case .tracks: return tracks.count
+        case .duplicates: return model.duplicates.count
+        case .reviewed: return model.index.linkedTracks.count + model.index.localOnlyTracks.count
+        }
+    }
 
     private var searchEmpty: some View {
         ContentUnavailableView.search(text: query).emptyState()
@@ -686,6 +698,7 @@ struct LocalOnlyView: View {
         if !marked.isEmpty {
             Button("取消全部標記（\(marked.count)）") { model.review.undo(marked) }
                 .buttonStyle(QuietButtonStyle())
+                .rollsNumber(marked.count)
         }
         if mode == .tracks, !model.localOnlyTracks.isEmpty { LocalTrackSortMenu(sortKey: "local.localOnly") }
     }
@@ -720,6 +733,7 @@ struct LocalOnlyView: View {
                         else { LocalTrackList(tracks: shown, sortKey: "local.localOnly", showsSortMenu: false) }
                     }
                 }
+                .collapsesRows(total: mode == .albums ? model.localOnlyAlbums.count : model.localOnlyTracks.count, in: mode)
                 .fadesIn(on: mode)
             }
             .padding(Theme.pagePadding)
@@ -754,7 +768,7 @@ struct DuplicateList: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                         if let kept = model.duplicates[track.path] {
-                            DuplicateRow(track: track, kept: kept, index: index)
+                            DuplicateRow(track: track, kept: kept, index: index).transition(.row)
                         }
                     }
                 }
@@ -819,7 +833,7 @@ private struct ReviewedList: View {
         else {
             LazyVStack(spacing: 0) {
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                    ReviewedRow(track: track, index: index)
+                    ReviewedRow(track: track, index: index).transition(.row)
                 }
             }
         }

@@ -124,6 +124,9 @@ struct PlaylistDetailView: View {
             }
             Text(localOnly == 0 ? String(localized: "\(songs.count) 首歌曲，\(duration)")
                                 : String(localized: "\(songs.count) 首歌曲，\(duration)，其中 \(localOnly) 首僅本地"))
+                .rewords(on: songs.count + localOnly)
+                // 換到另一份播放列表是換頁，不是數字變了
+                .id(playlist.id)
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.secondaryInk)
         } actions: {

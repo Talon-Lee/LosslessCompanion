@@ -61,7 +61,7 @@ struct InboxView: View {
                     .textSelection(.enabled)
 
                 if !working.isEmpty {
-                    SectionHeading(title: String(localized: "處理中"))
+                    SectionHeading(title: String(localized: "處理中")).transition(.row)
                     VStack(spacing: 0) {
                         ForEach(working) { item in
                             HStack(spacing: 10) {
@@ -69,13 +69,17 @@ struct InboxView: View {
                                 Text(item.name).lineLimit(1)
                                 Spacer()
                                 if case .working(let step) = item.status {
-                                    Text(step).foregroundStyle(Theme.secondaryInk)
+                                    Text(step)
+                                        .foregroundStyle(Theme.secondaryInk)
+                                        .swaps(on: step, alignment: .trailing)
                                 }
                             }
                             .font(.system(size: 13))
                             .padding(.vertical, 6)
+                            .transition(.row)
                         }
                     }
+                    .transition(.row)
                 }
 
                 SectionHeading(title: String(localized: "需要確認"))
@@ -83,17 +87,20 @@ struct InboxView: View {
                     Text("沒有需要確認的歌。")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.secondaryInk)
+                        .transition(.row)
                 }
                 else {
                     VStack(spacing: 12) {
                         ForEach(attention) { item in
-                            InboxReviewCard(item: item, onEdit: { editing = item })
+                            InboxReviewCard(item: item, onEdit: { editing = item }).transition(.row)
                         }
                     }
+                    .geometryGroup()
+                    .transition(.row)
                 }
 
                 if !inbox.log.isEmpty {
-                    SectionHeading(title: String(localized: "最近歸檔"))
+                    SectionHeading(title: String(localized: "最近歸檔")).transition(.row)
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(inbox.log.prefix(40)) { entry in
                             VStack(alignment: .leading, spacing: 2) {
@@ -108,20 +115,31 @@ struct InboxView: View {
                                 }
                             }
                             .padding(.vertical, 7)
-                            Divider()
+                            .transition(.row)
+                            Divider().transition(.row)
                         }
                     }
+                    // 整段正在往上走時，新的一列跟著它走，不會先出現在標題底下
+                    .geometryGroup()
+                    .transition(.row)
                     Text("要復原歸檔，到「設定 › 檔案整理紀錄」。復原後歌會回到收件匣，等你確認。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.secondaryInk)
+                        .transition(.row)
                 }
             }
+            .animation(Motion.moving(Motion.reveal), value: rows)
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .sheet(item: $editing) { item in
             InboxEditSheet(item: item)
         }
+    }
+
+    /// 哪些列在哪一段。內容變了但位置沒變的（換了下一步）不讓整頁跟著動
+    private var rows: [[String]] {
+        [working.map(\.id), attention.map(\.id), inbox.log.prefix(40).map(\.id.uuidString)]
     }
 
     private var summary: String {

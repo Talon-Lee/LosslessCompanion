@@ -175,4 +175,18 @@ final class ChangeMotionTests: XCTestCase {
         ThemeReveal.shared.perform { changed = true }
         XCTAssertTrue(changed)
     }
+
+    // MARK: - 清單少了幾列
+
+    func testOnlyAFewHandledRowsCollapse() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "「減少動態效果」時不移動")
+        let change = RowChange()
+        XCTAssertNil(change.animation(for: 507, in: "tracks"), "第一次出現")
+        XCTAssertNotNil(change.animation(for: 505, in: "tracks"), "標記了兩首")
+        XCTAssertNotNil(change.animation(for: 505, in: "tracks"), "同一次更新裡可能重畫好幾次")
+        XCTAssertNotNil(change.animation(for: 507, in: "tracks"), "復原")
+        XCTAssertNil(change.animation(for: 507 + RowChange.limit + 1, in: "tracks"), "同步帶來一整批")
+        XCTAssertNil(change.animation(for: 520, in: "reviewed"), "切換到另一份清單，列數剛好差不多")
+        XCTAssertNotNil(change.animation(for: 519, in: "reviewed"))
+    }
 }

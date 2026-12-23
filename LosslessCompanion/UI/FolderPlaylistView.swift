@@ -47,6 +47,8 @@ struct FolderPlaylistView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Theme.secondaryInk)
                     Text("\(tracks.count) 首歌曲，\(Format.longDuration(tracks.reduce(0) { $0 + $1.duration }))")
+                        .rewords(on: tracks.count)
+                        .id(playlist.id)
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.secondaryInk)
                 } actions: {

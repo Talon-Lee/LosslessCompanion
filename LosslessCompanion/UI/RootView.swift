@@ -560,6 +560,8 @@ struct SidebarView: View {
 
     /// 分組標題列比內容列往右延伸得多，+ 要往內收這麼多才會和右邊的數字對齊
     private static let headerTrailingInset: CGFloat = 17
+    /// 系統 badge 的右緣離列的右緣這麼遠
+    private static let countTrailingInset: CGFloat = 4.5
     /// 底部的狀態文字和分組標題的文字對齊
     private static let footerTextLeading: CGFloat = 6
 
@@ -583,16 +585,11 @@ struct SidebarView: View {
                     .selectableRow(SidebarItem.composers, selection: navigation.selection)
                 Label("合輯", systemImage: "person.2")
                     .selectableRow(SidebarItem.compilations, selection: navigation.selection)
-                Label("未匹配曲目／專輯", systemImage: "questionmark.circle")
-                    .badge(count(model.index.unmatchedTracks.count, of: .unmatched))
-                    .lineLimit(1)
+                counted(Label("未匹配曲目／專輯", systemImage: "questionmark.circle"), model.index.unmatchedTracks.count, of: .unmatched)
                     .selectableRow(SidebarItem.unmatched, selection: navigation.selection)
-                Label("僅本地", systemImage: "internaldrive")
-                    .badge(count(model.localOnlyTracks.count, of: .localOnly))
-                    .lineLimit(1)
+                counted(Label("僅本地", systemImage: "internaldrive"), model.localOnlyTracks.count, of: .localOnly)
                     .selectableRow(SidebarItem.localOnly, selection: navigation.selection)
-                Label("收件匣", systemImage: "tray.and.arrow.down")
-                    .badge(count(inbox.reviewCount, of: .inbox))
+                counted(Label("收件匣", systemImage: "tray.and.arrow.down"), inbox.reviewCount, of: .inbox)
                     .selectableRow(SidebarItem.inbox, selection: navigation.selection)
                 ForEach(folderPlaylists.playlists) { playlist in
                     Label(playlist.name, systemImage: "folder")
@@ -632,6 +629,8 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // 只有使用者自己加入或移除的才展開收合；同步 Apple Music 帶來的直接到位
+        .animation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving), value: folderPlaylists.playlists.map(\.id))
         // 上下都用 Bar 而不是 Inset：列表捲到搜尋欄和底部文字後面時，系統會在邊緣把它淡掉，字才不會疊在一起
         .safeAreaBar(edge: .top, spacing: 0) {
             // 左右和列表的選取底色、設定鍵對齊；上面沒有標題列時，離面板上緣也留同樣的距離
@@ -670,11 +669,25 @@ struct SidebarView: View {
         }
     }
 
-    /// 系統的 badge 用第三層前景色，那一層是分隔線的濃度，數字會淡到看不清楚，所以自己指定顏色。
-    /// 選取底上的字一律用 ink
-    private func count(_ count: Int, of item: SidebarItem) -> Text? {
-        guard count > 0 else { return nil }
-        return Text(count, format: .number).foregroundStyle(navigation.selection == item ? Theme.ink : Theme.secondaryInk)
+    /// 右邊帶數字的一列。不用系統的 badge：它換數字時直接跳，不理會 contentTransition，
+    /// 顏色又是分隔線的濃度，淡到看不清楚。大小和位置照系統的畫。選取底上的字一律用 ink
+    private func counted(_ label: some View, _ count: Int, of item: SidebarItem) -> some View {
+        HStack(spacing: 4) {
+            label.lineLimit(1)
+            Spacer(minLength: 0)
+            if count > 0 {
+                Text(count, format: .number)
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(navigation.selection == item ? Theme.ink : Theme.secondaryInk)
+                    .rollsNumber(count)
+                    .fixedSize()
+                    .padding(.trailing, Self.countTrailingInset)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.unlessKeyboard(Motion.hover), value: count > 0)
+        .accessibilityElement(children: .combine)
     }
 
     private var selectionBinding: Binding<SidebarItem?> {
@@ -688,23 +701,37 @@ struct SidebarView: View {
         }
     }
 
+    private enum FooterStatus: Hashable {
+        case scanning, syncing, failed(String), count
+    }
+
+    private var footerStatus: FooterStatus {
+        if library.isScanning { return .scanning }
+        if playlists.syncState == .syncing { return .syncing }
+        if case .failed(let reason) = playlists.syncState { return .failed(reason) }
+        return .count
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
             settingsButton
             HStack(spacing: 6) {
-                if library.isScanning || playlists.syncState == .syncing {
+                switch footerStatus {
+                case .scanning:
                     ProgressView().controlSize(.mini)
-                    Text(library.isScanning ? "正在掃描本地音檔" : "正在同步 Apple Music")
-                }
-                else if case .failed(let reason) = playlists.syncState {
+                    Text("正在掃描本地音檔")
+                case .syncing:
+                    ProgressView().controlSize(.mini)
+                    Text("正在同步 Apple Music")
+                case .failed(let reason):
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     Text(reason).lineLimit(2)
+                case .count:
+                    Text("\(library.tracks.count) 首本地音檔").rewords(on: library.tracks.count)
                 }
-                else {
-                    Text("\(library.tracks.count) 首本地音檔")
-                }
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .swaps(on: footerStatus, alignment: .leading)
             .font(.system(size: 11))
             .foregroundStyle(Theme.secondaryInk)
             .padding(.horizontal, Self.footerTextLeading)
