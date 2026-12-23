@@ -415,7 +415,7 @@ struct MusicAlbumCard: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        CoverCard(title: album.title, play: { model.play(album.playlist) }) {
+        CoverCard(title: album.title, play: { model.play(album) }) {
             navigation.open(.musicAlbum(album))
         } cover: {
             ArtworkView(source: model.coverSources(for: album.playlist, limit: 1).first ?? .none,
@@ -425,8 +425,8 @@ struct MusicAlbumCard: View {
             ArtistLink(name: album.artist)
         }
         .contextMenu {
-            Button("下一首播放") { model.playNext(album.playlist.entries, in: album.playlist) }
-            Button("加入待播清單") { model.enqueue(album.playlist.entries, in: album.playlist) }
+            Button("下一首播放") { model.playNext(album) }
+            Button("加入待播清單") { model.enqueue(album) }
             if let local = album.playlist.entries.lazy.compactMap({ model.localAlbum(for: $0) }).first {
                 Divider()
                 Button("前往本地專輯") { navigation.open(.album(local)) }
@@ -934,7 +934,8 @@ struct AlbumDetailView: View {
                     }
                 }
 
-                LocalTrackList(tracks: album.tracks)
+                // 整張都不在 Apple Music 裡時每一列都標就沒有意義了
+                LocalTrackList(tracks: album.tracks, marksLocalOnly: album.tracks.contains { model.appleEntries[$0.path] != nil })
                 if let footerText {
                     Text(footerText)
                         .font(.system(size: 12))
@@ -1040,6 +1041,8 @@ struct LocalTrackList: View {
     var sortKey: String?
     /// 頁面自己在控制列放排序選單時關掉
     var showsSortMenu = true
+    /// 標出 Apple Music 沒有的歌
+    var marksLocalOnly = false
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
@@ -1071,12 +1074,47 @@ struct LocalTrackList: View {
             Button("在 Finder 中顯示") {
                 NSWorkspace.shared.activateFileViewerSelecting([ordered[row.index].url])
             }
-            reviewItems(for: ordered[row.index])
+            TrackReviewItems(track: ordered[row.index])
         }
     }
 
-    @ViewBuilder
-    private func reviewItems(for track: LibraryTrack) -> some View {
+    private func rows(_ tracks: [LibraryTrack]) -> [TrackRowModel] {
+        tracks.enumerated().map { index, track in
+            TrackRowModel(id: track.path, index: index, title: track.title, artist: track.artist, album: track.album,
+                          duration: track.duration, artwork: .local(track),
+                          quality: (track.sampleRate, track.bitsPerSample), isStreamOnly: false, isDimmed: false,
+                          isFavorite: model.favoritePaths.contains(track.path),
+                          isLocalOnly: marksLocalOnly && model.isLocalOnly(track),
+                          playCount: playCounts.count(for: track.path))
+        }
+    }
+}
+
+/// 正在播放與待播清單的選單：替這首歌挑本地檔案。只有本地檔案、還沒對應的歌則是找它的 Apple Music 歌曲
+struct QueuePairingItem: View {
+    let item: QueueItem
+
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var navigation: NavigationModel
+
+    var body: some View {
+        if let entry = model.appleEntry(for: item) {
+            Button("配對本地音樂…") { navigation.matchLocal(entry) }
+        }
+        else if item.stream == nil, let track = item.local {
+            Button("校閱配對…") { navigation.review([track]) }
+        }
+    }
+}
+
+/// 本地曲目選單裡和配對有關的項目
+struct TrackReviewItems: View {
+    let track: LibraryTrack
+
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var navigation: NavigationModel
+
+    var body: some View {
         switch model.reviewStatus(of: track) {
         case .automatic:
             EmptyView()
@@ -1087,16 +1125,6 @@ struct LocalTrackList: View {
         case .linked, .localOnly:
             Divider()
             Button("復原校閱") { model.review.undo(track.path) }
-        }
-    }
-
-    private func rows(_ tracks: [LibraryTrack]) -> [TrackRowModel] {
-        tracks.enumerated().map { index, track in
-            TrackRowModel(id: track.path, index: index, title: track.title, artist: track.artist, album: track.album,
-                          duration: track.duration, artwork: .local(track),
-                          quality: (track.sampleRate, track.bitsPerSample), isStreamOnly: false, isDimmed: false,
-                          isFavorite: model.favoritePaths.contains(track.path),
-                          playCount: playCounts.count(for: track.path))
         }
     }
 }

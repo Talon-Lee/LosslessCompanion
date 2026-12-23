@@ -190,6 +190,8 @@ struct LibraryIndex {
     var recentMusic = [MusicAlbum]()
     /// Music 資料庫每首歌所在的專輯，以歌曲 ID 查
     var musicAlbumsByTrack = [String: MusicAlbum]()
+    /// Music 資料庫只收了一部分、本地還有其他歌的專輯，以專輯 ID 查完整曲目
+    var completedAlbums = [String: [AlbumSong]]()
     /// 還等著校閱的曲目；手動連結與標記為僅本地的不在裡面
     var unmatchedTracks = [LibraryTrack]()
     var unmatchedAlbums = [AlbumGroup]()

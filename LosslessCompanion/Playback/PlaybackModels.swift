@@ -143,25 +143,52 @@ enum QueueBuilder {
     static func items(for playlist: MusicPlaylist, entries: [MusicPlaylistEntry]? = nil, startingAt start: MusicPlaylistEntry?,
                       preference: RoutePreference, forcedRoute: PlaybackRoute? = nil,
                       match: (MusicPlaylistEntry) -> LibraryTrack?) -> (items: [QueueItem], index: Int) {
+        Self.items(for: playlist, songs: (entries ?? playlist.entries).map(AlbumSong.apple), startingAt: start.map(AlbumSong.apple),
+                   preference: preference, forcedRoute: forcedRoute, match: match)
+    }
+
+    /// 專輯頁的歌可能只有本地檔案，「只用 Apple Music」時不進佇列
+    static func items(for playlist: MusicPlaylist, songs: [AlbumSong], startingAt start: AlbumSong?,
+                      preference: RoutePreference, forcedRoute: PlaybackRoute? = nil,
+                      match: (MusicPlaylistEntry) -> LibraryTrack?) -> (items: [QueueItem], index: Int) {
         var items = [QueueItem]()
         var startIndex = 0
-        for entry in entries ?? playlist.entries {
-            let local = match(entry)
-            let stream: PlaybackRoute? = entry.isStreamable ? .appleMusic : nil
-            var route: PlaybackRoute?
-            switch preference {
-            case .preferLocal: route = local == nil ? stream : .local
-            case .localOnly: route = local == nil ? nil : .local
-            case .appleMusicOnly: route = stream
+        for song in songs {
+            guard case .apple(let entry) = song else {
+                if case .local(let track) = song, preference != .appleMusicOnly {
+                    if song == start { startIndex = items.count }
+                    items.append(QueueItem(track: track))
+                }
+                continue
             }
-            if entry == start, let forcedRoute {
-                route = forcedRoute == .local ? (local == nil ? route : .local) : (stream ?? route)
+            let local = match(entry)
+            var route = route(hasLocal: local != nil, isStreamable: entry.isStreamable, preference: preference)
+            if song == start, let forcedRoute {
+                route = forcedRoute == .local ? (local == nil ? route : .local) : (entry.isStreamable ? .appleMusic : route)
             }
             guard let route else { continue }
-            if entry == start { startIndex = items.count }
+            if song == start { startIndex = items.count }
             items.append(QueueItem(entry: entry, playlistID: playlist.id, match: local, route: route))
         }
         return (items, startIndex)
+    }
+
+    /// 這首歌該從哪裡播；照這個來源設定不能播的是 nil
+    static func route(hasLocal: Bool, isStreamable: Bool, preference: RoutePreference) -> PlaybackRoute? {
+        let stream: PlaybackRoute? = isStreamable ? .appleMusic : nil
+        switch preference {
+        case .preferLocal: return hasLocal ? .local : stream
+        case .localOnly: return hasLocal ? .local : nil
+        case .appleMusicOnly: return stream
+        }
+    }
+
+    /// 配對改變之後，佇列裡的歌改從新的來源播。配對沒有變的不動，使用者指定過「以 Apple Music 播放」的才會留著
+    static func rematched(_ item: QueueItem, match: LibraryTrack?, isStreamable: Bool, preference: RoutePreference) -> QueueItem {
+        guard item.stream != nil, !item.isAutoplay, item.local?.path != match?.path,
+              let route = route(hasLocal: match != nil, isStreamable: isStreamable, preference: preference) else { return item }
+        return QueueItem(id: item.id, title: item.title, artist: item.artist, album: item.album, duration: item.duration,
+                         route: route, local: match, stream: item.stream)
     }
 }
 

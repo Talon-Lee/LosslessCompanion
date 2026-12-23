@@ -183,7 +183,7 @@ private struct CandidateRow: View {
                     .foregroundStyle(Theme.secondaryInk)
                     .lineLimit(1)
                 if !suggestion.reasons.isEmpty {
-                    Text(suggestion.reasons.joined(separator: String(localized: "、")))
+                    Text(MatchReason.summary(suggestion.reasons))
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)

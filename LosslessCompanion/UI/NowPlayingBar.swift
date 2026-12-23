@@ -334,6 +334,7 @@ struct NowPlayingMenu: View {
                 navigation.open(.musicAlbum(album))
             }
         }
+        if let item = player.currentItem { QueuePairingItem(item: item) }
         Divider()
         Toggle("顯示響度波形", isOn: $settings.showsWaveform)
         Toggle("顯示 VU 錶", isOn: $settings.showsVUMeter)

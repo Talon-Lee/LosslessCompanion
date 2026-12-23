@@ -425,11 +425,35 @@ final class LocalLibrary: ObservableObject {
 
     /// 掃描得到的路徑已解開捷徑，比對前資料夾也要換成同樣的寫法
     static func pathPrefix(of folder: String) -> String {
-        let resolved = realpath(folder, nil).map { pointer -> String in
+        let resolved = resolved(folder)
+        return resolved.hasSuffix("/") ? resolved : resolved + "/"
+    }
+
+    private static func resolved(_ path: String) -> String {
+        realpath(path, nil).map { pointer -> String in
             defer { free(pointer) }
             return String(cString: pointer)
-        } ?? folder
-        return resolved.hasSuffix("/") ? resolved : resolved + "/"
+        } ?? path
+    }
+
+    /// 使用者在 Finder 選的檔案在音樂庫裡的狀況
+    enum FileStatus: Equatable {
+        case playable(LibraryTrack)
+        /// 掃描過，但不能以 Bit-Perfect 播放
+        case unplayable(reason: String)
+        /// 在音樂資料夾裡，還沒掃描到
+        case unscanned
+        case outside
+    }
+
+    func status(ofFile url: URL) -> FileStatus {
+        let path = Self.resolved(url.path)
+        if let track = tracks.first(where: { $0.path == path }) { return .playable(track) }
+        stateLock.lock()
+        let entry = entries[path]
+        stateLock.unlock()
+        if let entry { return .unplayable(reason: entry.rejection ?? String(localized: "目前的 DAC 不支援這個規格")) }
+        return folders.contains { path.hasPrefix(Self.pathPrefix(of: $0)) } ? .unscanned : .outside
     }
 
     /// 裝置改變時可播放的範圍也不同，不需要重新掃描

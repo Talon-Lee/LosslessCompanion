@@ -58,6 +58,38 @@ final class MatchAuditTests: XCTestCase {
             let lines = unmatched.map { "\($0.path)\t\($0.title)\t\($0.artist)\t\($0.albumArtist ?? "")\t\($0.album)\t\($0.duration)\t\($0.trackNumber)\t\($0.year ?? 0)" }.sorted()
             try lines.joined(separator: "\n").write(toFile: dump, atomically: true, encoding: .utf8)
         }
+        if let dump = ProcessInfo.processInfo.environment["LC_PATH_DUMP"] {
+            let lines = resolved.matches.map { "\($0.key)\t\($0.value.track.path)\t\($0.value.confidence)" }.sorted()
+            try lines.joined(separator: "\n").write(toFile: dump, atomically: true, encoding: .utf8)
+        }
+        let musicAlbums = MusicRecents.allAlbums(from: library)
+        let localAlbums = LibraryIndex.build(tracks: tracks, addedAt: [:], apple: resolved.apple, decisions: decisions).albums
+        let completionStart = Date()
+        let completed = AlbumCompletion.songs(albums: musicAlbums, localAlbums: localAlbums, matches: resolved.matches, apple: resolved.apple)
+        print("AUDIT completionSeconds=\(Date().timeIntervalSince(completionStart)) albums=\(musicAlbums.count) completed=\(completed.count) localOnlyRows=\(completed.values.flatMap { $0 }.filter(\.isLocalOnly).count)")
+        if let dump = ProcessInfo.processInfo.environment["LC_ALBUM_DUMP"] {
+            let text = musicAlbums.filter { completed[$0.id] != nil }.map { album in
+                "## \(album.title) | \(album.artist) | \(album.playlist.entries.count) -> \(completed[album.id]!.count)\n" + completed[album.id]!.map { song in
+                    switch song {
+                    case .apple(let e): "   \(e.discNumber)-\(e.trackNumber) \(e.title) [\(e.album == album.title ? "" : e.album)] \(Int(e.duration)) \(resolved.matches[e.trackID] == nil ? "cloud" : "local")"
+                    case .local(let t): " L \(t.discNumber)-\(t.trackNumber) \(t.title) [\(t.album)] \(Int(t.duration))"
+                    }
+                }.joined(separator: "\n")
+            }
+            try text.joined(separator: "\n").write(toFile: dump, atomically: true, encoding: .utf8)
+        }
+        // 只留一半的手動連結，看另一半能不能由同一張專輯推得
+        for parity in 0...1 {
+            var half = decisions
+            for (index, path) in decisions.links.keys.sorted().enumerated() where index % 2 == parity { half.undo(path) }
+            let partial = MatchResolver.resolve(tracks: tracks, entries: entries, decisions: half)
+            var right = 0, wrongHalf = 0, none = 0
+            for (path, link) in decisions.links where half.links[path] == nil {
+                guard let match = partial.matches[link.trackID] else { none += 1; continue }
+                if match.track.path == path { right += 1 } else { wrongHalf += 1; print("AUDIT HALFWRONG \(link.title) | \(link.album) -> \(match.track.path) LINKED \(path)") }
+            }
+            print("AUDIT half\(parity) right=\(right) wrong=\(wrongHalf) none=\(none)")
+        }
         print("AUDIT tracks=\(tracks.count) entries=\(entries.count) autoMatchedEntries=\(auto.matches.count) autoLocal=\(Set(auto.apple.keys).count) links=\(decisions.links.count) localOnly=\(decisions.localOnly.count) unmatched=\(unmatched.count)")
 
         // 手動連結：自動比對有沒有找到，找到的是不是同一個檔案
@@ -115,7 +147,7 @@ final class MatchAuditTests: XCTestCase {
         print("AUDIT albumOnly=\(albumOnly)")
 
         // 仍未匹配的檔案：最佳候選的分數
-        let suggester = MatchSuggester(entries: entries)
+        let suggester = MatchSuggester(entries: entries, aliases: resolved.aliases)
         var buckets = [String: Int]()
         var samples = 0
         for track in unmatched {
@@ -124,9 +156,12 @@ final class MatchAuditTests: XCTestCase {
             buckets[bucket, default: 0] += 1
             if best.isLikely, samples < 40 {
                 samples += 1
-                print("AUDIT CAND \(best.score) [\(best.reasons.joined(separator: ","))] L: \(track.title) | \(track.artist) | \(track.album) | \(Int(track.duration))s   A: \(best.entry.title) | \(best.entry.artist) | \(best.entry.album) | \(Int(best.entry.duration))s")
+                print("AUDIT CAND \(best.score) [\(MatchReason.summary(best.reasons))] L: \(track.title) | \(track.artist) | \(track.album) | \(Int(track.duration))s   A: \(best.entry.title) | \(best.entry.artist) | \(best.entry.album) | \(Int(best.entry.duration))s")
             }
         }
         print("AUDIT unmatchedBuckets=\(buckets)")
+        let scores = Dictionary(unmatched.compactMap { track in suggester.bestScore(for: track).map { (track.path, $0) } }, uniquingKeysWith: { a, _ in a })
+        let duplicates = MatchResolver.duplicates(in: unmatched, scores: scores, suggester: suggester, matches: resolved.matches)
+        print("AUDIT duplicates=\(duplicates.count) toReview=\(scores.keys.filter { duplicates[$0] == nil }.count)")
     }
 }

@@ -15,7 +15,7 @@ final class MatchSuggesterTests: XCTestCase {
         let top = MatchSuggester(entries: [entry]).suggestions(for: track).first
 
         XCTAssertEqual(top?.entry.trackID, entry.trackID)
-        XCTAssertEqual(top?.reasons.contains("歌名相同"), true)
+        XCTAssertEqual(top?.reasons.contains(.sameTitle), true)
     }
 
     func testTranslatedTitleIsFoundThroughAlbumAndLength() {
@@ -24,7 +24,7 @@ final class MatchSuggesterTests: XCTestCase {
         let top = MatchSuggester(entries: [entry]).suggestions(for: track).first
 
         XCTAssertEqual(top?.entry.trackID, entry.trackID)
-        XCTAssertEqual(top?.reasons, ["歌手相同", "專輯相同", "音軌相同", "長度相同"])
+        XCTAssertEqual(top?.reasons, [.sameArtist, .sameAlbum, .sameTrackNumber, .sameLength])
     }
 
     func testAnotherSongOnTheSameAlbumIsNotSuggested() {
@@ -48,7 +48,7 @@ final class MatchSuggesterTests: XCTestCase {
         let live = makeEntry(title: "Song (Live)", seconds: 200)
         let top = MatchSuggester(entries: [live]).suggestions(for: track).first
 
-        XCTAssertEqual(top?.reasons.contains("版本可能不同"), true)
+        XCTAssertEqual(top?.reasons.contains(.otherVersion), true)
     }
 
     func testSearchHasNoScoreThreshold() {

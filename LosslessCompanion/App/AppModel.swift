@@ -82,6 +82,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var streamIndex = StreamIndex()
     /// 本地路徑對應到的 Music 歌曲
     @Published private(set) var appleEntries = [String: MusicPlaylistEntry]()
+    /// 資料庫與播放列表裡的所有 Music 歌曲，以歌曲 ID 查
+    private var entriesByID = [String: MusicPlaylistEntry]()
     @Published private(set) var libraryCoverage = PlaylistCoverage(matched: 0, total: 0)
     /// 剛完成的整理，顯示可以復原的提示
     @Published var organizeNotice: OrganizeRecord?
@@ -123,6 +125,10 @@ final class AppModel: ObservableObject {
     private let matchQueue = DispatchQueue(label: "AppModel.match", qos: .userInitiated)
     private let suggestionCache = MatchSuggestionCache()
     private var matchToken = 0
+    /// 比對時學到的歌手對照，配對視窗找候選也用得到
+    private var artistAliases = [String: Set<String>]()
+    /// 配對視窗用的索引，音樂庫沒變就沿用
+    private var matchIndex: (tracks: [LibraryTrack], index: LocalMatchIndex)?
     private var entrySearchKeys = [String: String]()
     /// 專輯、歌手、類型的搜尋用鍵；文字沒變就沿用，正規化很慢
     private var groupSearchKeys = [String: (text: String, key: String)]()
@@ -184,6 +190,7 @@ final class AppModel: ObservableObject {
         player.onFolderAccessDenied = { [weak self] in self?.folderAccessDenied = true }
         player.onLocalPlayCounted = { [playCounts] track in playCounts.recordPlay(of: track.path) }
         player.followsAutoplay = { [settings] in settings.followsMusicAutoplay }
+        player.currentSource = { [weak self] item in self?.currentSource(of: item) ?? item }
         inbox.libraryTracks = { [library] in library.tracks }
         inbox.musicLibrary = { [playlists] in playlists.library }
         inbox.isMusicLibraryReady = { [playlists] in playlists.lastSynced != nil || !playlists.library.isEmpty }
@@ -398,6 +405,24 @@ final class AppModel: ObservableObject {
         matches[entry.trackID]
     }
 
+    /// 這首歌的所有本地候選。整理歌名要零點幾秒，在背景做
+    func localCandidates(for entry: MusicPlaylistEntry) async -> LocalMatchCandidates {
+        let tracks = library.tracks, aliases = artistAliases
+        let known = matchIndex.flatMap { $0.tracks == tracks ? $0.index : nil }
+        let (index, candidates) = await Task.detached(priority: .userInitiated) {
+            let index = known ?? LocalMatchIndex(tracks: tracks)
+            return (index, LocalMatchCandidates(entry: entry, index: index, aliases: aliases))
+        }.value
+        matchIndex = (tracks, index)
+        return candidates
+    }
+
+    /// 同一張 Apple Music 專輯的其他歌在硬碟上的資料夾，要找的檔案多半也在那裡
+    func localFolders(near entry: MusicPlaylistEntry) -> Set<String> {
+        let songs = [entry] + (musicAlbum(forTrackID: entry.trackID)?.playlist.entries ?? [])
+        return Set(songs.compactMap { matches[$0.trackID]?.track.folder })
+    }
+
     /// 這首歌的本地檔案所在的專輯
     func localAlbum(for entry: MusicPlaylistEntry) -> AlbumGroup? {
         match(for: entry).flatMap { index.albumsByPath[$0.track.path] }
@@ -407,6 +432,18 @@ final class AppModel: ObservableObject {
     func localAlbum(for item: QueueItem) -> AlbumGroup? {
         let path = item.local?.path ?? item.stream.flatMap { matches[$0.trackID]?.track.path }
         return path.flatMap { index.albumsByPath[$0] }
+    }
+
+    /// 佇列裡這首歌對應的 Music 歌曲，用來替它挑本地檔案。
+    /// 自動播放接上、還沒加入資料庫的歌沒有，連結了也沒有地方可以播
+    func appleEntry(for item: QueueItem) -> MusicPlaylistEntry? {
+        item.stream.map { entriesByID[$0.trackID] } ?? item.local.flatMap { appleEntries[$0.path] }
+    }
+
+    private func currentSource(of item: QueueItem) -> QueueItem {
+        guard let stream = item.stream, let entry = entriesByID[stream.trackID] else { return item }
+        return QueueBuilder.rematched(item, match: matches[stream.trackID]?.track, isStreamable: entry.isStreamable,
+                                      preference: settings.preference(for: stream.playlistID))
     }
 
     /// Music 資料庫裡這首歌的專輯；不在資料庫的歌（例如精選歌單裡的）沒有
@@ -504,6 +541,26 @@ final class AppModel: ObservableObject {
         TrackSorter.sorted(playlist.entries, by: settings.trackSort(for: playlist.id), fields: \.sortFields)
     }
 
+    /// Music 資料庫的專輯加上只有本地檔案的歌，依專輯順序
+    func songs(of album: MusicAlbum) -> [AlbumSong] {
+        index.completedAlbums[album.id] ?? album.playlist.entries.map(AlbumSong.apple)
+    }
+
+    func sorted(_ songs: [AlbumSong], for playlist: MusicPlaylist) -> [AlbumSong] {
+        let addedAt = library.addedAt
+        return TrackSorter.sorted(songs, by: settings.trackSort(for: playlist.id)) { song in
+            switch song {
+            case .apple(let entry): entry.sortFields
+            case .local(let track): track.sortFields(addedAt: addedAt[track.path] ?? 0)
+            }
+        }
+    }
+
+    /// 硬碟上有檔案，Apple Music 資料庫裡沒有這首歌。重複的檔案不算，它的另一份已經配對了
+    func isLocalOnly(_ track: LibraryTrack) -> Bool {
+        appleEntries[track.path] == nil && duplicates[track.path] == nil
+    }
+
     func sortedTracks(_ tracks: [LibraryTrack], by sort: TrackSort) -> [LibraryTrack] {
         let addedAt = library.addedAt
         let records = playCounts.records
@@ -515,6 +572,14 @@ final class AppModel: ObservableObject {
     func coverage(of playlist: MusicPlaylist) -> PlaylistCoverage {
         PlaylistCoverage(matched: playlist.entries.filter { matches[$0.trackID] != nil }.count,
                          total: playlist.entries.count)
+    }
+
+    /// 只有本地檔案的歌當然也能用本地播放
+    func coverage(of songs: [AlbumSong]) -> PlaylistCoverage {
+        PlaylistCoverage(matched: songs.filter { song in
+            if case .apple(let entry) = song { return matches[entry.trackID] != nil }
+            return true
+        }.count, total: songs.count)
     }
 
     /// 裝置音量若是數位縮放，樣本到了 DAC 就不是原樣
@@ -553,8 +618,15 @@ final class AppModel: ObservableObject {
     // MARK: - Playback
 
     func play(_ playlist: MusicPlaylist, from entry: MusicPlaylistEntry? = nil, forcedRoute: PlaybackRoute? = nil, shuffled: Bool = false) {
+        play(sortedEntries(of: playlist).map(AlbumSong.apple), in: playlist, from: entry.map(AlbumSong.apple),
+             forcedRoute: forcedRoute, shuffled: shuffled)
+    }
+
+    /// 照傳入的順序播放，專輯頁裡可能有只有本地檔案的歌
+    func play(_ songs: [AlbumSong], in playlist: MusicPlaylist, from song: AlbumSong? = nil, forcedRoute: PlaybackRoute? = nil,
+              shuffled: Bool = false) {
         let preference = settings.preference(for: playlist.id)
-        let built = QueueBuilder.items(for: playlist, entries: sortedEntries(of: playlist), startingAt: entry,
+        let built = QueueBuilder.items(for: playlist, songs: songs, startingAt: song,
                                        preference: preference, forcedRoute: forcedRoute) {
             matches[$0.trackID]?.track
         }
@@ -593,6 +665,19 @@ final class AppModel: ObservableObject {
         player.enqueue(items.flatMap { queueItems([$0.entry], in: $0.playlist) })
     }
 
+    /// 整張專輯，包含 Apple Music 沒有的歌
+    func play(_ album: MusicAlbum) {
+        play(sorted(songs(of: album), for: album.playlist), in: album.playlist)
+    }
+
+    func playNext(_ album: MusicAlbum) {
+        player.playNext(queueItems(songs(of: album), in: album.playlist))
+    }
+
+    func enqueue(_ album: MusicAlbum) {
+        player.enqueue(queueItems(songs(of: album), in: album.playlist))
+    }
+
     func play(tracks: [LibraryTrack], from track: LibraryTrack? = nil, shuffled: Bool = false) {
         let items = (shuffled ? tracks.shuffled() : tracks).map { QueueItem(track: $0) }
         let index = track.flatMap { tracks.firstIndex(of: $0) } ?? 0
@@ -617,7 +702,11 @@ final class AppModel: ObservableObject {
     }
 
     private func queueItems(_ entries: [MusicPlaylistEntry], in playlist: MusicPlaylist) -> [QueueItem] {
-        QueueBuilder.items(for: playlist, entries: entries, startingAt: nil,
+        queueItems(entries.map(AlbumSong.apple), in: playlist)
+    }
+
+    private func queueItems(_ songs: [AlbumSong], in playlist: MusicPlaylist) -> [QueueItem] {
+        QueueBuilder.items(for: playlist, songs: songs, startingAt: nil,
                            preference: settings.preference(for: playlist.id)) { matches[$0.trackID]?.track }.items
     }
 
@@ -955,11 +1044,15 @@ final class AppModel: ObservableObject {
             let musicAlbums = MusicRecents.allAlbums(from: musicLibrary)
             index.recentMusic = Array(musicAlbums.prefix(MusicRecents.albumLimit))
             index.musicAlbumsByTrack = MusicRecents.albumsByTrack(musicAlbums)
+            let mergeLookup = merges.lookup
+            index.completedAlbums = AlbumCompletion.songs(albums: musicAlbums, localAlbums: index.albums, matches: resolution.matches,
+                                                          apple: resolution.apple) { mergeLookup.merge(for: $0.id) != nil }
             let tracksByPath = Dictionary(tracks.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
             let aliases = ArtistAliases.learn(from: resolution.apple.compactMap { path, entry in tracksByPath[path].map { (entry, $0) } })
             let streamIndex = StreamIndex.build(playlists: playlists, localArtists: index.artists, musicAlbums: musicAlbums, aliases: aliases)
-            suggestionCache.update(entries: entries, tracks: tracks)
+            suggestionCache.update(entries: entries, tracks: tracks, aliases: resolution.aliases)
             let suggester = suggestionCache.suggester
+            let entriesByID = Dictionary(entries.map { ($0.trackID, $0) }, uniquingKeysWith: { first, _ in first })
             let favoriteTrackIDs = Set(entries.filter { $0.isFavorite == true }.map(\.trackID))
             let scores = suggestionCache.scores(for: index.unmatchedTracks)
             let duplicates = MatchResolver.duplicates(in: index.unmatchedTracks, scores: scores, suggester: suggester,
@@ -977,7 +1070,9 @@ final class AppModel: ObservableObject {
             let localOnlyAlbums = LibraryBrowser.albums(from: localOnly, addedAt: addedAt, apple: resolution.apple, merges: merges.lookup)
             DispatchQueue.main.async {
                 guard let self, self.matchToken == token else { return }
+                self.artistAliases = resolution.aliases
                 self.matches = resolution.matches
+                self.entriesByID = entriesByID
                 self.favoritePaths = resolution.favorites
                 self.favoriteTrackIDs = favoriteTrackIDs
                 self.appleEntries = resolution.apple
@@ -990,6 +1085,7 @@ final class AppModel: ObservableObject {
                 self.localOnlyTracks = localOnly
                 self.localOnlyAlbums = localOnlyAlbums
                 self.isMatching = false
+                self.player.refreshSources()
             }
         }
     }

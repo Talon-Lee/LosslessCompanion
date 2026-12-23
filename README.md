@@ -82,7 +82,7 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 ### Sidebar
 
 - **Local Library**: Recently Added, Artists, Albums, Songs, Genres, Composers, Compilations, Unmatched, Local Only and Inbox. Grouping matches Apple Music. Songs matched to Music use Music's metadata; the rest use file tags.
-- **Apple Music**: the 120 most recently added albums in your Music library, plus all your playlists.
+- **Apple Music**: the 120 most recently added albums in your Music library, plus all your playlists. When Music has only part of an album and your drive has more of it, the album page lists the whole album and tags the songs that exist only as local files with Local Only.
 - **Search**: a switch on the results page chooses between Local (files on your drive) and Apple Music (your Music library plus the Apple Music catalog). Both match Traditional and Simplified Chinese. The catalog comes from Apple's public iTunes Search API, so this sends the search text to Apple; its results open in Music. Album, artist, song and playlist pages also have their own search field.
 - **The + next to Local Library**: creates a folder playlist. It only remembers the folder, so its contents follow your library.
 
@@ -100,6 +100,7 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 - Play Next, Add to Queue
 - Go to Local Album, Go to Apple Music Album
 - Show in Playlist: jumps from a streamed search result to the playlist that contains it and highlights the song
+- Match Local File: choose the local file for an Apple Music song, also from the play bar and the queue. Search by title, or switch to File Locations to type a folder or file name or paste a path, or choose the file in the Finder. A song that is playing is not interrupted; the new file is used the next time it plays
 - Organize Files, Merge Albums, Create Folder Playlist, Export (albums)
 
 ### Queue

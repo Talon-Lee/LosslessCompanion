@@ -7,8 +7,8 @@ import SwiftUI
 
 struct PlaylistDetailView: View {
     let playlist: MusicPlaylist
-    /// Music 資料庫的專輯也用這一頁，標題上方改顯示歌手
-    var albumArtist: String?
+    /// Music 資料庫的專輯也用這一頁，標題下方改顯示歌手，硬碟上多出來的歌也一起列出
+    var album: MusicAlbum?
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
@@ -24,7 +24,7 @@ struct PlaylistDetailView: View {
     }
 
     private var originalSortTitle: String {
-        albumArtist == nil ? String(localized: "播放列表順序") : String(localized: "專輯順序")
+        album == nil ? String(localized: "播放列表順序") : String(localized: "專輯順序")
     }
 
     private var sort: Binding<TrackSort> {
@@ -32,30 +32,38 @@ struct PlaylistDetailView: View {
                 set: { settings.setTrackSort($0, for: playlist.id) })
     }
 
+    private var songs: [AlbumSong] {
+        album.map(model.songs(of:)) ?? playlist.entries.map(AlbumSong.apple)
+    }
+
     var body: some View {
-        let entries = filtered(model.sortedEntries(of: playlist))
+        let sorted = model.sorted(songs, for: playlist)
+        let songs = filtered(sorted)
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                    header
+                    header(sorted)
                     HStack {
-                        if albumArtist == nil {
+                        if album == nil {
                             PlaylistSearchField(text: $query)
                         }
                         Spacer(minLength: 16)
                         TrackSortMenu(sort: sort, originalTitle: originalSortTitle)
                     }
-                    if entries.isEmpty, !query.isEmpty {
+                    if songs.isEmpty, !query.isEmpty {
                         ContentUnavailableView.search(text: query)
                             .frame(maxWidth: .infinity)
                     }
                     else {
-                        TrackListView(rows: rows(entries), showsSortMenu: false, sort: sort,
+                        TrackListView(rows: rows(songs), showsSortMenu: false, sort: sort,
                                       originalSortTitle: originalSortTitle,
                                       highlightedID: highlightedID) { row in
-                            play(entries[row.index])
+                            play(songs[row.index], in: sorted)
                         } menu: { row in
-                            rowMenu(entries[row.index])
+                            switch songs[row.index] {
+                            case .apple(let entry): rowMenu(entry, in: sorted)
+                            case .local(let track): localRowMenu(track, in: sorted)
+                            }
                         }
                     }
                 }
@@ -67,11 +75,14 @@ struct PlaylistDetailView: View {
         .pageBackdrop(model.coverSources(for: playlist, limit: 1).first ?? .none)
     }
 
-    private func filtered(_ entries: [MusicPlaylistEntry]) -> [MusicPlaylistEntry] {
+    private func filtered(_ songs: [AlbumSong]) -> [AlbumSong] {
         let tokens = SearchText.tokens(of: query)
-        guard !tokens.isEmpty else { return entries }
-        return entries.filter { entry in
-            let key = model.searchKey(for: entry)
+        guard !tokens.isEmpty else { return songs }
+        return songs.filter { song in
+            let key = switch song {
+            case .apple(let entry): model.searchKey(for: entry)
+            case .local(let track): track.searchKey
+            }
             return tokens.allSatisfy(key.contains)
         }
     }
@@ -82,7 +93,7 @@ struct PlaylistDetailView: View {
 
     /// 捲到要找的歌並標出來一下。頁面剛建立時列表還沒排好，晚一點才捲得到
     private func reveal(_ proxy: ScrollViewProxy) {
-        guard let request = navigation.revealRequest, request.playlistID == playlist.id, albumArtist == nil,
+        guard let request = navigation.revealRequest, request.playlistID == playlist.id, album == nil,
               let entry = playlist.entries.first(where: { $0.trackID == request.trackID }) else { return }
         navigation.revealRequest = nil
         query = ""
@@ -96,26 +107,29 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private var header: some View {
-        let coverage = model.coverage(of: playlist)
+    private func header(_ songs: [AlbumSong]) -> some View {
+        let coverage = model.coverage(of: songs)
+        let localOnly = songs.filter(\.isLocalOnly).count
+        let duration = Format.longDuration(songs.reduce(0) { $0 + $1.duration })
         return DetailHeader(title: playlist.name) { side in
             PlaylistCover(sources: model.coverSources(for: playlist), side: side)
         } details: {
             // Apple Music 專輯頁的歌手名稱可以點，和本地專輯頁一樣前往歌手頁
-            if let albumArtist {
-                ArtistLink(name: albumArtist, font: .system(size: 15, weight: .medium))
+            if let album {
+                ArtistLink(name: album.artist, font: .system(size: 15, weight: .medium))
             }
             else {
                 Text(playlist.isSubscription ? String(localized: "Apple Music 精選") : String(localized: "Apple Music 播放列表"))
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.secondaryInk)
             }
-            Text("\(playlist.entries.count) 首歌曲，\(Format.longDuration(playlist.totalDuration))")
+            Text(localOnly == 0 ? String(localized: "\(songs.count) 首歌曲，\(duration)")
+                                : String(localized: "\(songs.count) 首歌曲，\(duration)，其中 \(localOnly) 首僅本地"))
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.secondaryInk)
         } actions: {
             Button {
-                model.play(playlist)
+                model.play(songs, in: playlist)
             } label: {
                 Label("播放", systemImage: "play.fill")
             }
@@ -123,7 +137,7 @@ struct PlaylistDetailView: View {
             .fixedSize()
 
             Button {
-                model.play(playlist, shuffled: true)
+                model.play(songs, in: playlist, shuffled: true)
             } label: {
                 Label("隨機播放", systemImage: "shuffle")
             }
@@ -166,8 +180,9 @@ struct PlaylistDetailView: View {
         .accessibilityLabel("播放來源")
     }
 
-    private func rows(_ entries: [MusicPlaylistEntry]) -> [TrackRowModel] {
-        entries.enumerated().map { index, entry in
+    private func rows(_ songs: [AlbumSong]) -> [TrackRowModel] {
+        songs.enumerated().map { index, song in
+            guard case .apple(let entry) = song else { return localRow(song, index: index) }
             let match = model.match(for: entry)
             return TrackRowModel(id: rowID(entry),
                                  index: index,
@@ -183,6 +198,15 @@ struct PlaylistDetailView: View {
         }
     }
 
+    /// 播放時佇列用檔案路徑當 id，這裡也要一樣，才看得出正在播哪一首
+    private func localRow(_ song: AlbumSong, index: Int) -> TrackRowModel {
+        guard case .local(let track) = song else { preconditionFailure("只用在本地檔案") }
+        let isPlayable = preference != .appleMusicOnly
+        return TrackRowModel(id: track.path, index: index, title: track.title, artist: track.artist, album: track.album, duration: track.duration,
+                             artwork: .local(track), quality: isPlayable ? (track.sampleRate, track.bitsPerSample) : nil,
+                             isStreamOnly: false, isDimmed: !isPlayable, isFavorite: false, isLocalOnly: true)
+    }
+
     private func isPlayable(_ entry: MusicPlaylistEntry, match: LocalMatch?) -> Bool {
         switch preference {
         case .preferLocal: return match != nil || entry.isStreamable
@@ -191,18 +215,36 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func play(_ entry: MusicPlaylistEntry) {
-        guard isPlayable(entry, match: model.match(for: entry)) else { return }
-        model.play(playlist, from: entry)
+    private func play(_ song: AlbumSong, in songs: [AlbumSong]) {
+        let canPlay = switch song {
+        case .apple(let entry): isPlayable(entry, match: model.match(for: entry))
+        case .local: preference != .appleMusicOnly
+        }
+        if canPlay { model.play(songs, in: playlist, from: song) }
     }
 
     @ViewBuilder
-    private func rowMenu(_ entry: MusicPlaylistEntry) -> some View {
+    private func localRowMenu(_ track: LibraryTrack, in songs: [AlbumSong]) -> some View {
+        if preference != .appleMusicOnly {
+            Button("播放") { model.play(songs, in: playlist, from: .local(track)) }
+            Button("下一首播放") { model.playNext(tracks: [track]) }
+            Button("加入待播清單") { model.enqueue(tracks: [track]) }
+            Divider()
+        }
+        if let localAlbum = model.index.albumsByPath[track.path] {
+            Button("前往本地專輯") { navigation.open(.album(localAlbum)) }
+        }
+        Button("在 Finder 中顯示") { NSWorkspace.shared.activateFileViewerSelecting([track.url]) }
+        TrackReviewItems(track: track)
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ entry: MusicPlaylistEntry, in songs: [AlbumSong]) -> some View {
         if model.match(for: entry) != nil {
-            Button("以本地獨佔播放") { model.play(playlist, from: entry, forcedRoute: .local) }
+            Button("以本地獨佔播放") { model.play(songs, in: playlist, from: .apple(entry), forcedRoute: .local) }
         }
         if entry.isStreamable {
-            Button("以 Apple Music 播放") { model.play(playlist, from: entry, forcedRoute: .appleMusic) }
+            Button("以 Apple Music 播放") { model.play(songs, in: playlist, from: .apple(entry), forcedRoute: .appleMusic) }
         }
         if isPlayable(entry, match: model.match(for: entry)) {
             Button("下一首播放") { model.playNext([entry], in: playlist) }
@@ -210,7 +252,7 @@ struct PlaylistDetailView: View {
         }
         let localAlbum = model.localAlbum(for: entry)
         // 已經在這張專輯頁就不用再列
-        let musicAlbum = albumArtist == nil ? model.musicAlbum(forTrackID: entry.trackID) : nil
+        let musicAlbum = album == nil ? model.musicAlbum(forTrackID: entry.trackID) : nil
         if localAlbum != nil || musicAlbum != nil { Divider() }
         if let localAlbum {
             Button("前往本地專輯") { navigation.open(.album(localAlbum)) }

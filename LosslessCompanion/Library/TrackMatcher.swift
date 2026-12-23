@@ -30,6 +30,11 @@ struct TitleFingerprint: Equatable {
     let versions: Set<String>
     /// 括號裡的完整文字，不含客串歌手。兩首都是 Remix 不代表是同一個 Remix，校閱時用這個分辨
     let details: Set<String>
+    /// details 裡可能代表另一個錄音的部分。客串歌手、「戲劇插曲」「From "Titanic"」「Bonus Track」這類說明不算，
+    /// 已經有版本標記的（Live、Remix）也不算，那些由 versions 比較。例如 "Song [PROGRESS]"
+    let qualifiers: Set<String>
+    /// 歌名裡寫的客串歌手，例如 "(feat. DaBaby)"
+    let guests: Set<String>
     /// 古典與歌劇的曲名常帶作品名稱，例如 "Symphony No. 8 in G Major, Op. 88: IV. Allegro ma non troppo"，
     /// 另一邊只寫 "4. Allegro ma non troppo"。這是冒號後面、去掉樂章編號的部分
     let movement: String?
@@ -51,6 +56,9 @@ struct TitleFingerprint: Equatable {
     private static let versionPattern = try! NSRegularExpression(pattern: #"((?<![a-z])ver(?![a-z])|(?<![a-z])version|版)"#)
     /// 「(《某某》影集版插曲)」說的是這首歌用在哪裡，不是另一個版本
     private static let annotationPattern = try! NSRegularExpression(pattern: #"《|插曲|主题曲|片尾曲|片头曲|主题歌|挿入歌"#)
+    /// 說明這首歌的出處或編曲者，錄音還是同一份
+    private static let notePattern = try! NSRegularExpression(
+        pattern: #"《|插曲|主题曲|片尾曲|片头曲|主题歌|挿入歌|\bfrom\b|\bbonus\b|\bsoundtrack\b|\bost\b|\bexplicit\b|\bclean\b|\balbum ver|\barr\b"#)
     private static let movementNumberPattern = try! NSRegularExpression(pattern: #"^\s*(?:[ivx]{1,5}|\d{1,2})\s*[.．]\s*"#)
     private static let minimumMovementLength = 4
     private static let minimumRomanizedLength = 4
@@ -58,13 +66,21 @@ struct TitleFingerprint: Equatable {
     /// 比對對象都先經過 SearchText.normalize，所以這裡用簡體與片假名
     private static let versionWords: [(tag: String, pattern: NSRegularExpression)] = [
         ("live", #"\blive\b|现场|ライブ|演唱会"#),
-        ("acoustic", #"acoustic|不插电|アコースティック"#),
+        ("acoustic", #"acoustic|\bunplugged\b|不插电|アコースティック"#),
         ("remix", #"\bremix\b|\brmx\b|\bmix\b"#),
         ("instrumental", #"instrumental|\binst\b|off vocal|伴奏|カラオケ|karaoke"#),
         ("remaster", #"remaster"#),
         ("demo", #"\bdemo\b"#),
         ("edit", #"\bedit\b"#),
         ("mono", #"\bmono\b"#),
+        // 同一位歌手重新演奏的版本，長度常常只差一兩秒，專輯也不同，不列出來就會配到錄音室版
+        ("session", #"\bsessions?\b"#),
+        ("firsttake", #"\bthe first take\b"#),
+        ("orchestral", #"\borchestral\b|オーケストラ\s?アレンジ|管弦乐版"#),
+        ("reloaded", #"\breloaded\b"#),
+        ("acappella", #"\ba\s?cap?pella\b|アカペラ|清唱"#),
+        ("extended", #"\bextended\b"#),
+        ("rerecorded", #"\bre-?recorded\b|重录|新录"#),
         // 以前靠「ver」三個字母碰巧擋下來的版本（Cover、Slowed + Reverb），現在要明確列出
         ("cover", #"\bcover(ed)?\b|翻唱"#),
         ("tempo", #"\bslowed\b|\breverb\b|\bsped\b|\bspeed\s?up\b|\bnightcore\b|\blo-?fi\b|\b8d\b"#),
@@ -114,13 +130,20 @@ struct TitleFingerprint: Equatable {
             }
         }
         var details = Set<String>()
+        var qualifiers = Set<String>()
+        var guests = Set<String>()
         for segment in removable {
             let isFeature = Self.matches(Self.featurePattern, segment.trimmingCharacters(in: Self.segmentEdges))
             if !isFeature, versions.isEmpty, Self.matches(Self.versionPattern, segment), !Self.matches(Self.annotationPattern, segment) {
                 // 「Orchestra Ver.」和「Orchestra Version」是同一個版本
                 versions.insert("ver:" + Self.compact(segment.replacingOccurrences(of: "version", with: "ver")))
             }
-            if !isFeature { details.insert(Self.compact(segment)) }
+            if isFeature { guests.formUnion(Self.guestNames(in: segment)) }
+            else {
+                details.insert(Self.compact(segment))
+                let hasVersion = Self.versionWords.contains { Self.matches($0.pattern, segment) } || Self.matches(Self.versionPattern, segment)
+                if !hasVersion, !Self.matches(Self.notePattern, segment) { qualifiers.insert(Self.compact(segment)) }
+            }
             body = body.replacingOccurrences(of: segment, with: " ")
         }
 
@@ -128,6 +151,8 @@ struct TitleFingerprint: Equatable {
         self.core = core.isEmpty ? Self.compact(normalized) : core
         self.versions = versions
         self.details = details
+        self.qualifiers = qualifiers.filter { !$0.isEmpty }
+        self.guests = guests
         self.romanized = Self.romanized(body: core.isEmpty ? normalized : body, core: self.core)
 
         // 冒號後面是樂章或詠嘆調的名稱；只取最後一段，前面的作品名稱兩邊寫法差很多
@@ -142,10 +167,22 @@ struct TitleFingerprint: Equatable {
         }
     }
 
+    private static func guestNames(in segment: String) -> Set<String> {
+        let trimmed = segment.trimmingCharacters(in: segmentEdges)
+        let names = featurePattern.stringByReplacingMatches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed), withTemplate: " ")
+        return TrackMatcher.artistSet(names).filter { !$0.hasPrefix("~") }
+    }
+
     // MARK: Romanization
 
     private static let romanizationLock = NSLock()
     private static var romanizationCache = [String: String]()
+
+    /// 假名與拉丁字母寫成的名字整理成同一種寫法（むト 與 Muto）；漢字的讀音不可靠，照原樣
+    static func romanizedName(_ name: String) -> String {
+        guard name.unicodeScalars.allSatisfy({ $0.isASCII || (0x3040...0x30FF).contains($0.value) }) else { return name }
+        return romanKey(name.unicodeScalars.allSatisfy(\.isASCII) ? name : japaneseReading(of: name))
+    }
 
     private static func romanized(body: String, core: String) -> Romanized? {
         var hasJapanese = false
@@ -251,12 +288,15 @@ final class TrackMatcher {
     static let durationTolerance: TimeInterval = 2.5
     /// 歌手與專輯都相同時，長度差多一點也不會是別首歌
     static let sameReleaseTolerance: TimeInterval = 4
+    /// 歌名、歌手、專輯與曲序全部相同時，差幾秒只是結尾的靜音長短不同
+    static let samePositionTolerance: TimeInterval = 8
     /// 只有專輯可依靠時（例如古典樂歌手是譯名），長度要更接近
     static let albumOnlyTolerance: TimeInterval = 1.5
 
     private struct Candidate {
         let track: LibraryTrack
         let versions: Set<String>
+        let qualifiers: Set<String>
         /// 單曲的版本有時只寫在專輯名稱裡
         let albumVersions: Set<String>
         let artists: Set<String>
@@ -291,6 +331,7 @@ final class TrackMatcher {
             let album = Self.albumKey(track.album)
             let candidate = Candidate(track: track,
                                       versions: fingerprint.versions,
+                                      qualifiers: fingerprint.qualifiers,
                                       albumVersions: Self.albumVersions(track.album, key: album, title: fingerprint),
                                       artists: Self.artistSet(track.artist).union(Self.artistSet(track.albumArtist ?? "")),
                                       album: album,
@@ -304,8 +345,38 @@ final class TrackMatcher {
         }
     }
 
+    /// 對得上的一個檔案。同一首歌硬碟上有好幾份時會有好幾個
+    private struct Found {
+        let candidate: Candidate
+        let confidence: LocalMatch.Confidence
+        let difference: TimeInterval
+        /// 括號裡的說明也相同
+        let sameQualifiers: Bool
+    }
+
     /// aliases：已經確定是同一位歌手的其他寫法（例如 André Rieu 與 安德烈・瑞歐），以這首歌的歌手名稱查
     func match(_ entry: MusicPlaylistEntry, aliases: [String: Set<String>] = [:]) -> LocalMatch? {
+        let credits = Self.credits(of: entry)
+        return found(for: entry, aliases: aliases).reduce(nil as Found?) { best, next in
+            guard let best else { return next }
+            return Self.isBetter(next, than: best, credits: credits) ? next : best
+        }.map { LocalMatch(track: $0.candidate.track, confidence: $0.confidence) }
+    }
+
+    /// 和 match 選出的檔案一樣好的其他份：把握程度與規格都相同，選哪一份都不影響音質
+    func equivalents(of match: LocalMatch, for entry: MusicPlaylistEntry, aliases: [String: Set<String>] = [:]) -> [LibraryTrack] {
+        let found = found(for: entry, aliases: aliases)
+        guard let chosen = found.first(where: { $0.candidate.track.path == match.track.path }) else { return [match.track] }
+        return found.filter {
+            $0.confidence == chosen.confidence && $0.sameQualifiers == chosen.sameQualifiers
+                && abs($0.candidate.track.duration - match.track.duration) <= MatchFallback.titleOnlyTolerance
+                && (abs($0.candidate.track.duration - match.track.duration) <= MatchFallback.identicalLength
+                    || Self.credits(of: $0.candidate.track) == Self.credits(of: match.track))
+                && $0.candidate.track.sampleRate == match.track.sampleRate && $0.candidate.track.bitsPerSample == match.track.bitsPerSample
+        }.map(\.candidate.track)
+    }
+
+    private func found(for entry: MusicPlaylistEntry, aliases: [String: Set<String>]) -> [Found] {
         let fingerprint = TitleFingerprint(title: entry.title)
         var artists = Self.artistSet(entry.artist).union(Self.artistSet(entry.albumArtist))
         for name in artists { artists.formUnion(aliases[name] ?? []) }
@@ -324,10 +395,10 @@ final class TrackMatcher {
         }
         if let candidates = byMovement[fingerprint.core] { pools.append((candidates, .movement)) }
 
-        var best: (candidate: Candidate, confidence: LocalMatch.Confidence, difference: TimeInterval)?
         // 兩邊歌名都標了 Live 時，專輯是不是現場專輯就不重要了
         let ignoresAlbumLiveness = fingerprint.versions.contains("live")
         for pool in pools {
+            var result = [Found]()
             for candidate in pool.candidates where candidate.isLiveAlbum == isLive || ignoresAlbumLiveness {
                 let sameAlbum = !album.isEmpty && Self.sameAlbum(album, candidate.album)
                 guard candidate.versions == fingerprint.versions
@@ -335,24 +406,26 @@ final class TrackMatcher {
                         || Self.differOnlyByLiveTag(candidate.versions, fingerprint.versions, liveAlbums: isLive && candidate.isLiveAlbum && sameAlbum)
                 else { continue }
                 let sameArtist = Self.overlaps(artists, candidate.artists)
+                let sameQualifiers = candidate.qualifiers == fingerprint.qualifiers
 
                 // Music 沒有回報長度的歌（例如尚未上架的曲目）只能靠文字，歌名、歌手、專輯都要相同
                 guard entry.duration > 0 else {
                     if pool.evidence == .full, sameArtist, sameAlbum {
-                        if let current = best, !Self.isBetter(candidate, .strong, 0, than: current) { continue }
-                        best = (candidate, .strong, 0)
+                        result.append(Found(candidate: candidate, confidence: .strong, difference: 0, sameQualifiers: sameQualifiers))
                     }
                     continue
                 }
                 let difference = abs(candidate.track.duration - entry.duration)
-                guard difference <= Self.sameReleaseTolerance else { continue }
+                guard sameAlbum || Self.isSameRecording(sameQualifiers: sameQualifiers, difference: difference) else { continue }
 
                 let confidence: LocalMatch.Confidence
                 switch pool.evidence {
                 case .full:
-                    if sameArtist && sameAlbum { confidence = .exact }
+                    if sameArtist && sameAlbum && difference <= Self.sameReleaseTolerance { confidence = .exact }
                     else if sameArtist && difference <= Self.durationTolerance { confidence = .strong }
                     else if sameAlbum && difference <= Self.albumOnlyTolerance { confidence = .strong }
+                    else if sameArtist && sameAlbum && sameQualifiers && difference <= Self.samePositionTolerance,
+                            Self.samePosition(candidate.track, entry) { confidence = .strong }
                     else { continue }
                 case .movement:
                     // 同名的專輯很多（Vivaldi: The Four Seasons），樂章名稱又會重複（Allegro），
@@ -362,16 +435,21 @@ final class TrackMatcher {
                     guard number == 0 || entry.trackNumber == 0 || number == entry.trackNumber else { continue }
                     confidence = .strong
                 }
-
-                if let current = best {
-                    guard Self.isBetter(candidate, confidence, difference, than: current) else { continue }
-                }
-                best = (candidate, confidence, difference)
+                result.append(Found(candidate: candidate, confidence: confidence, difference: difference, sameQualifiers: sameQualifiers))
             }
             // 完整歌名對得上就不必再看比較寬鬆的對法
-            if best != nil { break }
+            if !result.isEmpty { return result }
         }
-        return best.map { LocalMatch(track: $0.candidate.track, confidence: $0.confidence) }
+        return []
+    }
+
+    /// 括號裡的說明不同時（"Song" 與 "Song [PROGRESS]"），長度要一模一樣才是同一份錄音
+    static func isSameRecording(sameQualifiers: Bool, difference: TimeInterval) -> Bool {
+        sameQualifiers || difference <= MatchFallback.identicalLength
+    }
+
+    private static func samePosition(_ track: LibraryTrack, _ entry: MusicPlaylistEntry) -> Bool {
+        track.trackNumber > 0 && track.trackNumber == entry.trackNumber && max(track.discNumber, 1) == max(entry.discNumber, 1)
     }
 
     /// 歌手是譯名、只有樂章名稱對得上的候選：專輯、曲序與長度都要相同。是否採用由 MatchFallback 決定
@@ -410,9 +488,13 @@ final class TrackMatcher {
         key == title.core ? TitleFingerprint.versionTags(in: album) : []
     }
 
-    /// 歌名與版本相同的本地檔案，給 MatchResolver 的後備比對用
-    func tracks(matching fingerprint: TitleFingerprint) -> [LibraryTrack] {
-        (byTitle[fingerprint.core] ?? []).filter { $0.versions == fingerprint.versions }.map(\.track)
+    /// 歌名與版本相同、長度接近的本地檔案，給 MatchResolver 的後備比對用
+    func tracks(matching fingerprint: TitleFingerprint, duration: TimeInterval, tolerance: TimeInterval) -> [LibraryTrack] {
+        (byTitle[fingerprint.core] ?? []).filter {
+            let difference = abs($0.track.duration - duration)
+            return $0.versions == fingerprint.versions && difference <= tolerance
+                && Self.isSameRecording(sameQualifiers: $0.qualifiers == fingerprint.qualifiers, difference: difference)
+        }.map(\.track)
     }
 
     /// 比對前的共同處理：相容字元（例如康熙部首「⼭」）換成一般寫法，再忽略大小寫、繁簡與假名
@@ -420,13 +502,39 @@ final class TrackMatcher {
         SearchText.normalize(text.precomposedStringWithCompatibilityMapping)
     }
 
-    private static func isBetter(_ candidate: Candidate, _ confidence: LocalMatch.Confidence, _ difference: TimeInterval,
-                                 than current: (candidate: Candidate, confidence: LocalMatch.Confidence, difference: TimeInterval)) -> Bool {
-        if confidence != current.confidence { return confidence > current.confidence }
-        let lhs = candidate.track.sampleRate * Double(candidate.track.bitsPerSample)
+    /// 這首歌列出的所有演出者，歌名裡的客串也算
+    static func credits(of entry: MusicPlaylistEntry) -> Set<String> {
+        names(artistSet(entry.artist), guests: TitleFingerprint(title: entry.title).guests)
+    }
+
+    static func credits(of track: LibraryTrack) -> Set<String> {
+        names(artistSet(track.artist), guests: TitleFingerprint(title: track.title).guests)
+    }
+
+    private static func names(_ artists: Set<String>, guests: Set<String>) -> Set<String> {
+        Set(artists.filter { !$0.hasPrefix("~") }.union(guests).map(TitleFingerprint.romanizedName))
+    }
+
+    /// 兩份演出者名單有多像，1 是完全相同
+    static func agreement(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
+        let all = lhs.union(rhs).count
+        return all == 0 ? 1 : Double(lhs.intersection(rhs).count) / Double(all)
+    }
+
+    private static func isBetter(_ found: Found, than current: Found, credits: Set<String>) -> Bool {
+        if found.confidence != current.confidence { return found.confidence > current.confidence }
+        // 同一張專輯裡有 "Song" 和 "Song (Reprise)" 時，寫法一樣的那一首才對，規格高低是其次
+        if found.sameQualifiers != current.sameQualifiers { return found.sameQualifiers }
+        // 長度不同就是不同的錄音，例如 "Levitating" 與 "Levitating (feat. DaBaby)"，客串名單對得上的才是這一首
+        if abs(found.candidate.track.duration - current.candidate.track.duration) > MatchFallback.identicalLength {
+            let left = agreement(credits, Self.credits(of: found.candidate.track))
+            let right = agreement(credits, Self.credits(of: current.candidate.track))
+            if left != right { return left > right }
+        }
+        let lhs = found.candidate.track.sampleRate * Double(found.candidate.track.bitsPerSample)
         let rhs = current.candidate.track.sampleRate * Double(current.candidate.track.bitsPerSample)
         if lhs != rhs { return lhs > rhs }
-        return difference < current.difference
+        return found.difference < current.difference
     }
 
     /// 每位歌手一個名稱。兩個以上的拉丁字母單字另外加一個不分順序的寫法（開頭是 ~），
@@ -473,10 +581,23 @@ final class TrackMatcher {
             for right in rhs {
                 if left == right { return true }
                 let (shorter, longer) = left.count < right.count ? (left, right) : (right, left)
-                if shorter.count >= 2, longer.contains(shorter) { return true }
+                if contains(longer, name: shorter) { return true }
             }
         }
         return false
+    }
+
+    /// 這麼長的拉丁字母名字不會剛好是別的名字中間的一段；"DA"、"Sia" 這種短的會（Nightcor"d a"t、Ana"sia"）
+    private static let minimumEmbeddedName = 5
+
+    /// 中日文名字兩個字就夠獨特。短的拉丁字母名字前後不能還是拉丁字母，"G.E.M." 在「G.E.M. 鄧紫棋」裡才算
+    private static func contains(_ longer: String, name: String) -> Bool {
+        guard name.count >= 2, longer.contains(name) else { return false }
+        guard name.count < minimumEmbeddedName, name.unicodeScalars.allSatisfy(\.isASCII), let range = longer.range(of: name) else { return true }
+        func isLatin(_ character: Character) -> Bool { character.isASCII && character.isLetter }
+        let before = range.lowerBound > longer.startIndex ? longer[longer.index(before: range.lowerBound)] : nil
+        let after = range.upperBound < longer.endIndex ? longer[range.upperBound] : nil
+        return !(before.map(isLatin) ?? false) && !(after.map(isLatin) ?? false)
     }
 
     static func isLiveAlbum(_ text: String) -> Bool {

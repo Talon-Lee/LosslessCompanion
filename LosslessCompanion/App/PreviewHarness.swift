@@ -142,9 +142,12 @@ enum PreviewHarness {
             navigation.open(.inbox)
         case "musicrecent": navigation.open(.musicRecent)
         case "musicalbum":
-            if let index = Int(argument), model.index.recentMusic.indices.contains(index) {
+            // 也可以用標題的一部分，找得到「最近加入」以外的專輯
+            let album = Int(argument).map { model.index.recentMusic.indices.contains($0) ? model.index.recentMusic[$0] : nil }
+                ?? model.index.musicAlbumsByTrack.values.first { $0.title.contains(argument) }
+            if let album {
                 navigation.open(.musicRecent)
-                navigation.open(.musicAlbum(model.index.recentMusic[index]))
+                navigation.open(.musicAlbum(album))
             }
         case "settings":
             // 參數是分類，例如 settings:playback
@@ -154,6 +157,12 @@ enum PreviewHarness {
             navigation.open(.unmatched)
             // 比對要幾秒才跑完，太早開佇列是空的
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { navigation.review(model.reviewQueue) }
+        case "match":
+            // 參數是歌名的一部分；LC_PREVIEW_QUERY 預先填入搜尋欄
+            if let entry = model.playlists.library.first(where: { $0.title.contains(argument) }) {
+                navigation.open(.musicRecent)
+                navigation.matchLocal(entry)
+            }
         case "playlist":
             let playlists = model.playlists.playlists
             if let index = Int(argument), playlists.indices.contains(index) {
@@ -250,6 +259,9 @@ private struct PreviewComposite: View {
             }
             if let request = navigation.reviewRequest {
                 sheet { MatchReviewSheet(request: request) }
+            }
+            if let request = navigation.localMatchRequest {
+                sheet { LocalMatchPickerSheet(request: request) }
             }
             if let request = navigation.organizeRequest {
                 sheet { OrganizeSheet(request: request) }

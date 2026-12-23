@@ -842,6 +842,44 @@
         }
       }
     },
+    "%lld 首歌曲，%@，其中 %lld 首僅本地": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@arg1@, %2$@, %3$lld local only"
+          },
+          "substitutions": {
+            "arg1": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg song"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg songs"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld 首歌曲，%2$@，其中 %3$lld 首僅本地"
+          }
+        }
+      }
+    },
     "%lld%%": {
       "localizations": {
         "en": {
@@ -1042,6 +1080,16 @@
         }
       }
     },
+    "加入這個資料夾": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add This Folder"
+          }
+        }
+      }
+    },
     "固定 %@": {
       "localizations": {
         "en": {
@@ -1068,6 +1116,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fixed %@ (Studio Standard)"
+          }
+        }
+      }
+    },
+    "已連結到「%@」，連結後改給這首歌": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linked to “%@”. Linking moves it to this song."
+          }
+        }
+      }
+    },
+    "從 Finder 選擇…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose in Finder…"
+          }
+        }
+      }
+    },
+    "換個歌名或歌手試試，或改用檔案位置找。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try another title or artist, or search by file location."
+          }
+        }
+      }
+    },
+    "搜尋方式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search By"
           }
         }
       }
@@ -1118,6 +1206,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Review and Organize"
+          }
+        }
+      }
+    },
+    "檔案不在音樂資料夾裡。加入它所在的資料夾並掃描後，就能連結。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is outside your music folders. Add its folder and scan it to link the file."
+          }
+        }
+      }
+    },
+    "檔案在別的地方時，可以從 Finder 選擇。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If the file is somewhere else, choose it in the Finder."
+          }
+        }
+      }
+    },
+    "歌曲資訊": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Song Info"
+          }
+        }
+      }
+    },
+    "正在掃描「%@」，完成後會自動連結": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning “%@”. It will be linked when the scan finishes."
           }
         }
       }
@@ -3157,6 +3285,76 @@
         }
       }
     },
+    "用檔案位置找": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search by File Location"
+          }
+        }
+      }
+    },
+    "目前的 DAC 不支援這個規格": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current DAC does not support this format"
+          }
+        }
+      }
+    },
+    "輸入資料夾、檔名，或貼上路徑": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder, file name, or a pasted path"
+          }
+        }
+      }
+    },
+    "輸入資料夾或檔名的一部分，或貼上完整路徑。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type part of a folder or file name, or paste a full path."
+          }
+        }
+      }
+    },
+    "這個檔案不能以 Bit-Perfect 播放：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file can’t be played bit-perfect: %@"
+          }
+        }
+      }
+    },
+    "這張專輯其他歌曲所在的資料夾": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folders of the other songs on this album"
+          }
+        }
+      }
+    },
+    "選擇「%@」的本地檔案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the local file for “%@”"
+          }
+        }
+      }
+    },
     "雪國": {
       "localizations": {
         "en": {
@@ -3173,6 +3371,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Library"
+          }
+        }
+      }
+    },
+    "音樂庫還沒有這個檔案，重新掃描後就能連結。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is not in the library yet. Rescan to link it."
+          }
+        }
+      }
+    },
+    "音樂資料夾裡沒有這個位置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not in Your Music Folders"
           }
         }
       }

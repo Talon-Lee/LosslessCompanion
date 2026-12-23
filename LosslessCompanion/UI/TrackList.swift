@@ -19,12 +19,15 @@ struct TrackRowModel: Identifiable, Equatable {
     let isStreamOnly: Bool
     let isDimmed: Bool
     var isFavorite = false
+    /// 專輯裡 Apple Music 沒有、只有本地檔案的歌
+    var isLocalOnly = false
     /// 只有本地清單有這一欄
     var playCount: Int?
 
     static func == (lhs: TrackRowModel, rhs: TrackRowModel) -> Bool {
         lhs.id == rhs.id && lhs.index == rhs.index && lhs.isDimmed == rhs.isDimmed
-            && lhs.quality?.rate == rhs.quality?.rate && lhs.isFavorite == rhs.isFavorite && lhs.playCount == rhs.playCount
+            && lhs.quality?.rate == rhs.quality?.rate && lhs.isFavorite == rhs.isFavorite && lhs.isLocalOnly == rhs.isLocalOnly
+            && lhs.playCount == rhs.playCount
     }
 }
 
@@ -243,6 +246,10 @@ struct TrackRow: View {
                     .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
+                if row.isLocalOnly {
+                    OutlineTag(text: String(localized: "僅本地"), isStrong: false)
+                        .padding(.leading, 6)
+                }
                 Spacer(minLength: 0)
             }
 

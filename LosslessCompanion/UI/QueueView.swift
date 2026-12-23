@@ -139,9 +139,10 @@ struct QueueView: View {
                 if let file = album.tracks.first(where: { $0.path == item.local?.path }) ?? item.local {
                     Button("在 Finder 中顯示") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
                 }
-                if !isCurrent { Divider() }
             }
+            QueuePairingItem(item: item)
             if !isCurrent {
+                Divider()
                 Button("從待播清單移除") { player.remove(at: index) }
             }
         }

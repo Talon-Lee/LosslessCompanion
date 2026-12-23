@@ -502,7 +502,7 @@ struct DestinationPage: View {
             case .category(let category):
                 let category = current(category)
                 AlbumCollectionView(title: category.name, albums: category.albums)
-            case .musicAlbum(let album): PlaylistDetailView(playlist: album.playlist, albumArtist: album.artist)
+            case .musicAlbum(let album): PlaylistDetailView(playlist: album.playlist, album: album)
             case .streamArtist(let name): StreamArtistView(name: name)
             }
         }

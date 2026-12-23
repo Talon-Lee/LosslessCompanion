@@ -87,8 +87,17 @@ final class TrackMatcherTests: XCTestCase {
     func testDurationOutsideToleranceIsRejected() {
         let matcher = TrackMatcher(tracks: [makeTrack(title: "Song", seconds: 200)])
 
-        XCTAssertNil(matcher.match(makeEntry(title: "Song", seconds: 205)))
-        XCTAssertNotNil(matcher.match(makeEntry(title: "Song", seconds: 202)))
+        XCTAssertNil(matcher.match(makeEntry(title: "Song", number: 2, seconds: 205)))
+        XCTAssertNotNil(matcher.match(makeEntry(title: "Song", number: 2, seconds: 202)))
+    }
+
+    /// 歌名、歌手、專輯與曲序都相同時，差幾秒只是結尾的靜音長短不同
+    func testTheSamePositionOnTheSameAlbumAllowsMore() {
+        let matcher = TrackMatcher(tracks: [makeTrack(title: "Song", number: 3, seconds: 200)])
+
+        XCTAssertNotNil(matcher.match(makeEntry(title: "Song", number: 3, seconds: 206)))
+        XCTAssertNil(matcher.match(makeEntry(title: "Song", number: 3, seconds: 210)))
+        XCTAssertNil(matcher.match(makeEntry(title: "Song", album: "Another", number: 3, seconds: 206)))
     }
 
     func testArtistWrittenDifferentlyMatchesThroughAlbumSlot() {

@@ -988,6 +988,72 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(local.upcoming.last?.titles, ["C"])
     }
 
+    // MARK: Pairing while playing
+
+    private func pair(_ name: String, with title: String) {
+        let previous = player.currentSource
+        player.currentSource = { item in
+            guard item.title == name else { return previous(item) }
+            return QueueItem(id: item.id, title: item.title, artist: item.artist, album: item.album, duration: item.duration,
+                             route: .local, local: makeTrack(title: title), stream: item.stream)
+        }
+        player.refreshSources()
+    }
+
+    func testPairingAnUpcomingSongAddsItToTheEngineRun() {
+        startLocal([localItem("A"), streamItem("B", trackID: "BB"), localItem("C")])
+        XCTAssertEqual(local.playedRuns, [["A"]])
+
+        pair("B", with: "B file")
+
+        XCTAssertEqual(player.queue.map(\.route), [.local, .local, .local])
+        XCTAssertEqual(local.upcoming.map(\.titles), [["B file", "C"]])
+        XCTAssertEqual(local.playedRuns.count, 1, "正在播的歌不中斷")
+        local.onTrackStarted?(1, format, .directInteger)
+        XCTAssertEqual(player.currentItem?.title, "B")
+    }
+
+    func testPairingTheStreamedSongWaitsUntilItPlaysAgain() {
+        startStream([streamItem("A", trackID: "AA"), streamItem("B", trackID: "BB")])
+
+        pair("A", with: "A file")
+        XCTAssertEqual(player.activeRoute, .appleMusic)
+        XCTAssertEqual(stream.played.count, 1)
+        XCTAssertTrue(local.playedRuns.isEmpty)
+
+        player.jump(to: 0)
+        XCTAssertEqual(player.currentItem?.route, .local)
+        local.finishPlay()
+        XCTAssertEqual(local.playedRuns, [["A file"]])
+    }
+
+    /// 引擎手上還是舊的檔案，跳回去時要用新的重新開始
+    func testChangingTheFileOfAPlayedSongRestartsWhenJumpingBack() {
+        startLocal(["A", "B", "C"].map { localItem($0) })
+        local.onTrackStarted?(2, format, .directInteger)
+
+        pair("A", with: "A file")
+        XCTAssertTrue(local.upcoming.isEmpty)
+        player.jump(to: 1)
+        XCTAssertEqual(local.skips, [1], "沒有改到的歌還在同一段播放裡")
+
+        player.jump(to: 0)
+        local.finishPlay()
+        XCTAssertEqual(local.playedRuns.last, ["A file", "B", "C"])
+    }
+
+    func testChangingTheFileOfTheCurrentSongTakesEffectOnTheNextPlay() {
+        startLocal(["A", "B"].map { localItem($0) })
+        pair("A", with: "A file")
+        XCTAssertEqual(player.currentItem?.local?.title, "A")
+        XCTAssertTrue(local.upcoming.isEmpty)
+
+        player.jump(to: 0)
+        local.finishPlay()
+        XCTAssertEqual(local.playedRuns.last, ["A file", "B"])
+        XCTAssertTrue(local.skips.isEmpty)
+    }
+
     func testCurrentSongCannotBeRemoved() {
         startLocal(["A", "B"].map { localItem($0) })
         player.remove(at: 0)

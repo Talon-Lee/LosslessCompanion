@@ -813,7 +813,7 @@ final class DebugControl: NSObject {
         let queue = model.reviewQueue
         let rows = queue.dropFirst(start).prefix(count).map { track -> String in
             let top = model.suggester.suggestions(for: track, limit: 1).first
-            let target = top.map { "\($0.score) \($0.entry.title) | \($0.entry.artist) | \($0.entry.album) | \($0.reasons.joined(separator: ","))" } ?? "-"
+            let target = top.map { "\($0.score) \($0.entry.title) | \($0.entry.artist) | \($0.entry.album) | \(MatchReason.summary($0.reasons))" } ?? "-"
             let taken = top.flatMap { model.match(for: $0.entry) }.map { " TAKEN " + $0.track.path } ?? ""
             return "\(track.path) -> \(target)\(taken)"
         }

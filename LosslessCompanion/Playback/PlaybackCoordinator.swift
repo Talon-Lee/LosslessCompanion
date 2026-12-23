@@ -38,6 +38,8 @@ final class PlaybackCoordinator: ObservableObject {
     var followsAutoplay: () -> Bool = { false }
     /// 跟上了一首自動播放的歌。它是 Music 先開始播的，規格可能在這之前就到了
     var onAutoplayFollowed: (() -> Void)?
+    /// 這首歌照目前的配對該怎麼播。加入佇列之後才配對的歌，輪到時要用新的檔案
+    var currentSource: (QueueItem) -> QueueItem = { $0 }
 
     var currentItem: QueueItem? {
         currentIndex.flatMap { queue.indices.contains($0) ? queue[$0] : nil }
@@ -199,6 +201,20 @@ final class PlaybackCoordinator: ObservableObject {
         syncLocalRun()
     }
 
+    /// 配對改變後，其他歌改用新的來源。正在播的不中斷，下次播到才換
+    func refreshSources() {
+        let updated = queue.enumerated().map { $0.offset == currentIndex ? $0.element : currentSource($0.element) }
+        let changed = queue.indices.filter { queue[$0] != updated[$0] }
+        guard let last = changed.last else { return }
+        queue = updated
+        guard let currentIndex else { return }
+        // 引擎手上還是舊的檔案，已播放的那幾首移出這段播放，跳回去時才會重新開始
+        if let run = localRun, let stale = changed.last(where: { $0 < currentIndex }), run.contains(stale) {
+            localRun = (stale + 1)..<run.upperBound
+        }
+        if last > currentIndex { syncLocalRun() }
+    }
+
     func togglePause() {
         switch status {
         case .playing: setPaused(true)
@@ -235,7 +251,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     func jump(to index: Int) {
         guard queue.indices.contains(index) else { return }
-        if engineActive, let localRun, localRun.contains(index) {
+        if engineActive, let localRun, localRun.contains(index), currentSource(queue[index]) == queue[index] {
             generation &+= 1
             select(index)
             status = .playing
@@ -336,6 +352,8 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func start(at index: Int) {
         let index = dropAutoplayItems(keeping: index)
+        let source = currentSource(queue[index])
+        if source != queue[index] { queue[index] = source }
         generation &+= 1
         cancelTimers()
         autoplayWatch = nil
