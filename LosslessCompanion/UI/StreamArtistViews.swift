@@ -50,10 +50,9 @@ struct ArtistCard: View {
             ArtworkView(source: artwork, side: Self.side, radius: Self.side / 2)
         }
         else if let remoteArtwork {
-            AsyncImage(url: remoteArtwork) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
+            ZStack {
                 placeholder
+                LateRemoteImage(url: remoteArtwork)
             }
         }
         else {
@@ -188,23 +187,26 @@ struct StreamArtistView: View {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 header(artist, items: items, albumCount: buckets.count)
                 SegmentedPicker("檢視方式", selection: $mode, options: StreamArtistMode.allCases, label: \.title)
-                switch mode {
-                case .albums:
-                    LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
-                        ForEach(buckets) { bucket in
-                            if let album = bucket.album { MusicAlbumCard(album: album) }
-                            else { StreamAlbumCard(bucket: bucket) }
+                VStack(alignment: .leading, spacing: Theme.pageSpacing) {
+                    switch mode {
+                    case .albums:
+                        LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
+                            ForEach(buckets) { bucket in
+                                if let album = bucket.album { MusicAlbumCard(album: album) }
+                                else { StreamAlbumCard(bucket: bucket) }
+                            }
                         }
-                    }
-                    if !loose.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            SectionHeading(title: String(localized: "沒有專輯的歌曲"))
-                            StreamTrackList(items: loose)
+                        if !loose.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                SectionHeading(title: String(localized: "沒有專輯的歌曲"))
+                                StreamTrackList(items: loose)
+                            }
                         }
+                    case .tracks:
+                        StreamTrackList(items: items)
                     }
-                case .tracks:
-                    StreamTrackList(items: items)
                 }
+                .fadesIn(on: mode)
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)

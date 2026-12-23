@@ -52,6 +52,21 @@ final class ChangeMotionTests: XCTestCase {
         XCTAssertFalse(Motion.isKeyboard(.scrollWheel, at: 10, now: 10))
     }
 
+    // MARK: - 換頁
+
+    /// 打字過程中一直是同一頁，只有進出搜尋與換頁才淡入
+    func testTypingInTheSearchFieldStaysOnOnePage() {
+        let navigation = NavigationModel()
+        navigation.open(.songs)
+        XCTAssertEqual(MainPageKey(navigation), .page(.songs))
+        navigation.searchText = "a"
+        XCTAssertEqual(MainPageKey(navigation), .search)
+        navigation.searchText = "ab"
+        XCTAssertEqual(MainPageKey(navigation), .search)
+        navigation.searchText = ""
+        XCTAssertEqual(MainPageKey(navigation), .page(.songs))
+    }
+
     // MARK: - 換歌的方向
 
     func testTheTitleMovesOnlyToANeighbour() {

@@ -494,6 +494,7 @@ extension View {
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
                     .strokeBorder(Theme.accent.opacity(isFocused ? 0.55 : 0), lineWidth: 1.5)
+                    .animation(Motion.unlessKeyboard(Motion.hover), value: isFocused)
                     .allowsHitTesting(false)
             }
     }
@@ -504,18 +505,22 @@ struct SearchClearButton: View {
     @Binding var text: String
 
     var body: some View {
-        if !text.isEmpty {
-            Button {
-                text = ""
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondaryInk)
+        ZStack {
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(IconButtonStyle(side: 20))
+                .padding(-4)
+                .accessibilityLabel("清除搜尋")
+                .transition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
             }
-            .buttonStyle(IconButtonStyle(side: 20))
-            .padding(-4)
-            .accessibilityLabel("清除搜尋")
         }
+        .animation(Motion.hover, value: text.isEmpty)
     }
 }
 

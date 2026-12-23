@@ -32,10 +32,13 @@ struct SearchResultsView: View {
                 PageHeader(title: String(localized: "搜尋結果")) {
                     SegmentedPicker("搜尋範圍", selection: $scope, options: SearchScope.allCases, label: \.title)
                 }
-                switch scope {
-                case .local: LocalSearchResults(query: query)
-                case .appleMusic: AppleMusicSearchResults(query: query)
+                VStack(alignment: .leading, spacing: Theme.pageSpacing) {
+                    switch scope {
+                    case .local: LocalSearchResults(query: query)
+                    case .appleMusic: AppleMusicSearchResults(query: query)
+                    }
                 }
+                .fadesIn(on: scope)
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -53,7 +56,7 @@ private struct CardSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 SectionHeading(title: title)
-                if isLoading { ProgressView().controlSize(.small) }
+                if isLoading { ProgressView().controlSize(.small).fadesInOnAppear() }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 22) { content() }
@@ -119,8 +122,7 @@ private struct LocalSearchResults: View {
             }
         }
         if artists.isEmpty, albums.isEmpty, tracks.isEmpty {
-            ContentUnavailableView.search(text: query)
-                .frame(maxWidth: .infinity)
+            ContentUnavailableView.search(text: query).emptyState()
         }
     }
 }
@@ -196,8 +198,7 @@ private struct AppleMusicSearchResults: View {
             }
             catalogSections
             if !hasLibraryResults, catalog?.isEmpty ?? true, phase != .loading {
-                ContentUnavailableView.search(text: query)
-                    .frame(maxWidth: .infinity)
+                ContentUnavailableView.search(text: query).emptyState()
             }
         }
         .task(id: query) { await loadCatalog() }
@@ -221,34 +222,39 @@ private struct AppleMusicSearchResults: View {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 HStack(spacing: 8) {
                     SectionHeading(title: String(localized: "Apple Music 目錄"))
-                    if phase == .loading { ProgressView().controlSize(.small) }
+                    if phase == .loading { ProgressView().controlSize(.small).fadesInOnAppear() }
                 }
                 if phase == .failed {
                     Text("無法連上 Apple Music 目錄，稍後再試。")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.secondaryInk)
+                        .fadesInOnAppear()
                 }
                 if let catalog {
-                    if !catalog.songs.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            subheading(String(localized: "歌曲"))
-                            LazyVStack(spacing: 0) {
-                                ForEach(catalog.songs) { CatalogSongRow(item: $0) }
+                    // 第一批結果淡入，接著打字時直接換
+                    VStack(alignment: .leading, spacing: Theme.pageSpacing) {
+                        if !catalog.songs.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                subheading(String(localized: "歌曲"))
+                                LazyVStack(spacing: 0) {
+                                    ForEach(catalog.songs) { CatalogSongRow(item: $0) }
+                                }
+                            }
+                        }
+                        if !catalog.albums.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                subheading(String(localized: "專輯"))
+                                catalogCards(catalog.albums)
+                            }
+                        }
+                        if !catalog.artists.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                subheading(String(localized: "歌手"))
+                                catalogCards(catalog.artists)
                             }
                         }
                     }
-                    if !catalog.albums.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            subheading(String(localized: "專輯"))
-                            catalogCards(catalog.albums)
-                        }
-                    }
-                    if !catalog.artists.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            subheading(String(localized: "歌手"))
-                            catalogCards(catalog.artists)
-                        }
-                    }
+                    .fadesInOnAppear()
                 }
             }
         }
@@ -321,15 +327,12 @@ private struct CatalogArtwork: View {
     var symbol = "music.note"
 
     var body: some View {
-        AsyncImage(url: url) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            ZStack {
-                Theme.ink.opacity(0.08)
-                Image(systemName: symbol)
-                    .font(.system(size: side * 0.3))
-                    .foregroundStyle(Theme.secondaryInk)
-            }
+        ZStack {
+            Theme.ink.opacity(0.08)
+            Image(systemName: symbol)
+                .font(.system(size: side * 0.3))
+                .foregroundStyle(Theme.secondaryInk)
+            LateRemoteImage(url: url)
         }
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))

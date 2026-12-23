@@ -142,7 +142,8 @@ struct ArtistDetailView: View {
                     if mode == .tracks, !tracks.isEmpty { LocalTrackSortMenu(sortKey: Self.sortKey) }
                     if mode != .appleMusic { FormatFilterMenu(filter: $filter) }
                 }
-                content(mode, streamItems: streamItems)
+                VStack(alignment: .leading, spacing: Theme.pageSpacing) { content(mode, streamItems: streamItems) }
+                    .fadesIn(on: mode)
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,7 +235,7 @@ struct ArtistDetailView: View {
         case .albums:
             if shownAlbums.isEmpty && guestTracks.isEmpty {
                 if query.isEmpty { NoFormatMatches(filter: filter) }
-                else { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
+                else { ContentUnavailableView.search(text: query).emptyState() }
             }
             else {
                 AlbumGrid(albums: albumSort.sorted(shownAlbums))
@@ -246,7 +247,7 @@ struct ArtistDetailView: View {
                 }
             }
         case .tracks:
-            if tracks.isEmpty && !query.isEmpty { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
+            if tracks.isEmpty && !query.isEmpty { ContentUnavailableView.search(text: query).emptyState() }
             else if tracks.isEmpty { NoFormatMatches(filter: filter) }
             else { LocalTrackList(tracks: tracks, sortKey: Self.sortKey, showsSortMenu: false) }
         case .appleMusic:
@@ -254,7 +255,7 @@ struct ArtistDetailView: View {
         case .folders:
             if tracks.isEmpty {
                 if query.isEmpty { NoFormatMatches(filter: filter) }
-                else { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
+                else { ContentUnavailableView.search(text: query).emptyState() }
             }
             else {
                 let tracks = self.tracks

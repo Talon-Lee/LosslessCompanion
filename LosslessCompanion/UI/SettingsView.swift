@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 struct SettingsView: View {
@@ -27,6 +28,7 @@ struct SettingsView: View {
     @State private var revealCount = 0
     @State private var isNarrow = false
     @State private var light = SelectionLight()
+    @State private var notificationsDenied = false
 
     private static let directoryWidth: CGFloat = 220
     /// 待播清單打開、視窗又窄時，目錄讓一點寬度給右邊的內容
@@ -175,6 +177,7 @@ struct SettingsView: View {
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
                 .environment(\.settingsHighlight, highlighted)
+                .animation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving), value: conditionalRows)
                 // 換分類時從頂端開始
                 .id(category)
                 .task(id: revealCount) {
@@ -189,6 +192,17 @@ struct SettingsView: View {
                 }
             }
         }
+        .fadesIn(on: category)
+        .onReceive(TrackChangeNotifier.shared?.$isDenied.eraseToAnyPublisher() ?? Just(false).eraseToAnyPublisher()) { notificationsDenied = $0 }
+    }
+
+    /// 會出現或消失的列、會變長變短的說明。改變時展開或收起，下面的列一起讓開
+    private var conditionalRows: [String] {
+        var failure = ""
+        if case .failed(let reason) = playlists.syncState { failure = reason }
+        return ["\(settings.language != settings.launchLanguage)", "\(settings.notifiesTrackChanges && notificationsDenied)", failure,
+                hogModeDetail, settings.defaultPreference.detail, model.routing.currentUID ?? "", "\(library.folders.count)",
+                "\(playlists.lastSynced == nil)", "\(library.isScanning)"]
     }
 
     @ViewBuilder
@@ -330,6 +344,8 @@ struct SettingsView: View {
             Text(settings.defaultPreference.detail)
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: settings.defaultPreference.detail, alignment: .leading)
             Toggle(SettingsItem.keepsRunning.title, isOn: $settings.keepsRunningInBackground)
                 .settingsAnchor(.keepsRunning)
             Text(SettingsItem.keepsRunning.detail ?? "")
@@ -340,9 +356,7 @@ struct SettingsView: View {
             Text(SettingsItem.trackNotifications.detail ?? "")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.secondaryInk)
-            if settings.notifiesTrackChanges, let notifier = TrackChangeNotifier.shared {
-                NotificationPermissionHint(notifier: notifier)
-            }
+            if settings.notifiesTrackChanges, notificationsDenied { NotificationPermissionHint() }
         }
     }
 
@@ -453,6 +467,8 @@ struct SettingsView: View {
             Text(hogModeDetail)
                 .font(.system(size: 11))
                 .foregroundStyle(model.bridgeProblem == nil ? Theme.secondaryInk : Color.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .swaps(on: hogModeDetail, alignment: .leading)
             if StreamRateMatcher.isLosslessSwitcherRunning {
                 Text("LosslessSwitcher 正在執行，串流的取樣率切換交給它處理。")
                     .font(.system(size: 11))
@@ -868,20 +884,16 @@ private struct FolderRow: View {
 
 /// 開關打開了，但 macOS 的通知設定擋掉了本 App：說明原因並帶到系統設定
 private struct NotificationPermissionHint: View {
-    @ObservedObject var notifier: TrackChangeNotifier
-
     var body: some View {
-        if notifier.isDenied {
-            HStack {
-                Text("macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.orange)
-                Spacer()
-                Button("打開通知設定") {
-                    let id = Bundle.main.bundleIdentifier ?? ""
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
-                        NSWorkspace.shared.open(url)
-                    }
+        HStack {
+            Text("macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.orange)
+            Spacer()
+            Button("打開通知設定") {
+                let id = Bundle.main.bundleIdentifier ?? ""
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+                    NSWorkspace.shared.open(url)
                 }
             }
         }

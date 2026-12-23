@@ -89,6 +89,7 @@ struct HomeView: View {
                         // 卡片捲到頁面邊緣才消失，不在留白處切出一條直線
                         .scrollClipDisabled()
                     }
+                    .transition(.row)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -96,6 +97,8 @@ struct HomeView: View {
                     AlbumGrid(albums: recentAlbums, fixedTileWidth: 170)
                 }
             }
+            // 播放列表與配對結果比頁面晚到，下面的區段平順讓開
+            .animation(Motion.moving(Motion.reveal), value: [playlists.playlists.isEmpty, model.libraryCoverage.matched > 0])
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -133,6 +136,7 @@ private struct HomeCoverage: View {
                 }
                 .scrollClipDisabled()
             }
+            .transition(.row)
         }
     }
 }
@@ -167,8 +171,7 @@ struct AlbumsView: View {
                     .accessibilityLabel("排序方式")
                 }
                 if albums.isEmpty && !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 else if albums.isEmpty && filter != .all {
                     NoFormatMatches(filter: filter)
@@ -288,8 +291,7 @@ struct NoFormatMatches: View {
     let filter: FormatFilter
 
     var body: some View {
-        ContentUnavailableView("沒有符合「\(filter.title)」的檔案", systemImage: "line.3.horizontal.decrease")
-            .frame(maxWidth: .infinity)
+        ContentUnavailableView("沒有符合「\(filter.title)」的檔案", systemImage: "line.3.horizontal.decrease").emptyState()
     }
 }
 
@@ -345,8 +347,7 @@ struct AlbumCollectionView: View {
                         .padding(.leading, 4)
                 }
                 if shown.isEmpty, !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 else {
                     AlbumGrid(albums: shown)
@@ -371,8 +372,7 @@ struct RecentlyAddedView: View {
                     ExportPageButton(title: String(localized: "最近加入"), albums: albums)
                 }
                 if albums.isEmpty, !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 else {
                     AlbumGrid(albums: albums)
@@ -393,8 +393,7 @@ struct MusicRecentView: View {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                 PageTitle(title: String(localized: "Apple Music 最近加入"))
                 if model.index.recentMusic.isEmpty {
-                    ContentUnavailableView("還沒有同步 Apple Music 資料庫", systemImage: "clock")
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView("還沒有同步 Apple Music 資料庫", systemImage: "clock").emptyState()
                 }
                 else {
                     LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
@@ -448,12 +447,10 @@ struct CompilationsView: View {
                     ExportPageButton(title: String(localized: "合輯"), albums: albums)
                 }
                 if model.index.compilations.isEmpty {
-                    ContentUnavailableView("沒有合輯", systemImage: "person.2")
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView("沒有合輯", systemImage: "person.2").emptyState()
                 }
                 else if albums.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 else {
                     AlbumGrid(albums: albums)
@@ -513,12 +510,10 @@ struct CategoryListView: View {
                     PlaylistSearchField(text: $query, prompt: searchPrompt)
                 }
                 if groups.isEmpty {
-                    ContentUnavailableView(emptyMessage, systemImage: "music.note.list")
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView(emptyMessage, systemImage: "music.note.list").emptyState()
                 }
                 else if shown.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, group in
@@ -613,20 +608,23 @@ struct UnmatchedView: View {
                     .disabled(model.reviewQueue.isEmpty || playlists.library.isEmpty)
                 }
 
-                switch mode {
-                case .albums:
-                    let albums = model.searching(model.index.unmatchedAlbums, query)
-                    if albums.isEmpty, !query.isEmpty { searchEmpty }
-                    else { AlbumGrid(albums: AlbumSortKey.title.sorted(albums)) }
-                case .tracks:
-                    let shown = model.searching(tracks, query)
-                    if shown.isEmpty, !query.isEmpty { searchEmpty }
-                    else { LocalTrackList(tracks: shown, sortKey: Self.sortKey, showsSortMenu: false) }
-                case .duplicates:
-                    DuplicateList()
-                case .reviewed:
-                    ReviewedList()
+                VStack(alignment: .leading, spacing: Theme.pageSpacing) {
+                    switch mode {
+                    case .albums:
+                        let albums = model.searching(model.index.unmatchedAlbums, query)
+                        if albums.isEmpty, !query.isEmpty { searchEmpty }
+                        else { AlbumGrid(albums: AlbumSortKey.title.sorted(albums)) }
+                    case .tracks:
+                        let shown = model.searching(tracks, query)
+                        if shown.isEmpty, !query.isEmpty { searchEmpty }
+                        else { LocalTrackList(tracks: shown, sortKey: Self.sortKey, showsSortMenu: false) }
+                    case .duplicates:
+                        DuplicateList()
+                    case .reviewed:
+                        ReviewedList()
+                    }
                 }
+                .fadesIn(on: mode)
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -636,8 +634,7 @@ struct UnmatchedView: View {
     private static let sortKey = "local.unmatched"
 
     private var searchEmpty: some View {
-        ContentUnavailableView.search(text: query)
-            .frame(maxWidth: .infinity)
+        ContentUnavailableView.search(text: query).emptyState()
     }
 
     private var summary: String {
@@ -708,20 +705,22 @@ struct LocalOnlyView: View {
                         WrappingRow { controls(marked: marked) }
                     }
                 }
-                if model.localOnlyTracks.isEmpty {
-                    ContentUnavailableView("沒有僅本地的曲目", systemImage: "internaldrive")
-                        .frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: Theme.pageSpacing) {
+                    if model.localOnlyTracks.isEmpty {
+                        ContentUnavailableView("沒有僅本地的曲目", systemImage: "internaldrive").emptyState()
+                    }
+                    else if mode == .albums {
+                        let albums = model.searching(model.localOnlyAlbums, query)
+                        if albums.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).emptyState() }
+                        else { AlbumGrid(albums: AlbumSortKey.title.sorted(albums)) }
+                    }
+                    else {
+                        let shown = model.searching(model.localOnlyTracks, query)
+                        if shown.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).emptyState() }
+                        else { LocalTrackList(tracks: shown, sortKey: "local.localOnly", showsSortMenu: false) }
+                    }
                 }
-                else if mode == .albums {
-                    let albums = model.searching(model.localOnlyAlbums, query)
-                    if albums.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
-                    else { AlbumGrid(albums: AlbumSortKey.title.sorted(albums)) }
-                }
-                else {
-                    let shown = model.searching(model.localOnlyTracks, query)
-                    if shown.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query).frame(maxWidth: .infinity) }
-                    else { LocalTrackList(tracks: shown, sortKey: "local.localOnly", showsSortMenu: false) }
-                }
+                .fadesIn(on: mode)
             }
             .padding(Theme.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -740,8 +739,7 @@ struct DuplicateList: View {
 
     var body: some View {
         if tracks.isEmpty {
-            ContentUnavailableView("沒有重複檔案", systemImage: "doc.on.doc")
-                .frame(maxWidth: .infinity)
+            ContentUnavailableView("沒有重複檔案", systemImage: "doc.on.doc").emptyState()
         }
         else {
             VStack(alignment: .leading, spacing: 10) {
@@ -816,8 +814,7 @@ private struct ReviewedList: View {
 
     var body: some View {
         if tracks.isEmpty {
-            ContentUnavailableView("還沒有校閱過的曲目", systemImage: "checklist")
-                .frame(maxWidth: .infinity)
+            ContentUnavailableView("還沒有校閱過的曲目", systemImage: "checklist").emptyState()
         }
         else {
             LazyVStack(spacing: 0) {
@@ -968,8 +965,7 @@ struct ArtistsView: View {
                     PlaylistSearchField(text: $query, prompt: "在歌手中搜尋")
                 }
                 if artists.isEmpty, !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(Array(artists.enumerated()), id: \.element.id) { index, artist in
@@ -1007,8 +1003,7 @@ struct SongsView: View {
                     FormatFilterMenu(filter: $filter)
                 }
                 if tracks.isEmpty && !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView.search(text: query).emptyState()
                 }
                 else if tracks.isEmpty && filter != .all {
                     NoFormatMatches(filter: filter)

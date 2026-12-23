@@ -86,8 +86,7 @@ struct FolderPlaylistView: View {
                 }
 
                 if tracks.isEmpty {
-                    ContentUnavailableView("這個資料夾目前沒有可播放的音檔", systemImage: "folder")
-                        .frame(maxWidth: .infinity)
+                    ContentUnavailableView("這個資料夾目前沒有可播放的音檔", systemImage: "folder").emptyState()
                 }
                 else {
                     HStack {
@@ -97,8 +96,7 @@ struct FolderPlaylistView: View {
                     }
                     let shown = model.searching(tracks, query)
                     if shown.isEmpty, !query.isEmpty {
-                        ContentUnavailableView.search(text: query)
-                            .frame(maxWidth: .infinity)
+                        ContentUnavailableView.search(text: query).emptyState()
                     }
                     else {
                         LocalTrackList(tracks: shown, sortKey: "folder.\(playlist.id)", showsSortMenu: false)

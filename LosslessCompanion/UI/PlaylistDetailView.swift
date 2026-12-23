@@ -51,8 +51,7 @@ struct PlaylistDetailView: View {
                         TrackSortMenu(sort: sort, originalTitle: originalSortTitle)
                     }
                     if songs.isEmpty, !query.isEmpty {
-                        ContentUnavailableView.search(text: query)
-                            .frame(maxWidth: .infinity)
+                        ContentUnavailableView.search(text: query).emptyState()
                     }
                     else {
                         TrackListView(rows: rows(songs), showsSortMenu: false, sort: sort,

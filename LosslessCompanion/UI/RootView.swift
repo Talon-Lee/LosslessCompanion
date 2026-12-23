@@ -313,7 +313,10 @@ struct PageStack: View {
 
     var body: some View {
         ZStack {
-            layer(isTop: navigation.path.isEmpty) { MainPage() }
+            layer(isTop: navigation.path.isEmpty) {
+                // 進出搜尋各淡一次；打字過程中結果直接換
+                MainPage().fadesIn(on: MainPageKey(navigation), evenFromKeyboard: !navigation.searchText.isEmpty)
+            }
             ForEach(Array(navigation.path.enumerated()), id: \.offset) { index, destination in
                 layer(isTop: index == navigation.path.count - 1) { DestinationPage(destination: destination) }
                     // 新的一頁淡入；返回時底下那一頁已經在那裡，直接露出來
@@ -432,6 +435,16 @@ struct StallBanner: View {
             .background(Theme.ink.opacity(0.05))
             .transition(.opacity)
         }
+    }
+}
+
+/// 主頁目前是哪一頁。搜尋中不管打了什麼都算同一頁
+enum MainPageKey: Equatable {
+    case search
+    case page(SidebarItem)
+
+    init(_ navigation: NavigationModel) {
+        self = navigation.searchText.isEmpty ? .page(navigation.selection ?? .home) : .search
     }
 }
 

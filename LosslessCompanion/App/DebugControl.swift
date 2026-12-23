@@ -13,6 +13,7 @@ import ImageIO
 
 final class DebugControl: NSObject {
     static let shared = DebugControl()
+    private static var keptMusic: MusicSnapshot?
 
     private var directory: URL?
     private var timer: Timer?
@@ -159,6 +160,17 @@ final class DebugControl: NSObject {
             let tracks = Array(model.library.tracks.prefix(Int(arguments[0]) ?? 1))
             if arguments.contains("next") { model.playNext(tracks: tracks) }
             else { model.enqueue(tracks: tracks) }
+        case "search":
+            // search [字]：側欄的搜尋文字，不給字就清掉
+            model.navigation.searchText = arguments.joined(separator: " ")
+        case "option":
+            // option <名稱> <值>：設定頁裡會讓列出現或消失的那幾個
+            switch arguments[0] {
+            case "language": model.settings.language = arguments[1] == "other" ? (model.settings.launchLanguage == .english ? .traditionalChinese : .english)
+                : model.settings.launchLanguage
+            case "source": model.settings.defaultPreference = RoutePreference.allCases[Int(arguments[1]) ?? 0]
+            default: break
+            }
         case "loading":
             // loading <0|1>：假裝正在載入這首歌，看轉圈怎麼出現
             DebugFlags.shared.isLoading = arguments.first == "1"
@@ -263,6 +275,13 @@ final class DebugControl: NSObject {
                 MusicPlaylist(id: "debug-\($0)", name: "測試播放列表 \($0 + 1)", isSmart: false, isSubscription: false, entries: [])
             }
             model.playlists.debugReplace(MusicSnapshot(playlists: fakes + kept, library: model.playlists.library))
+        case "music":
+            // music <0|1>：假裝還沒同步過 Apple Music，1 換回來。只在記憶體裡
+            if arguments[0] == "0" {
+                Self.keptMusic = MusicSnapshot(playlists: model.playlists.playlists, library: model.playlists.library)
+                model.playlists.debugReplace(MusicSnapshot(playlists: [], library: []))
+            }
+            else if let kept = Self.keptMusic { model.playlists.debugReplace(kept) }
         case "divider":
             // divider <第幾個分割畫面> <位置>：拖不到分隔線（視窗不在前景），直接移動它
             guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }

@@ -14,7 +14,8 @@ extension Motion {
     /// 文字與圖換成另一份：前三分之一舊的淡掉，之後新的才進來
     static let swap = Animation.easeOut(duration: 0.2)
     /// 整頁內容換掉：只有新的淡入，舊的立刻讓開
-    static let content = Animation.easeOut(duration: 0.14)
+    static let content = Animation.easeOut(duration: contentTime)
+    static let contentTime: TimeInterval = 0.14
     /// 列出現或離開，旁邊的讓開或補上
     static let reveal = Animation.easeOut(duration: 0.18)
 
@@ -127,6 +128,47 @@ private struct SwapOnChange<Content: View, Key: Hashable>: View {
     }
 }
 
+// MARK: - 整塊內容換掉
+
+extension View {
+    /// 這一塊的內容換成另一批時淡入。舊的立刻讓開，新的從六成開始：從全透明開始的話，第一格是一片空白，像閃了一下。
+    /// 只動外層的透明度，裡面有幾千列也一樣快，也不會讓列跟著移動。第一次出現不動
+    func fadesIn<Key: Equatable>(on key: Key, evenFromKeyboard: Bool = false) -> some View {
+        modifier(FadeOnChange(key: key, start: evenFromKeyboard || !Motion.isKeyboard ? 0.6 : 1))
+    }
+
+    /// 出現時自己淡入：空狀態、晚一點才到的結果。鍵盤造成的直接出現
+    func fadesInOnAppear() -> some View { modifier(FadeOnAppear()) }
+
+    /// 頁面中間的空狀態
+    func emptyState() -> some View { frame(maxWidth: .infinity).fadesInOnAppear() }
+}
+
+private struct FadeOnChange<Key: Equatable>: ViewModifier {
+    let key: Key
+    let start: Double
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: 1.0, trigger: key) { content, opacity in
+            content.opacity(opacity)
+        } keyframes: { _ in
+            MoveKeyframe(start)
+            LinearKeyframe(1, duration: Motion.contentTime, timingCurve: .easeOut)
+        }
+    }
+}
+
+private struct FadeOnAppear: ViewModifier {
+    @State private var isShown = Motion.isKeyboard
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .animation(Motion.content, value: isShown)
+            .onAppear { isShown = true }
+    }
+}
+
 /// 一疊圖裡新的在上面。換圖時才加一
 private struct CoverLayer: ViewModifier {
     let order: Int
@@ -194,6 +236,18 @@ struct LateSpinner: View {
         }
         .animation(Motion.hover, value: flag.isOn)
         .onChange(of: isLoading, initial: true) { flag.update(isLoading) }
+    }
+}
+
+/// 網路上的圖，一定比列晚到：疊在佔位圖上面淡入，捲動中直接出現
+struct LateRemoteImage: View {
+    let url: URL?
+
+    var body: some View {
+        AsyncImage(url: url, transaction: Transaction(animation: Motion.content)) { phase in
+            if let image = phase.image { image.resizable().scaledToFill().transition(.opacity) }
+        }
+        .transaction { if ScrollActivity.isScrolling { $0.animation = nil } }
     }
 }
 
