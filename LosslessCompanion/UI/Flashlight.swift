@@ -134,6 +134,8 @@ final class LightStage: NSView {
 
         /// 側欄與目錄：光對著圖示與文字，不是整條底色的中間
         static var row: Look { Look(fill: Theme.selectionNSColor, focus: 64) }
+        /// 待播清單的列比較高，光對著封面與歌名
+        static var queue: Look { Look(fill: Theme.selectionNSColor, focus: 84, reach: CGSize(width: 132, height: 36)) }
         /// 分段選擇：浮起來的一段，光在正中間
         static var segment: Look { Look(fill: Theme.segmentThumbNSColor, radius: 6) }
     }
@@ -415,7 +417,7 @@ final class LightStage: NSView {
     private var tracking: NSTrackingArea?
     private var monitor: Any?
     private var scrolling: NSObjectProtocol?
-    private var pressed: UUID?
+    private var pressed: AnyHashable?
 
     /// 滑過與按下也畫在這裡：和選取同一塊底色的交接才不必等主執行緒
     var watchesPointer = false { didSet { if watchesPointer != oldValue { updateTrackingAreas(); watchPresses() } } }
@@ -438,11 +440,22 @@ final class LightStage: NSView {
     func pointerMoved(to location: NSPoint?) {
         let spot = location.flatMap { isObscured(at: $0) ? nil : light?.spot(at: convert($0, from: nil), in: self) }
         if let spot, let frame = spot.stageRect, spot.item != light?.selection {
-            hovers.update(spot.id, HoverGroup.Member(frame: frame, isHovering: true, isLifted: false, isPressed: pressed == spot.id))
+            hovers.update(spot.id, HoverGroup.Member(frame: frame, isHovering: true, isLifted: false, isPressed: pressed == AnyHashable(spot.id)))
+            showHover()
         }
-        else if let owner = hovers.owner {
-            hovers.update(owner, HoverGroup.Member(frame: hovers.spot.frame, isHovering: false, isLifted: false, isPressed: false))
-        }
+        else { endHover() }
+    }
+
+    /// 自己知道有沒有滑過的列（待播清單）直接說
+    func hover(_ id: AnyHashable, at frame: CGRect) {
+        hovers.update(id, HoverGroup.Member(frame: frame, isHovering: true, isLifted: false, isPressed: false))
+        showHover()
+    }
+
+    /// 只收自己的：指標已經到了別列，前一列晚一步才說離開
+    func endHover(_ id: AnyHashable? = nil) {
+        guard let owner = hovers.owner, id == nil || owner == id else { return }
+        hovers.update(owner, HoverGroup.Member(frame: hovers.spot.frame, isHovering: false, isLifted: false, isPressed: false))
         showHover()
     }
 
@@ -454,7 +467,7 @@ final class LightStage: NSView {
     }
 
     /// 剛按下的那一項選到了：滑過與按下的顏色留到底色過來再淡。先排好，主執行緒接下來要忙著換頁
-    func release(_ id: UUID) {
+    func release(_ id: AnyHashable) {
         if pressed == id { pressed = nil }
         guard hovers.owner == id else { return }
         hovers.update(id, HoverGroup.Member(frame: hovers.spot.frame, isHovering: false, isLifted: false, isPressed: false))
@@ -809,6 +822,65 @@ struct LightSpot: NSViewRepresentable {
 
     func makeNSView(context: Context) -> LightSpotView { LightSpotView() }
     func updateNSView(_ view: LightSpotView, context: Context) { view.set(item, light: light) }
+}
+
+/// 位置自己算好的清單（待播清單）用這個：直接說底色該去哪裡、怎麼去
+final class RowLight {
+    /// carry：那一列自己被挪動，底色和光跟著，滑到一半的繼續滑
+    enum Move { case jump, slide, fade, carry }
+
+    private weak var stage: LightStage?
+    /// 還沒放進畫面就先記著
+    private var frame: CGRect?
+    private(set) var width: CGFloat = 0
+
+    fileprivate func open(_ stage: LightStage) {
+        self.stage = stage
+        frame.map(stage.jump)
+    }
+
+    func move(to frame: CGRect?, _ move: Move) {
+        self.frame = frame
+        guard let stage else { return }
+        guard let frame else { return stage.hide(fades: true) }
+        let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        switch move {
+        case .carry: stage.isShown ? stage.carry(to: frame) : stage.jump(to: frame)
+        case .jump: stage.jump(to: frame)
+        case .fade: stage.fade(to: frame)
+        case .slide:
+            // 列的動畫從下一次畫面更新才開始，底色也等到那時候：換歌時主執行緒忙，早出發的那幾格看不到
+            DispatchQueue.main.async { [weak self] in
+                guard self?.frame == frame else { return }
+                stage.isShown && !reduces ? stage.slide(to: frame) : stage.fade(to: frame)
+            }
+        }
+    }
+
+    /// 清單變寬變窄
+    func resize(to width: CGFloat) {
+        self.width = width
+        guard var frame, frame.width != width else { return }
+        frame.size.width = width
+        self.frame = frame
+        stage?.carry(to: frame)
+    }
+
+    func hover(_ id: AnyHashable, at frame: CGRect) { stage?.hover(id, at: frame) }
+    func endHover(_ id: AnyHashable? = nil) { stage?.endHover(id) }
+}
+
+struct RowLightField: NSViewRepresentable {
+    let light: RowLight
+    var look = LightStage.Look.row
+
+    func makeNSView(context: Context) -> LightStage {
+        let stage = LightStage(look: look)
+        light.open(stage)
+        return stage
+    }
+
+    func updateNSView(_ stage: LightStage, context: Context) { stage.look = look }
 }
 
 /// 不在表格裡的項目，底色畫在這裡。放在它們的背後

@@ -4,6 +4,7 @@
 //
 //  待播清單分成已播放、正在播放、接下來。打開時第一列就是正在播放的歌，已播放的在上面，往上捲才看得到。
 //  接下來的歌可以拖曳排序：放開才真的改動佇列，引擎才不會每移動一格就重排一次。
+//  換歌時清單往上捲，光從播完的那一列移到新的歌；位置怎麼算在 QueueLayout，底色在 Flashlight。
 //
 
 import AppKit
@@ -13,122 +14,200 @@ struct QueueView: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
-    @GestureState private var drag: QueueDrag?
+    /// 畫面上的佇列。實際的佇列一變就跟上，換的時候才決定要怎麼移過去
+    @State private var shown = QueueSnapshot()
+    @State private var light = RowLight()
+    @State private var position = ScrollPosition(edge: .top)
+    /// 捲到哪裡，以幾列為單位，不必每捲一點就重算
+    @State private var top: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+    /// 清單現在捲到哪裡、有多長。每一格都在變，改了不必重畫
+    @State private var scroll = ScrollState()
+    /// 清單自己捲了多遠、底色被列帶走多遠，見 Travel
+    @State private var travel: CGFloat = 0
+    @State private var lightTravel: CGFloat = 0
+    /// 換了幾首歌、整份換掉幾次，標題與清單依它閃一下
+    @State private var songChanges = 0
+    @State private var replacements = 0
+    @GestureState(resetTransaction: Transaction(animation: QueueMotion.settle)) private var drag: QueueDrag?
+    /// 放開之後還在回到格子裡的那一列，留在最上面
+    @State private var settling: Int?
     /// 剛清掉的歌，短時間內可以放回去
     @State private var cleared = [QueueItem]()
 
     private static let undoTime = Duration.seconds(8)
-    private static let rowHeight: CGFloat = 48
-    private static let headingHeight: CGFloat = 30
-    private static let currentAnchor = "current"
+    private static let margin: CGFloat = 8
 
     var body: some View {
-        let sections = QueueSections(count: player.queue.count, currentIndex: player.currentIndex)
+        let sections = shown.sections
         VStack(alignment: .leading, spacing: 0) {
-            QueueHeader(upcoming: sections.upcoming.count, cleared: cleared.count) {
-                clearUpcoming(sections)
-            } onUndo: {
-                if player.status != .idle { player.enqueue(cleared) }
-                cleared = []
-            }
-            .task(id: cleared.map(\.id)) {
-                guard !cleared.isEmpty else { return }
-                do { try await Task.sleep(for: Self.undoTime) } catch { return }
-                cleared = []
-            }
+            QueueHeader(upcoming: sections.upcoming.count, cleared: cleared.count, onClear: clearUpcoming, onUndo: undoClear)
+                .task(id: cleared.map(\.id)) {
+                    guard !cleared.isEmpty else { return }
+                    do { try await Task.sleep(for: Self.undoTime) } catch { return }
+                    cleared = []
+                }
 
-            if player.queue.isEmpty {
+            if shown.items.isEmpty {
                 ContentUnavailableView("目前沒有歌曲", systemImage: "list.bullet")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             else {
-                list(sections)
+                list
             }
         }
         // 已經換成別的歌，再把清掉的接上去就接錯地方了
         .onChange(of: player.currentItem?.id) { cleared = [] }
+        .onChange(of: LiveQueue(items: player.queue, current: player.currentIndex), initial: true) { sync() }
     }
 
-    /// 清除不先問，做錯了可以放回去。停止播放時整份佇列都沒了，沒有地方可以接，就不提供
-    private func clearUpcoming(_ sections: QueueSections) {
-        let removed = sections.upcoming.map { player.queue[$0] }
-        player.clearUpcoming()
-        cleared = player.status == .idle ? [] : removed
-    }
+    // MARK: 跟上佇列
 
-    private func list(_ sections: QueueSections) -> some View {
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if !sections.played.isEmpty {
-                            heading(String(localized: "已播放"))
-                            rows(sections.played, in: .played)
-                        }
-                        if let current = sections.current {
-                            heading(String(localized: "正在播放"))
-                                .id(Self.currentAnchor)
-                            rows(current..<(current + 1), in: .current)
-                        }
-                        if !sections.upcoming.isEmpty {
-                            heading(String(localized: "接下來"))
-                            upcomingRows(sections)
-                        }
-                        // 後面的歌不夠一頁時也要留白，「正在播放」才捲得到最上面
-                        Color.clear.frame(height: tailSpace(sections, viewport: geometry.size.height))
-                    }
-                    .padding(.horizontal, 8)
-                }
-                .sensoryFeedback(.alignment, trigger: dropTarget) { old, new in old != nil && new != nil }
-                .onAppear { showCurrent(proxy) }
-                .onChange(of: player.currentItem?.id) { showCurrent(proxy) }
+    private func layout(of queue: QueueSnapshot) -> QueueLayout { QueueLayout(sections: queue.sections, viewport: viewport) }
+
+    /// 只改畫面，不碰佇列
+    private func sync(editing time: TimeInterval = QueueMotion.edit) {
+        guard !shown.shows(player.queue, current: player.currentIndex) else { return }
+        let next = shown.updated(to: player.queue, current: player.currentIndex), layout = layout(of: next)
+        let frame = next.current.map { CGRect(x: 0, y: layout.y(ofRow: $0), width: light.width, height: QueueLayout.rowHeight) }
+        switch QueueChange(from: shown, to: next, viewport: viewport) {
+        case .song:
+            songChanges += 1
+            withAnimation(QueueMotion.song) { shown = next }
+            move(to: layout.currentTop, QueueMotion.song)
+            light.move(to: frame, .slide)
+        case .edit:
+            let old = self.layout(of: shown), shift = old.shift(of: shown, to: next, in: layout, from: scroll.top)
+            var transaction = Transaction(animation: .spring(duration: time, bounce: 0))
+            transaction.fadesTogether = time != QueueMotion.edit
+            if shift != 0 {
+                // 上面看不到的列變了：捲動位置跟著挪，看得到的都留在原地
+                transaction.animation = nil
+                position.scrollTo(y: max(0, scroll.top + shift))
             }
+            if let from = shown.current, let to = next.current, shift == 0 {
+                withTransaction(transaction) { lightTravel += layout.y(ofRow: to) - old.y(ofRow: from) }
+            }
+            withTransaction(transaction) { shown = next }
+            light.move(to: frame, .carry)
+        case .replaced:
+            if !shown.items.isEmpty { replacements += 1 }
+            shown = next
+            showCurrent()
+            light.move(to: frame, .jump)
         }
     }
 
-    private func tailSpace(_ sections: QueueSections, viewport: CGFloat) -> CGFloat {
-        let below = CGFloat(sections.upcoming.count + 1) * Self.rowHeight + Self.headingHeight * 2
-        return max(0, viewport - below)
+    /// 捲過去。清單馬上到位，看到的路程由 Travel 走
+    private func move(to top: CGFloat, _ animation: Animation) {
+        withAnimation(Motion.moving(animation)) { travel += top - scroll.top }
+        withTransaction(Transaction(animation: nil)) { position.scrollTo(y: top) }
     }
 
     /// 等這一輪版面排好才捲得過去
-    private func showCurrent(_ proxy: ScrollViewProxy) {
+    private func showCurrent() {
         #if DEBUG
         // 說明文件的圖片要拍到已播放那一段
         if ProcessInfo.processInfo.environment["LC_PREVIEW_QUEUE_TOP"] != nil { return }
         #endif
-        DispatchQueue.main.async { proxy.scrollTo(Self.currentAnchor, anchor: .top) }
+        DispatchQueue.main.async { position.scrollTo(y: layout(of: shown).currentTop) }
     }
 
-    private func heading(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Theme.secondaryInk)
-            .padding(.horizontal, 8)
-            .frame(height: Self.headingHeight, alignment: .bottomLeading)
-            .padding(.bottom, 2)
+    /// 清除不先問，做錯了可以放回去。停止播放時整份佇列都沒了，沒有地方可以接，就不提供。
+    /// 列和標題列的底色一起收、一起回來
+    private func clearUpcoming() {
+        let removed = shown.sections.upcoming.map { shown.items[$0] }
+        player.clearUpcoming()
+        cleared = player.status == .idle ? [] : removed
+        sync(editing: QueueMotion.clear)
     }
 
-    private func rows(_ range: Range<Int>, in section: QueueRowKey.Section) -> some View {
-        ForEach(keys(range, in: section), id: \.self) { row($0.index).opacity(section == .played ? 0.7 : 1) }
+    private func undoClear() {
+        if player.status != .idle { player.enqueue(cleared) }
+        cleared = []
+        sync(editing: QueueMotion.undo)
     }
 
-    /// 只用位置當識別，換一份佇列時 LazyVStack 會沿用舊的列，顯示的歌和實際的對不上。
-    /// 段落也要算進去：同一列從「正在播放」移到「已播放」時識別不變，LazyVStack 會把舊畫面搬過去，
-    /// 播放動畫就留在已播放的歌上
-    private func keys(_ range: Range<Int>, in section: QueueRowKey.Section) -> [QueueRowKey] {
-        range.map { QueueRowKey(index: $0, itemID: player.queue[$0].id, section: section) }
+    /// 這一列現在排第幾。畫面和佇列差了一步時不做，不能動到別首歌
+    private func perform(_ serial: Int, _ action: (Int) -> Void) {
+        guard shown.shows(player.queue, current: player.currentIndex), let index = shown.serials.firstIndex(of: serial) else { return }
+        action(index)
     }
 
-    private func row(_ index: Int) -> some View {
-        let item = player.queue[index]
-        let isCurrent = index == player.currentIndex
-        return QueueRow(item: item, isCurrent: isCurrent, isPlaying: isCurrent && player.status == .playing,
-                        isDragging: drag != nil, onRemove: isCurrent ? nil : { player.remove(at: index) }) {
-            player.jump(to: index)
+    // MARK: 清單
+
+    private var list: some View {
+        GeometryReader { geometry in
+            let layout = layout(of: shown), width = max(0, geometry.size.width - Self.margin * 2)
+            ScrollView {
+                // 變長要馬上夠長，才捲得到新的歌；變短跟著列一起收，捲在下面時才不會跳
+                Color.clear
+                    .frame(width: width, height: layout.height)
+                    .transaction(value: layout.height) { [height = scroll.height] in
+                        if layout.height > height { $0.animation = nil }
+                    }
+                    .onChange(of: layout.height, initial: true) { scroll.height = layout.height }
+                    .overlay(alignment: .topLeading) {
+                        ZStack(alignment: .topLeading) {
+                            RowLightField(light: light, look: .queue).modifier(Travel(total: lightTravel))
+                            ForEach(layout.elements(from: top, serials: shown.serials)) { element in
+                                switch element {
+                                case .heading(let heading):
+                                    QueueHeading(title: title(of: heading), songChanges: songChanges)
+                                        .modifier(Placed(y: layout.y(of: heading)))
+                                case .row(let index, let serial):
+                                    row(index, serial: serial, layout: layout)
+                                }
+                            }
+                        }
+                        .modifier(Travel(total: travel))
+                    }
+                .padding(.horizontal, Self.margin)
+            }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self, of: \.contentOffset.y) { _, new in scroll.top = new }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                let step = QueueLayout.rowHeight * 4
+                return (geometry.contentOffset.y / step).rounded(.down) * step
+            } action: { _, new in
+                withTransaction(Transaction(animation: nil)) { top = new }
+            }
+            .sensoryFeedback(.alignment, trigger: dropTarget) { old, new in old != nil && new != nil }
+            .keyframeAnimator(initialValue: 1.0, trigger: replacements) { view, opacity in
+                view.opacity(opacity)
+            } keyframes: { _ in
+                MoveKeyframe(0)
+                CubicKeyframe(1, duration: 0.18)
+            }
+            .onAppear(perform: showCurrent)
+            .onChange(of: width, initial: true) { light.resize(to: width) }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
+    }
+
+    private func title(of heading: QueueLayout.Heading) -> String {
+        switch heading {
+        case .played: String(localized: "已播放")
+        case .current: String(localized: "正在播放")
+        case .upcoming: String(localized: "接下來")
+        }
+    }
+
+    private func row(_ index: Int, serial: Int, layout: QueueLayout) -> some View {
+        let item = shown.items[index], isCurrent = index == shown.current
+        let isDragged = drag?.serial == serial
+        let y = layout.y(ofRow: index)
+        return QueueRow(item: item, isCurrent: isCurrent, isPlaying: isCurrent && player.status == .playing, isDragging: drag != nil,
+                        onHover: { isHovering in
+                            // 正在播放的那一列已經有底色了
+                            if isHovering, !isCurrent { light.hover(serial, at: CGRect(x: 0, y: y, width: light.width, height: QueueLayout.rowHeight)) }
+                            else { light.endHover(serial) }
+                        },
+                        onRemove: isCurrent ? nil : { perform(serial, player.remove) }) {
+            perform(serial, player.jump)
         } onArtwork: {
             if isCurrent { player.togglePause() }
-            else { player.jump(to: index) }
+            else { perform(serial, player.jump) }
         }
         .contextMenu {
             if let album = model.localAlbum(for: item) {
@@ -143,68 +222,173 @@ struct QueueView: View {
             QueuePairingItem(item: item)
             if !isCurrent {
                 Divider()
-                Button("從待播清單移除") { player.remove(at: index) }
+                Button("從待播清單移除") { perform(serial, player.remove) }
             }
         }
+        .background {
+            if isDragged {
+                RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
+                    .fill(.regularMaterial)
+                    .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                    .transition(.opacity)
+            }
+        }
+        // 歌名變粗、播放動畫出現都在列裡面，跟著整列一起走
+        .geometryGroup()
+        .opacity(index < layout.sections.played.upperBound ? 0.7 : 1)
+        .modifier(Placed(y: y + dragOffset(of: index, serial: serial), shifts: drag != nil && !isDragged))
+        .zIndex(isDragged ? 2 : settling == serial ? 1 : 0)
+        .pointerStyle(isDragged ? .grabActive : nil)
+        .gesture(reorderGesture(serial), isEnabled: layout.sections.upcoming.contains(index))
+        .transition(QueueRowTransition())
     }
+
+    // MARK: 拖曳
+
+    private var dragIndex: Int? { drag.flatMap { drag in shown.serials.firstIndex(of: drag.serial) } }
 
     /// 拖曳時每越過一列，觸控板給一下
-    private var dropTarget: Int? {
-        let sections = QueueSections(count: player.queue.count, currentIndex: player.currentIndex)
-        return drag.map { sections.dropIndex(from: $0.index, offset: $0.offset, rowHeight: Self.rowHeight) }
+    private var dropTarget: Int? { drag.flatMap { drag in dragIndex.flatMap { dropIndex(from: $0, offset: drag.offset) } } }
+
+    private func dropIndex(from index: Int, offset: CGFloat) -> Int? {
+        let sections = shown.sections
+        guard sections.upcoming.contains(index) else { return nil }
+        return sections.dropIndex(from: index, offset: offset, rowHeight: QueueLayout.rowHeight)
     }
 
-    private func upcomingRows(_ sections: QueueSections) -> some View {
-        let target = drag.map { sections.dropIndex(from: $0.index, offset: $0.offset, rowHeight: Self.rowHeight) }
-        return ForEach(keys(sections.upcoming, in: .upcoming), id: \.self) { key in
-            let index = key.index
-            let isDragged = drag?.index == index
-            row(index)
-                .background {
-                    if isDragged {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(.regularMaterial)
-                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                    }
-                }
-                .offset(y: offset(of: index, target: target))
-                .zIndex(isDragged ? 1 : 0)
-                // 放開時內容已經換好，其他列要直接歸位
-                .animation(drag == nil || isDragged ? nil : Motion.moving(Motion.hover), value: target)
-                .pointerStyle(isDragged ? .grabActive : nil)
-                .gesture(reorderGesture(index, sections))
-        }
+    private func dragOffset(of index: Int, serial: Int) -> CGFloat {
+        guard let drag, let source = dragIndex, let target = dropTarget else { return 0 }
+        if serial == drag.serial { return drag.offset }
+        return CGFloat(QueueSections.shift(of: index, draggingFrom: source, to: target)) * QueueLayout.rowHeight
     }
 
-    private func offset(of index: Int, target: Int?) -> CGFloat {
-        guard let drag, let target else { return 0 }
-        if index == drag.index { return drag.offset }
-        return CGFloat(QueueSections.shift(of: index, draggingFrom: drag.index, to: target)) * Self.rowHeight
-    }
-
-    private func reorderGesture(_ index: Int, _ sections: QueueSections) -> some Gesture {
+    private func reorderGesture(_ serial: Int) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .updating($drag) { value, state, _ in
-                state = QueueDrag(index: index, offset: value.translation.height)
+                state = QueueDrag(serial: serial, offset: value.translation.height)
             }
             .onEnded { value in
-                player.moveUpcoming(from: index, to: sections.dropIndex(from: index, offset: value.translation.height,
-                                                                        rowHeight: Self.rowHeight))
+                settling = serial
+                perform(serial) { index in
+                    guard let target = dropIndex(from: index, offset: value.translation.height) else { return }
+                    player.moveUpcoming(from: index, to: target)
+                }
+                let next = shown.updated(to: player.queue, current: player.currentIndex)
+                // 其他列已經讓到新的位置，只有這一列從放開的地方回到格子裡
+                withAnimation(Motion.moving(QueueMotion.settle)) { shown = next } completion: {
+                    if settling == serial { settling = nil }
+                }
             }
     }
 }
 
-private struct QueueRowKey: Hashable {
-    enum Section { case played, current, upcoming }
+enum QueueMotion {
+    /// 換歌：清單捲上去，比底色慢一點，光先到新的那一列
+    static let song = Animation.spring(duration: 0.42, bounce: 0)
+    /// 放開拖曳的歌
+    static let settle = Animation.spring(duration: 0.26, bounce: 0)
+    /// 走的那一列
+    static let leave = Animation.easeOut(duration: 0.08)
+    /// 移除與加入，其他列補上或讓開
+    static let edit = 0.18
+    /// 和標題列的底色展開、收回一樣長
+    static let clear = 0.28
+    static let undo = 0.22
+}
 
-    let index: Int
-    let itemID: String
-    let section: Section
+private final class ScrollState {
+    var top: CGFloat = 0
+    var height: CGFloat = 0
+}
+
+/// 清單自己捲過去的路程。清單一次捲到位，內容先退回原來的地方再走過去：和每一列的移動用同一條彈簧，
+/// 標題才會留在原地，走到一半又換一首也從現在的地方接下去
+private struct Travel: GeometryEffect {
+    let total: CGFloat
+    private var travelled: CGFloat
+
+    init(total: CGFloat) {
+        self.total = total
+        travelled = total
+    }
+
+    /// 只有這個數值在動。用 .offset 的話，它自己也會再做一次動畫，兩個疊在一起就抵消了
+    var animatableData: CGFloat {
+        get { travelled }
+        set { travelled = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 0, y: total - travelled))
+    }
+}
+
+private extension Transaction {
+    /// 清除與復原：整批列和標題列的底色一起收、一起回來
+    @Entry var fadesTogether = false
+}
+
+/// 只移除一列時走的先淡掉，補上來的列才不會和它的字疊在一起
+private struct QueueRowTransition: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .opacity(phase.isIdentity ? 1 : 0)
+            .transaction { transaction in
+                if phase == .didDisappear, !transaction.fadesTogether { transaction.animation = QueueMotion.leave }
+            }
+    }
+}
+
+private struct LiveQueue: Equatable {
+    let items: [QueueItem]
+    let current: Int?
 }
 
 private struct QueueDrag: Equatable {
-    let index: Int
+    let serial: Int
     let offset: CGFloat
+}
+
+/// 一列的位置。「減少動態效果」時直接到位；拖曳時其他列讓開用比較短的動畫
+private struct Placed: ViewModifier {
+    let y: CGFloat
+    var shifts = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: y)
+            .transaction(value: y) { transaction in
+                if reduceMotion { transaction.animation = nil }
+                else if shifts { transaction.animation = Motion.hover }
+            }
+    }
+}
+
+/// 換歌時標題留在原地，歌從它們底下經過：先讓開，歌過去了再回來，字才不會疊在一起
+private struct QueueHeading: View {
+    let title: String
+    let songChanges: Int
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Theme.secondaryInk)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 2)
+            .frame(height: QueueLayout.headingHeight, alignment: .bottomLeading)
+            .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : songChanges) { view, opacity in
+                view.opacity(opacity)
+            } keyframes: { _ in
+                LinearKeyframe(0, duration: 0.06)
+                LinearKeyframe(0, duration: 0.14)
+                CubicKeyframe(1, duration: 0.18)
+            }
+            .accessibilityAddTraits(.isHeader)
+    }
 }
 
 private struct QueueRow: View {
@@ -213,6 +397,8 @@ private struct QueueRow: View {
     let isPlaying: Bool
     /// 有一列正在被拖曳，其他列不要跟著亮
     let isDragging: Bool
+    /// 滑過的底色整份清單共用一塊，由清單畫
+    let onHover: (Bool) -> Void
     /// 正在播放的歌不能移除
     let onRemove: (() -> Void)?
     let onPlay: () -> Void
@@ -242,11 +428,12 @@ private struct QueueRow: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 48)
-        .background(RowFill(isStriped: isCurrent, isHovering: showsHover))
         .contentShape(Rectangle())
         .tracksHover($isHovering)
+        .onChange(of: showsHover) { onHover(showsHover) }
         .onTapGesture(count: 2, perform: onPlay)
     }
+
     /// 滑過時換成移除鍵。兩者疊在同一個位置，歌名的寬度不會跟著變
     private var trailing: some View {
         let showsRemove = showsHover && onRemove != nil

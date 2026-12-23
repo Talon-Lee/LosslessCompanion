@@ -44,7 +44,7 @@ final class HoverGroup {
 
     private(set) var spot = Spot()
 
-    @ObservationIgnored private(set) var owner: UUID?
+    @ObservationIgnored private(set) var owner: AnyHashable?
     @ObservationIgnored private var ownerIsHovering = false
     /// 指標離開上一顆的時間
     @ObservationIgnored private var leftAt = -TimeInterval.infinity
@@ -52,7 +52,7 @@ final class HoverGroup {
     /// 離開之後這段時間內底色還看得到，移到旁邊時從那裡滑過去；再晚就直接出現在新的按鍵上
     private var slideTime: TimeInterval { spot.isLifted ? TipLogic<UUID>.linger + 0.21 : 0.12 }
 
-    func update(_ id: UUID, _ member: Member, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func update(_ id: AnyHashable, _ member: Member, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         var next = spot
         if owner != id {
             // 提示收起來之前，上一顆的底色還留著；真正滑過的那一顆優先
