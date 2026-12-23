@@ -244,6 +244,10 @@ final class DebugControl: NSObject {
             // film <動作> <毫秒> <資料夾>：做一件事，之後每一格拍下視窗。動作用 + 連起來，中間等 120 毫秒
             film(arguments[0].split(separator: "+").map(String.init), milliseconds: Double(arguments[1]) ?? 400, output: arguments[2])
             return
+        case "watch":
+            // watch <動作> <毫秒> <資料夾>：和 film 一樣，但在背景拍，主執行緒卡住時也看得到畫面有沒有在動
+            watch(arguments[0].replacingOccurrences(of: ",", with: " "), milliseconds: Double(arguments[1]) ?? 600, output: arguments[2])
+            return
         case "wheel":
             // 在指標的位置送出真的捲動事件
             if let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0),
@@ -263,6 +267,9 @@ final class DebugControl: NSObject {
             // frametime start 開始計時，frametime stop 回報主執行緒兩次畫面更新之間最長隔了多久
             reply(frameTimer.run(arguments.first ?? "stop"))
             return
+        case "postkey":
+            // 排進事件佇列，才會成為 NSApp.currentEvent：封面用鍵盤開關時不飛，看的就是它
+            postKey(code: UInt16(arguments[0]) ?? 0, characters: arguments.dropFirst().first ?? "\u{1b}")
         case "appkey":
             // 經過 NSApp，事件監看才看得到
             appKey(code: UInt16(arguments[0]) ?? 0)
@@ -525,6 +532,37 @@ final class DebugControl: NSObject {
         sweepTimer.map { RunLoop.main.add($0, forMode: .common) }
     }
 
+    /// 動作是 flight、hover、press、page 等指令，用逗號隔開參數、用 + 連接，「wait,毫秒」是中間等多久。時間從第一個動作算起
+    private func watch(_ script: String, milliseconds: Double, output: String) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain) else { return }
+        let number = UInt32(window.windowNumber)
+        let began = CACurrentMediaTime() + 0.1
+        isWatching = true
+        var delay = 0.1
+        for step in script.split(separator: "+") {
+            let words = step.split(separator: " ").map(String.init)
+            if words[0] == "wait" { delay += (Double(words[1]) ?? 0) / 1000 }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.run(words[0], Array(words.dropFirst())) } }
+        }
+        Thread.detachNewThread { [weak self] in
+            var shots = [(time: Double, image: CGImage)]()
+            while (CACurrentMediaTime() - began) * 1000 < milliseconds {
+                // 拍完才記時間：到這時候，畫面一定已經是這個樣子
+                if let image = Self.captureImage(number) { shots.append(((CACurrentMediaTime() - began) * 1000, image)) }
+                usleep(2000)
+            }
+            for (index, shot) in shots.enumerated() {
+                try? NSBitmapImageRep(cgImage: shot.image).representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: output + String(format: "/%04d.png", index + 1)))
+            }
+            let times = shots.map { ($0.time * 10).rounded() / 10 }
+            DispatchQueue.main.async {
+                self?.isWatching = false
+                self?.reply(["times": times])
+            }
+        }
+    }
+
     /// 指標從 x0 等速滑到 x1，同時每一格拍下視窗，看滑過的底色跟不跟得上
     private var sweepTimer: Timer?
 
@@ -571,6 +609,16 @@ final class DebugControl: NSObject {
     }
 
     private let frameTimer = FrameTimer()
+
+    /// 帶字的是 ⌘ 快捷鍵，沒帶的是 Esc
+    private func postKey(code: UInt16, characters: String) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain),
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: characters == "\u{1b}" ? [] : .command,
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                           characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
+        CoverFlight.debugIgnoresEvent = false
+        NSApp.postEvent(event, atStart: false)
+    }
 
     private func appKey(code: UInt16) {
         guard let window = NSApp.windows.first(where: \.canBecomeMain),
@@ -711,11 +759,15 @@ final class DebugControl: NSObject {
     /// 畫面伺服器實際合成的樣子，包含玻璃與陰影。只拍自己的視窗，不需要螢幕錄製權限。
     /// 新的 SDK 不再公開這個函式，所以執行時才找
     static func capture(_ window: NSWindow) -> NSBitmapImageRep? {
+        return captureImage(UInt32(window.windowNumber)).map(NSBitmapImageRep.init(cgImage:))
+    }
+
+    /// 可以在背景執行緒呼叫
+    private static func captureImage(_ window: UInt32) -> CGImage? {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
         // 8：只拍這個視窗；1 | 16：不含視窗外框的陰影、一點一像素
-        let image = unsafeBitCast(symbol, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 1 | 16)?.takeRetainedValue()
-        return image.map(NSBitmapImageRep.init(cgImage:))
+        return unsafeBitCast(symbol, to: Capture.self)(.null, 8, window, 1 | 16)?.takeRetainedValue()
     }
 
     /// 主視窗存成 output，上面的對話框另外存成 -sheet1、-sheet2
@@ -956,8 +1008,11 @@ final class DebugControl: NSObject {
         }
     }
 
+    /// watch 結束前，中間那些指令的回覆不寫出去
+    private var isWatching = false
+
     private func reply(_ object: [String: Any]) {
-        guard let directory, let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return }
+        guard !isWatching, let directory, let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: directory.appendingPathComponent("out"), options: .atomic)
     }
 }
@@ -986,6 +1041,8 @@ private final class FrameTimer: NSObject {
         link = nil
         let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
         var report: [String: Any] = ["frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
+        // 掉格發生在開始後幾毫秒、停了多久
+        report["slow"] = zip(times, gaps).filter { $1 > 20 }.map { "\(Int(($0 - times[0]) * 1000))+\(Int($1))" }.joined(separator: " ")
         if let tookOff {
             let flight = zip(times.dropFirst(), times).filter { $0.1 >= tookOff }.map { ($0 - $1) * 1000 }
             report["flightLongest"] = flight.max() ?? 0

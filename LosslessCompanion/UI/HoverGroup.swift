@@ -30,6 +30,8 @@ final class HoverGroup {
     struct Spot: Equatable {
         var frame = CGRect.zero
         var isVisible = false
+        /// 指標還在上面。離開之後只剩提示的那一塊，由 TipCenter.lift 決定剩幾成
+        var isHovering = false
         var isLifted = false
         var isPressed = false
         var depth = 0.0
@@ -43,16 +45,21 @@ final class HoverGroup {
 
     @ObservationIgnored private(set) var owner: UUID?
     @ObservationIgnored private var ownerIsHovering = false
-    @ObservationIgnored private var hiddenAt: TimeInterval = 0
+    /// 指標離開上一顆的時間
+    @ObservationIgnored private var leftAt = -TimeInterval.infinity
+
+    /// 離開之後這段時間內底色還看得到，移到旁邊時從那裡滑過去；再晚就直接出現在新的按鍵上
+    private var slideTime: TimeInterval { spot.isLifted ? TipLogic<UUID>.linger + 0.21 : 0.12 }
 
     func update(_ id: UUID, _ member: Member, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         var next = spot
         if owner != id {
             // 提示收起來之前，上一顆的底色還留著；真正滑過的那一顆優先
             guard member.isActive, member.isHovering || !ownerIsHovering else { return }
-            next.slides = spot.isVisible || now - hiddenAt < 0.12
+            next.slides = ownerIsHovering || now - leftAt < slideTime
         }
         else if spot.frame != member.frame { next.slides = false }
+        if ownerIsHovering, !member.isHovering { leftAt = now }
         if member.isActive {
             owner = id
             ownerIsHovering = member.isHovering
@@ -62,14 +69,24 @@ final class HoverGroup {
         else {
             owner = nil
             ownerIsHovering = false
-            hiddenAt = now
         }
-        next.fades = !member.isActive || spot.isPressed && !member.isPressed
+        next.fades = !member.isHovering || spot.isPressed && !member.isPressed
         next.isVisible = member.isActive
+        next.isHovering = member.isHovering
         next.isLifted = member.isLifted
         next.isPressed = member.isPressed
         if next != spot { spot = next }
     }
+
+    #if DEBUG
+    static weak var debugCurrent: HoverGroup?
+
+    /// 影格沒有真的指標，由這裡指定滑過的樣子與底色滑到哪裡
+    func debugSet(isHovering: Bool, frame: CGRect? = nil) {
+        spot.isHovering = isHovering
+        if let frame { spot.frame = frame }
+    }
+    #endif
 }
 
 extension EnvironmentValues {
@@ -99,26 +116,32 @@ private struct SharedHoverSurface: ViewModifier {
 private struct HoverSpot: View {
     let group: HoverGroup
     @Environment(\.liftedStyle) private var liftedStyle
+    @Environment(\.tipCenter) private var tips
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let spot = group.spot
-        let shows = spot.isVisible && !spot.isPressed
-        Circle()
-            .fill(Theme.ink.opacity(ControlLevel.hover))
-            .overlay {
-                Circle()
-                    .fill((liftedStyle ?? .standard).fill)
-                    .overlay { Circle().fill(Theme.ink.opacity(spot.depth)) }
-                    .opacity(spot.isLifted ? 1 : 0)
-                    .animation(Motion.hover, value: spot.isLifted)
-            }
-            .frame(width: spot.frame.width, height: spot.frame.height)
-            .offset(x: spot.frame.minX, y: spot.frame.minY)
-            .animation(spot.slides && !reduceMotion ? HoverGroup.slide : nil, value: spot.frame)
-            .opacity(shows ? 1 : 0)
-            .animation(spot.fades ? Motion.hover : nil, value: shows)
-            .accessibilityHidden(true)
+        let hovers = spot.isHovering && !spot.isPressed
+        #if DEBUG
+        let _ = HoverGroup.debugCurrent = group
+        #endif
+        ZStack {
+            Circle()
+                .fill(Theme.ink.opacity(ControlLevel.hover))
+                .opacity(hovers ? 1 : 0)
+                .animation(spot.fades ? Motion.hover : nil, value: hovers)
+            // 提示的那一塊自己淡，不跟著滑過的底色：指標離開時底下那層已經先退掉，淡的過程才只有一塊
+            Circle()
+                .fill((liftedStyle ?? .standard).fill)
+                .overlay { Circle().fill(Theme.ink.opacity(spot.depth)) }
+                .opacity(spot.isLifted && !spot.isPressed ? tips?.lift ?? 1 : 0)
+                .animation(spot.isPressed ? nil : Motion.hover, value: spot.isLifted)
+                .animation(nil, value: spot.isPressed)
+        }
+        .frame(width: spot.frame.width, height: spot.frame.height)
+        .offset(x: spot.frame.minX, y: spot.frame.minY)
+        .animation(spot.slides && !reduceMotion ? HoverGroup.slide : nil, value: spot.frame)
+        .accessibilityHidden(true)
     }
 }

@@ -66,7 +66,10 @@ final class MorphPanelCenter {
         let content: AnyView
     }
 
+    /// 指標停在按鍵上時就先排好版，這時還看不到
     private(set) var panel: Panel?
+    /// 看得到：打開著，或正在收
+    private(set) var isVisible = false
     private(set) var isOpen = false
     /// 0 是按鍵，1 是面板
     private(set) var progress: CGFloat = 0
@@ -76,6 +79,9 @@ final class MorphPanelCenter {
 
     @ObservationIgnored fileprivate(set) var window = CGRect.zero
     @ObservationIgnored private var monitor: Any?
+    @ObservationIgnored private var hovered: UUID?
+    /// 停一下才排版，指標只是經過時不做事
+    private static let prepareDelay = 0.08
     /// 打開或收起時通知，提示要跟著讓開
     @ObservationIgnored var onChange: ((Bool) -> Void)?
 
@@ -83,19 +89,56 @@ final class MorphPanelCenter {
 
     deinit { monitor.map(NSEvent.removeMonitor) }
 
-    func toggle(_ panel: Panel) {
-        if self.panel?.id == panel.id {
-            isOpen ? close() : reopen()
-            return
+    // MARK: 先排好版
+
+    /// 指標停在按鍵上：把內容放進畫面排好、量好高度，但是看不到。按下去就只剩移動，第一格不用等排版
+    func enter(_ id: UUID, _ panel: @escaping () -> Panel) {
+        hovered = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prepareDelay) { [weak self] in
+            guard let self, self.hovered == id, self.panel == nil else { return }
+            self.mount(panel())
         }
+    }
+
+    /// 指標離開又沒有打開，就整個拿掉，平常不多留一份
+    func leave(_ id: UUID) {
+        guard hovered == id else { return }
+        hovered = nil
+        if !isVisible, panel?.id == id { panel = nil }
+    }
+
+    private func mount(_ panel: Panel) {
         self.panel = panel
         size = nil
         progress = 0
         opacity = 1
+    }
+
+    // MARK: 開關
+
+    func toggle(_ panel: Panel) {
+        if self.panel?.id == panel.id, isVisible {
+            isOpen ? close() : reopen()
+            return
+        }
+        if self.panel?.id != panel.id { mount(panel) }
+        isVisible = true
         isOpen = true
         watchInput()
         onChange?(true)
-        // 內容排好、知道高度之後才開始長，見 measured
+        // 還沒排好的，等知道高度之後才開始長，見 measured
+        if size != nil { grow() }
+    }
+
+    private func grow() {
+        if reducesMotion {
+            progress = 1
+            opacity = 0
+            withAnimation(Motion.hover) { opacity = 1 }
+        }
+        else {
+            withAnimation(Self.opening) { progress = 1 }
+        }
     }
 
     /// 收到一半又按一次：從現在的位置長回去
@@ -112,19 +155,11 @@ final class MorphPanelCenter {
         guard panel != nil, self.size != size else { return }
         guard self.size != nil else {
             self.size = size
-            guard isOpen else { return }
-            if reducesMotion {
-                progress = 1
-                opacity = 0
-                withAnimation(Motion.hover) { opacity = 1 }
-            }
-            else {
-                withAnimation(Self.opening) { progress = 1 }
-            }
+            if isOpen { grow() }
             return
         }
         // 開著的時候多一列或少一列
-        withAnimation(Motion.moving(Motion.panel)) { self.size = size }
+        withAnimation(isVisible ? Motion.moving(Motion.panel) : nil) { self.size = size }
     }
 
     /// 換了一首歌，按鍵的寬度與封面的顏色會變
@@ -145,11 +180,18 @@ final class MorphPanelCenter {
         } completion: { [weak self] in
             guard let self, !self.isOpen else { return }
             self.stopWatchingInput()
-            self.panel = nil
+            self.isVisible = false
+            // 指標還在按鍵上：內容留著，再按一次一樣快
+            if self.hovered == self.panel?.id, !fades {
+                self.progress = 0
+                self.opacity = 1
+            }
+            else { self.panel = nil }
         }
     }
 
     func remove(_ id: UUID) {
+        leave(id)
         guard panel?.id == id else { return }
         close(fades: true)
     }
@@ -164,7 +206,7 @@ final class MorphPanelCenter {
     private func watchInput() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self, self.panel != nil, let window = event.window, window.canBecomeMain, window.attachedSheet == nil else { return event }
+            guard let self, self.isVisible, let window = event.window, window.canBecomeMain, window.attachedSheet == nil else { return event }
             if event.type == .keyDown {
                 guard event.keyCode == 53, self.isOpen else { return event }
                 self.close()
@@ -191,6 +233,7 @@ final class MorphPanelCenter {
         self.panel = panel
         self.progress = progress
         isOpen = panel != nil
+        isVisible = isOpen
     }
 
     func debugMeasured(_ size: CGSize) { self.size = size }
@@ -204,6 +247,8 @@ extension EnvironmentValues {
     @Entry var morphPanels: MorphPanelCenter?
     /// 面板裡的字用它決定自己離開或出現了幾成；放在別的地方時是 nil，照常顯示
     @Entry var morphProgress: CGFloat?
+    /// 面板已經排好版但還看不到時是 false，裡面不用更新資料
+    @Entry var isMorphPanelVisible = true
 }
 
 /// 按下去自己長成面板的按鍵。label 與 panel 自己讀環境，開著的時候內容才會跟著更新
@@ -216,10 +261,11 @@ struct MorphButton<Label: View, Content: View>: View {
 
     @Environment(\.morphPanels) private var center
     @Environment(\.liftedStyle) private var style
+    @Environment(\.isCovered) private var isCovered
     @State private var id = UUID()
     @State private var frame = CGRect.zero
 
-    private var isShown: Bool { center?.panel?.id == id }
+    private var isShown: Bool { center?.isVisible == true && center?.panel?.id == id }
 
     var body: some View {
         Button {
@@ -229,6 +275,11 @@ struct MorphButton<Label: View, Content: View>: View {
         }
         .buttonStyle(SurfaceButtonStyle(radius: radius))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        .onHover { isInside in
+            // 播放頁蓋住時底下的播放列仍收得到滑過的通知
+            if isInside, !isCovered { center?.enter(id) { source } }
+            else { center?.leave(id) }
+        }
         .opacity(isShown ? 0 : 1)
         .background {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -300,7 +351,7 @@ struct MorphPanelHost: View {
                 .overlay(alignment: .topLeading) {
                     if let panel = center.panel {
                         MorphPanelView(panel: panel, size: center.size, window: window, progress: center.progress) { center.measured($0) }
-                            .opacity(center.opacity)
+                            .opacity(center.isVisible ? center.opacity : 0)
                             .offset(x: -window.minX, y: -window.minY)
                             // 收回去的途中不擋底下的按鍵
                             .allowsHitTesting(center.isOpen)
@@ -309,6 +360,8 @@ struct MorphPanelHost: View {
                             .accessibilityAddTraits(.isModal)
                             .accessibilityAction(.escape) { center.close() }
                             .accessibilityAction(named: "關閉") { center.close() }
+                            .accessibilityHidden(!center.isVisible)
+                            .environment(\.isMorphPanelVisible, center.isVisible)
                             .id(panel.id)
                     }
                 }
