@@ -58,6 +58,15 @@ struct PlaylistCoverage {
     }
 }
 
+/// 串流途中每秒變好幾次的狀態，不放在 AppModel：它一發布，正在看的整頁都會重算，
+/// 播放列表一次要八、九十毫秒，每秒兩次就看得出頓。只有顯示這些值的小視圖觀察這裡
+final class StreamStatus: ObservableObject {
+    @Published fileprivate(set) var path = StreamPathStatus()
+    @Published fileprivate(set) var sampling = StreamSamplingState.off
+    /// Hog 模式橋接的狀態；沒有在橋接時是 nil
+    @Published fileprivate(set) var bridge: StreamBridgeStatus?
+}
+
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
@@ -76,6 +85,7 @@ final class AppModel: ObservableObject {
     let folderPlaylists = FolderPlaylistStore()
     let inbox = InboxModel()
     let routing: OutputRouting
+    let stream = StreamStatus()
     private let volumeHold: StreamVolumeHold
 
     @Published private(set) var matches = [String: LocalMatch]()
@@ -111,15 +121,43 @@ final class AppModel: ObservableObject {
     /// 沒有讀取音樂資料夾的權限（換新組建後系統的「文件」授權會消失）
     @Published private(set) var folderAccessDenied = false
     @Published private(set) var streamFormat: StreamFormat?
-    @Published private(set) var streamPath = StreamPathStatus()
-    @Published private(set) var streamSampling = StreamSamplingState.off
+    /// 收不到 Apple Music 的聲音，VU 錶沒有東西可以顯示
+    @Published private(set) var cannotHearStream = false
     /// 串流播放中第一個有問題的項目，顯示在播放列
     @Published private(set) var streamWarning: String?
     @Published private(set) var isMatching = false
-    /// Hog 模式橋接的狀態；沒有在橋接時是 nil
-    @Published private(set) var bridgeStatus: StreamBridgeStatus?
     /// 橋接開不起來或意外結束的原因，下次成功時清掉
     @Published private(set) var bridgeProblem: String?
+
+    // 值沒變就不寫：@Published 不管新舊相不相同都會通知
+    private(set) var streamPath: StreamPathStatus {
+        get { stream.path }
+        set { if newValue != stream.path { stream.path = newValue } }
+    }
+    private(set) var streamSampling: StreamSamplingState {
+        get { stream.sampling }
+        set {
+            if newValue != stream.sampling { stream.sampling = newValue }
+            if cannotHearStream != (newValue == .noAudio) { cannotHearStream = newValue == .noAudio }
+        }
+    }
+    private(set) var bridgeStatus: StreamBridgeStatus? {
+        get { stream.bridge }
+        set { if newValue != stream.bridge { stream.bridge = newValue } }
+    }
+
+    /// 設定頁上橋接那一列的說明；沒有特別的狀況是 nil
+    var bridgeSummary: String? {
+        if !StreamBridgeClient.isInstalled {
+            return String(localized: "需要先安裝 LosslessCompanion Bridge 虛擬裝置。")
+        }
+        if let problem = bridgeProblem {
+            return String(localized: "橋接沒有啟動：\(problem)。這段期間改用一般方式播放。")
+        }
+        return bridgeStatus.map {
+            String(localized: "橋接中：\(Format.sampleRate($0.sampleRate))，四捨五入到 \($0.sourceBits)-bit。")
+        }
+    }
 
     private static let fullVolumeThreshold: Float = 0.995
     private static let handbackDelay: TimeInterval = 1
@@ -393,14 +431,14 @@ final class AppModel: ObservableObject {
     }
 
     /// 橋接中輔助程序每半秒回報一次
-    private func bridgeReported(_ status: StreamBridgeStatus?) {
+    func bridgeReported(_ status: StreamBridgeStatus?) {
         let wasBridging = bridgeStatus != nil
         bridgeStatus = status
         // 開始或結束橋接時 Music 換了輸出裝置，樣本檢查要跟著換
         if wasBridging != (status != nil) {
             updateSampling(isMusicPlaying: rateMatcher?.isMusicPlaying == true)
         }
-        if status != nil { bridgeProblem = nil }
+        if status != nil, bridgeProblem != nil { bridgeProblem = nil }
     }
 
     // MARK: - Lookups
@@ -935,7 +973,8 @@ final class AppModel: ObservableObject {
     }
 
     func refreshDeviceVolume() {
-        deviceVolume = routing.currentUID.flatMap(ExclusiveOutput.volume(deviceUID:))
+        let volume = routing.currentUID.flatMap(ExclusiveOutput.volume(deviceUID:))
+        if volume != deviceVolume { deviceVolume = volume }
     }
 
     func refreshStreamPath() {

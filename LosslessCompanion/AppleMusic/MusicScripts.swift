@@ -33,6 +33,8 @@ final class MusicScriptRunner {
     static let shared = MusicScriptRunner()
 
     private let queue = DispatchQueue(label: "MusicScriptRunner", qos: .userInitiated)
+    /// 編譯好的查詢，只在 queue 上存取
+    private var compiled = [String: NSAppleScript]()
 
     private static let notAuthorizedCode = -1743
     private static let notRunningCodes = [-600, -609]
@@ -41,10 +43,22 @@ final class MusicScriptRunner {
         !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
     }
 
+    /// 每隔一兩秒就問一次的查詢。編譯一次留著用：每次編譯，系統都會把 XProtect 的規則重新載入來掃描，
+    /// 一次要幾十毫秒的 CPU。失敗時丟掉，下一次重新編譯（Music 重開之後，舊的可能還指著已經結束的那一個）
+    func poll(_ source: String, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) {
+        run(source, keeps: true, completion: completion)
+    }
+
     func run(_ source: String, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) {
-        queue.async {
+        run(source, keeps: false, completion: completion)
+    }
+
+    private func run(_ source: String, keeps: Bool, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) {
+        queue.async { [self] in
             var failure: NSDictionary?
-            let result = NSAppleScript(source: source)?.executeAndReturnError(&failure)
+            let script = compiled[source] ?? NSAppleScript(source: source)
+            let result = script?.executeAndReturnError(&failure)
+            if keeps { compiled[source] = failure == nil ? script : nil }
             let outcome: Result<NSAppleEventDescriptor, MusicScriptError>
             if let result, failure == nil {
                 outcome = .success(result)

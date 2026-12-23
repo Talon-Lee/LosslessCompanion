@@ -93,7 +93,7 @@ final class AppleMusicTransport: NSObject, StreamTransport {
 
     func readProcessing(completion: @escaping (MusicProcessing?) -> Void) {
         guard runner.isMusicRunning else { return completion(nil) }
-        runner.run(MusicScripts.processing) { result in
+        runner.poll(MusicScripts.processing) { result in
             guard case .success(let list) = result, list.numberOfItems == 6 else { return completion(nil) }
             completion(MusicProcessing(volume: Int(list.atIndex(1)?.int32Value ?? 100),
                                        isMuted: list.atIndex(2)?.booleanValue ?? false,
@@ -181,7 +181,7 @@ final class AppleMusicTransport: NSObject, StreamTransport {
             onEvent?(.stopped)
             return
         }
-        runner.run(MusicScripts.playerProgress) { [weak self] result in
+        runner.poll(MusicScripts.playerProgress) { [weak self] result in
             guard let self, self.isPolling, case .success(let descriptor) = result,
                   descriptor.numberOfItems == 2, let position = descriptor.atIndex(1)?.doubleValue else { return }
             self.onProgress?(position, descriptor.atIndex(2)?.stringValue)

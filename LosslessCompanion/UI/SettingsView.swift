@@ -202,7 +202,7 @@ struct SettingsView: View {
         var failure = ""
         if case .failed(let reason) = playlists.syncState { failure = reason }
         return ["\(settings.language != settings.launchLanguage)", "\(settings.notifiesTrackChanges && notificationsDenied)", failure,
-                hogModeDetail, settings.defaultPreference.detail, model.routing.currentUID ?? "", "\(library.folders.count)",
+                model.bridgeSummary ?? "", settings.defaultPreference.detail, model.routing.currentUID ?? "", "\(library.folders.count)",
                 "\(playlists.lastSynced == nil)", "\(library.isScanning)"]
     }
 
@@ -475,11 +475,7 @@ struct SettingsView: View {
             Toggle(SettingsItem.hogMode.title, isOn: $settings.usesHogBridge)
                 .disabled(!StreamBridgeClient.isInstalled)
                 .settingsAnchor(.hogMode)
-            Text(hogModeDetail)
-                .font(.system(size: 11))
-                .foregroundStyle(model.bridgeProblem == nil ? Theme.secondaryInk : Color.orange)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .swaps(on: hogModeDetail, alignment: .leading)
+            HogModeDetail()
             if StreamRateMatcher.isLosslessSwitcherRunning {
                 Text("LosslessSwitcher 正在執行，串流的取樣率切換交給它處理。")
                     .font(.system(size: 11))
@@ -491,19 +487,6 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.secondaryInk)
         }
-    }
-
-    private var hogModeDetail: String {
-        if !StreamBridgeClient.isInstalled {
-            return String(localized: "需要先安裝 LosslessCompanion Bridge 虛擬裝置。")
-        }
-        if let problem = model.bridgeProblem {
-            return String(localized: "橋接沒有啟動：\(problem)。這段期間改用一般方式播放。")
-        }
-        if let status = model.bridgeStatus {
-            return String(localized: "橋接中：\(Format.sampleRate(status.sampleRate))，四捨五入到 \(status.sourceBits)-bit。")
-        }
-        return SettingsItem.hogMode.detail ?? ""
     }
 
     private var shortcutsSection: some View {
@@ -919,4 +902,19 @@ private struct FormValue: View {
     init(_ text: String) { self.text = text }
 
     var body: some View { Text(text).foregroundStyle(Theme.formValue) }
+}
+
+/// 橋接的狀態每半秒變一次，獨立出來，整頁設定才不會跟著重算
+private struct HogModeDetail: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject private var stream = AppModel.shared.stream
+
+    var body: some View {
+        let text = model.bridgeSummary ?? SettingsItem.hogMode.detail ?? ""
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(model.bridgeProblem == nil ? Theme.secondaryInk : Color.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .swaps(on: text, alignment: .leading)
+    }
 }

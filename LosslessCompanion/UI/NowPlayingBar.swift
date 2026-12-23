@@ -407,7 +407,7 @@ struct LCDVUSlot: View {
 
     /// 不會有東西可以顯示就是 nil：沒有錄音權限收不到聲音，或檔案讀不出來
     private func source(for item: QueueItem) -> VUSource? {
-        if isLive(item) { return model.streamSampling == .noAudio ? nil : .live }
+        if isLive(item) { return model.cannotHearStream ? nil : .live }
         guard item.route == .local, let path = item.local?.path, !loudness.hasFailed(path) else { return nil }
         return loudness.profile(for: path).map(VUSource.profile) ?? .waiting
     }
@@ -690,8 +690,6 @@ struct Scrubber: View {
     static var debugSeeks = [Double]()
     #endif
 
-    private static let barPitch: CGFloat = 3
-    private static let barWidth: CGFloat = 2
     /// 上下多出來的點擊範圍。進度條只有 10 到 14 點高，差一點就會按到面板而打開播放頁
     private static let hitMargin: CGFloat = 7
 
@@ -709,7 +707,7 @@ struct Scrubber: View {
             ZStack(alignment: .leading) {
                 Color.clear
                 if let profile {
-                    waveform(profile)
+                    waveform(profile, width: geometry.size.width)
                 }
                 else {
                     line(width: geometry.size.width)
@@ -793,31 +791,72 @@ struct Scrubber: View {
         }
     }
 
-    private func waveform(_ profile: LoudnessProfile) -> some View {
-        InterpolatedPlayback(minimumInterval: 1.0 / 30) { position, _, _ in
-            Canvas { context, size in
-                let count = max(1, Int(size.width / Self.barPitch))
-                let bars = envelopes.bars(for: profile, count: count)
-                let fraction = dragFraction ?? (clock.duration > 0 ? min(1, position / clock.duration) : 0)
-                // 懸停時長條長高。直接改高度重畫，不用 scaleEffect（那會把畫好的點陣圖拉伸，長條邊緣變糊）
-                let grow: CGFloat = isHovering || dragFraction != nil ? 1 : 0.82
-                // 對齊螢幕像素，2 pt 寬的長條才不會跨在兩個像素之間而發虛
-                func snap(_ value: CGFloat) -> CGFloat { (value * displayScale).rounded() / displayScale }
-                var played = Path()
-                var unplayed = Path()
-                for (index, level) in bars.enumerated() {
-                    let height = snap(max(2, CGFloat(level) * size.height * grow))
-                    let center = (CGFloat(index) + 0.5) * size.width / CGFloat(count)
-                    let rect = CGRect(x: snap(center - Self.barWidth / 2), y: snap((size.height - height) / 2), width: Self.barWidth, height: height)
-                    let bar = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2)
-                    if center / size.width <= fraction { played.addPath(bar) } else { unplayed.addPath(bar) }
-                }
-                context.fill(unplayed, with: .color(Theme.ink.opacity(0.2)))
-                context.fill(played, with: .color(Theme.ink.opacity(0.75)))
-                if isHovering || dragFraction != nil {
-                    let x = size.width * fraction
-                    context.fill(Path(CGRect(x: snap(x - 0.5), y: 0, width: 1, height: size.height)), with: .color(Theme.ink.opacity(0.9)))
-                }
+    private func waveform(_ profile: LoudnessProfile, width: CGFloat) -> some View {
+        let bars = envelopes.bars(for: profile, count: Waveform.count(width: width))
+        let isActive = isHovering || dragFraction != nil
+        let ink = Theme.ink
+        return InterpolatedPlayback(minimumInterval: Waveform.interval(width: width, duration: clock.duration, scale: displayScale, isActive: isActive)) { position in
+            let fraction = dragFraction ?? (clock.duration > 0 ? min(1, position / clock.duration) : 0)
+            Waveform(id: profile.id, bars: bars, played: Waveform.played(fraction: fraction, count: bars.count),
+                     playhead: isActive ? ((width * fraction - 0.5) * displayScale).rounded() / displayScale : nil,
+                     scale: displayScale, ink: ink)
+                .equatable()
+        }
+    }
+}
+
+/// 響度波形。播過的長條比較深，懸停或拖曳時多一條播放線。
+/// 畫面上的東西一兩秒才變一次（下一根長條變深），所以只在真的變了才重畫，也不必每一格都去看
+struct Waveform: View, Equatable {
+    let id: UUID
+    let bars: [Float]
+    /// 前面幾根已經播過
+    let played: Int
+    /// 播放線的位置，沒有懸停或拖曳時是 nil
+    let playhead: CGFloat?
+    let scale: CGFloat
+    let ink: Color
+
+    private static let barPitch: CGFloat = 3
+    private static let barWidth: CGFloat = 2
+
+    static func == (a: Waveform, b: Waveform) -> Bool {
+        a.id == b.id && a.bars.count == b.bars.count && a.played == b.played && a.playhead == b.playhead && a.scale == b.scale && a.ink == b.ink
+    }
+
+    static func count(width: CGFloat) -> Int { max(1, Int(width / barPitch)) }
+
+    /// 中心在播放位置左邊的長條算播過
+    static func played(fraction: Double, count: Int) -> Int {
+        min(count, max(0, Int((fraction * Double(count) + 0.5).rounded(.down))))
+    }
+
+    /// 多久看一次播放位置：下一次變化（一根長條，或播放線移動一個像素）所需時間的四分之一
+    static func interval(width: CGFloat, duration: TimeInterval, scale: CGFloat, isActive: Bool) -> TimeInterval {
+        guard duration > 0, width > 0 else { return 1 }
+        let steps = isActive ? Double(width * scale) : Double(count(width: width))
+        return min(1, max(1.0 / 30, duration / steps / 4))
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            // 懸停時長條長高。直接改高度重畫，不用 scaleEffect（那會把畫好的點陣圖拉伸，長條邊緣變糊）
+            let grow: CGFloat = playhead == nil ? 0.82 : 1
+            // 對齊螢幕像素，2 pt 寬的長條才不會跨在兩個像素之間而發虛
+            func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+            var playedPath = Path()
+            var unplayedPath = Path()
+            for (index, level) in bars.enumerated() {
+                let height = snap(max(2, CGFloat(level) * size.height * grow))
+                let center = (CGFloat(index) + 0.5) * size.width / CGFloat(bars.count)
+                let rect = CGRect(x: snap(center - Self.barWidth / 2), y: snap((size.height - height) / 2), width: Self.barWidth, height: height)
+                let bar = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2)
+                if index < played { playedPath.addPath(bar) } else { unplayedPath.addPath(bar) }
+            }
+            context.fill(unplayedPath, with: .color(ink.opacity(0.2)))
+            context.fill(playedPath, with: .color(ink.opacity(0.75)))
+            if let playhead {
+                context.fill(Path(CGRect(x: playhead, y: 0, width: 1, height: size.height)), with: .color(ink.opacity(0.9)))
             }
         }
     }
@@ -882,6 +921,7 @@ struct VolumeControl: View {
 struct SignalPathView: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var stream = AppModel.shared.stream
     @Environment(\.liftedStyle) private var style
     @Environment(\.isMorphPanelVisible) private var isVisible
 

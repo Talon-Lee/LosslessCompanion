@@ -109,7 +109,7 @@ final class MusicStallMonitor {
     }
 
     private func readPosition(completion: @escaping (Double?) -> Void) {
-        runner.run(MusicScripts.playerPosition) { result in
+        runner.poll(MusicScripts.playerPosition) { result in
             if case .success(let descriptor) = result { completion(descriptor.doubleValue) }
             else { completion(nil) }
         }
