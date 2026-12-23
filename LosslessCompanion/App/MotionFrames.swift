@@ -355,6 +355,9 @@ enum MotionFrames {
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
             let full = CGRect(x: 0, y: 0, width: width, height: height)
             if let background { context.draw(background, in: full) }
+            // CARenderer 的第一列是最下面那一列
+            context.translateBy(x: 0, y: full.height)
+            context.scaleBy(x: 1, y: -1)
             context.draw(layer, in: full)
             return context.makeImage()
         }
