@@ -131,7 +131,7 @@ final class ThemeReveal {
 }
 
 /// 蓋在整個視窗上的舊樣子。點擊穿過去
-private final class RevealCover: NSView {
+final class RevealCover: NSView {
     private let hole = CAShapeLayer()
 
     init(frame: CGRect, picture: CGImage) {
@@ -152,6 +152,7 @@ private final class RevealCover: NSView {
         guard let layer else { return removeFromSuperview() }
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in self?.removeFromSuperview() }
+        // 圖層本身的值是「已經開完」。動畫的開始時間偶爾比那一格的時間晚一點，沒有 fillMode 的話那一格會整片閃出新的樣子
         switch style {
         case .circle(let point):
             hole.frame = bounds
@@ -164,6 +165,7 @@ private final class RevealCover: NSView {
             opening.toValue = end
             opening.duration = ThemeReveal.circleTime
             opening.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1)
+            opening.fillMode = .backwards
             hole.add(opening, forKey: "open")
         case .fade:
             layer.opacity = 0
@@ -172,6 +174,7 @@ private final class RevealCover: NSView {
             fading.toValue = 0
             fading.duration = ThemeReveal.fadeTime
             fading.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            fading.fillMode = .backwards
             layer.add(fading, forKey: "fade")
         }
         CATransaction.commit()

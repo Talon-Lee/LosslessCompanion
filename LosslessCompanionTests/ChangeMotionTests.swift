@@ -204,6 +204,19 @@ final class ChangeMotionTests: XCTestCase {
         XCTAssertEqual(glass.animationKeys(), [kCATransition])
     }
 
+    /// 圖層的值一開始就是「已經開完」，所以動畫還沒算到開始的那一格要停在舊的樣子，不然整個視窗會閃出新的顏色
+    func testTheOldLookIsHeldUntilTheRevealBegins() throws {
+        let picture = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?.cgImage)
+        for style in [RevealStyle.circle(from: CGPoint(x: 30, y: 40)), .fade] {
+            let cover = RevealCover(frame: CGRect(x: 0, y: 0, width: 300, height: 400), picture: picture)
+            cover.start(style)
+            let layer = try XCTUnwrap(cover.layer), animated = layer.mask ?? layer
+            let animation = try XCTUnwrap(animated.animationKeys()?.first.flatMap(animated.animation))
+            XCTAssertEqual(animation.fillMode, .backwards, "\(style)")
+        }
+    }
+
     // MARK: - 清單多了或少了幾列
 
     /// 離開的比補上來的早走一步，字才不會疊在一起
