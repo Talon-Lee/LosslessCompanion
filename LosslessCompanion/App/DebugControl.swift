@@ -494,6 +494,7 @@ final class DebugControl: NSObject {
     private func fly(_ action: String) {
         guard let flight = CoverFlight.debugCurrent else { return }
         CoverFlight.debugIgnoresEvent = true
+        frameTimer.mark()
         switch action {
         case "open": model.player.currentItem.map { flight.open($0.artworkSource, model.navigation) }
         case "close": flight.close(model.player.currentItem?.artworkSource, model.navigation)
@@ -965,11 +966,18 @@ final class DebugControl: NSObject {
 private final class FrameTimer: NSObject {
     private var link: CADisplayLink?
     private var times = [CFTimeInterval]()
+    private var began: CFTimeInterval = 0
+    private var tookOff: CFTimeInterval?
+
+    /// 封面起飛後的那一段另外算：起飛前那一格在切換頁面，本來就久
+    func mark() { began = CACurrentMediaTime() }
 
     func run(_ command: String) -> [String: Any] {
         guard command == "stop" else {
             link?.invalidate()
             times = []
+            tookOff = nil
+            CoverFlight.debugOnTakeOff = { [weak self] in self?.tookOff = CACurrentMediaTime() }
             link = NSScreen.main?.displayLink(target: self, selector: #selector(tick))
             link?.add(to: .main, forMode: .common)
             return ["started": link != nil]
@@ -977,7 +985,13 @@ private final class FrameTimer: NSObject {
         link?.invalidate()
         link = nil
         let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
-        return ["frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
+        var report: [String: Any] = ["frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
+        if let tookOff {
+            let flight = zip(times.dropFirst(), times).filter { $0.1 >= tookOff }.map { ($0 - $1) * 1000 }
+            report["flightLongest"] = flight.max() ?? 0
+            report["waited"] = (tookOff - began) * 1000
+        }
+        return report
     }
 
     @objc private func tick() { times.append(CACurrentMediaTime()) }

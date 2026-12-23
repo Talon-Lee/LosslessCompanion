@@ -45,18 +45,27 @@ final class CoverFlight {
     func open(_ source: ArtworkSource, _ navigation: NavigationModel) {
         guard !navigation.showsPlayer else { return }
         let side = PlayerPage.coverFrame(in: window).width
-        if canFly, load(source, side: side) { fly(opening: true) }
+        if isFlying { fly(opening: true) }
+        else if canFly, load(source, side: side) { takeOff(opening: true) }
         navigation.showsPlayer = true
     }
 
     func close(_ source: ArtworkSource?, _ navigation: NavigationModel) {
-        guard let source, canFly, isFlying || load(source, side: pageSide) else {
+        if isFlying {
+            fly(opening: false)
             navigation.showsPlayer = false
             return
         }
-        fly(opening: false)
+        guard let source, canFly, load(source, side: pageSide) else {
+            navigation.showsPlayer = false
+            return
+        }
         // 播放頁要先把自己的封面藏起來再退場：同一輪就移除的話，它會帶著封面一起淡出，畫面上變成兩張
-        DispatchQueue.main.async { navigation.showsPlayer = false }
+        place(opening: false)
+        DispatchQueue.main.async { [weak self] in
+            navigation.showsPlayer = false
+            self?.fly(opening: false, afterPageSwitch: true)
+        }
     }
 
     /// 飛到一半播放頁被別的方式打開或關上（Esc、⌘L、換頁）：同一張封面從現在的位置折返
@@ -100,15 +109,34 @@ final class CoverFlight {
         return true
     }
 
-    private func fly(opening: Bool) {
-        if !isFlying {
-            progress = opening ? 0 : 1
-            carriesHint = opening
-            isFlying = true
-        }
+    private func takeOff(opening: Bool) {
+        place(opening: opening)
+        fly(opening: opening, afterPageSwitch: true)
+    }
+
+    /// 先放在起點，和原本的封面完全重疊
+    private func place(opening: Bool) {
+        progress = opening ? 0 : 1
+        carriesHint = opening
+        isOpening = opening
+        isFlying = true
+    }
+
+    /// 切換頁面的那一格要重排整個視窗，比較久。等它畫完才起飛，封面才不會一開始就跳一段；已經在飛的直接折返
+    private func fly(opening: Bool, afterPageSwitch: Bool = false) {
         isOpening = opening
         generation += 1
         let generation = generation
+        guard !afterPageSwitch else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+                guard let self, self.generation == generation, self.isFlying else { return }
+                self.fly(opening: opening)
+            }
+            return
+        }
+        #if DEBUG
+        Self.debugOnTakeOff?()
+        #endif
         withAnimation(opening ? Self.opening : Self.closing) {
             progress = opening ? 1 : 0
         } completion: { [weak self] in
@@ -128,6 +156,7 @@ final class CoverFlight {
     /// 測試的視窗不在前景，點按手勢不會觸發，由 DebugControl 直接呼叫
     static var debugIgnoresEvent = false
     static weak var debugCurrent: CoverFlight?
+    static var debugOnTakeOff: (() -> Void)?
 
     func debugState(_ source: ArtworkSource?) -> [String: Any] {
         let side = PlayerPage.coverFrame(in: window).width
