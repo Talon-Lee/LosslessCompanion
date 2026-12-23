@@ -140,6 +140,9 @@ struct RootView: View {
                             .themedBackground()
                             .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
                     }
+                    // 面板出現的途中會比視窗寬，整個視窗（連側欄和播放列）會被推向左邊再彈回來。
+                    // 寬度固定用分到的，靠左對齊：頁面留在原地，面板從右緣進來。不能再加 clipped，頁面會鑽到側欄底下
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             // 提示列淡入，底下的頁面平順讓開
             .animation(Motion.moving(Motion.page), value: BannerState(model))

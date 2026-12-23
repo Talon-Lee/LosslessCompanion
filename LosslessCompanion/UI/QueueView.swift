@@ -78,7 +78,11 @@ struct QueueView: View {
         #endif
         let old = layout(of: shown), next = shown.updated(to: player.queue, current: player.currentIndex), layout = layout(of: next)
         let frame = next.current.map { CGRect(x: 0, y: layout.y(ofRow: $0), width: light.width, height: QueueLayout.rowHeight) }
-        switch jumps ? .replaced : QueueChange(from: shown, to: next, viewport: viewport) {
+        // 清單變短，現在捲到的地方已經不在清單裡
+        let overflow = scroll.top - max(0, layout.height - viewport)
+        var change = QueueChange(from: shown, to: next, viewport: viewport)
+        if jumps || change == .edit && overflow > viewport / 2 { change = .replaced }
+        switch change {
         case .song:
             songChanges += 1
             move(to: layout.currentTop, QueueMotion.song)
@@ -97,6 +101,7 @@ struct QueueView: View {
                 transaction.animation = nil
                 position.scrollTo(y: max(0, scroll.top + shift))
             }
+            else if overflow > 0 { move(to: scroll.top - overflow, .spring(duration: time, bounce: 0)) }
             if let from = shown.current, let to = next.current, shift == 0 {
                 withTransaction(transaction) { lightTravel -= layout.y(ofRow: to) - old.y(ofRow: from) }
             }
