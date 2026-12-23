@@ -176,6 +176,19 @@ final class ChangeMotionTests: XCTestCase {
         XCTAssertTrue(changed)
     }
 
+    /// 只拿掉系統加的淡入淡出，自己的動畫不動
+    func testOnlyTheSystemFadesAreDropped() {
+        let root = CALayer(), glass = CALayer(), bar = CALayer()
+        root.addSublayer(glass)
+        glass.addSublayer(bar)
+        bar.add(CATransition(), forKey: kCATransition)
+        bar.add(CABasicAnimation(keyPath: "position"), forKey: "slide")
+        glass.add(CABasicAnimation(keyPath: "opacity"), forKey: kCATransition)
+        ThemeReveal.dropSystemFades(under: root)
+        XCTAssertEqual(bar.animationKeys(), ["slide"])
+        XCTAssertEqual(glass.animationKeys(), [kCATransition])
+    }
+
     // MARK: - 清單少了幾列
 
     func testOnlyAFewHandledRowsCollapse() throws {

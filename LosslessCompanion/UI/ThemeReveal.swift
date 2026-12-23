@@ -5,10 +5,12 @@
 //  換主題與深淺色：從按下的地方開出一個圓，圓裡是新的樣子。
 //  換之前先拍下整個視窗，蓋在最上面，再把圓的部分挖掉。底下一直是真的介面，隨時可以按。
 //  從鍵盤或系統來的改變沒有「按下的地方」，改成淡過去。
+//  圓或淡入淡出裡面一開始就是全部的新顏色：換的那一刻，底下的介面自己不做任何動畫。
 //
 
 import AppKit
 import QuartzCore
+import SwiftUI
 
 /// 自己視窗的照片，畫面伺服器實際合成的樣子，包含側欄的玻璃。
 /// `cacheDisplay` 畫不出側欄，整塊會是白的。只拍自己的視窗，不需要螢幕錄製權限
@@ -63,13 +65,39 @@ final class ThemeReveal {
                                        location: event?.locationInWindow ?? .zero,
                                        reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let cover = window.flatMap(putCover)
+        #if DEBUG
+        let covered = CACurrentMediaTime()
+        #endif
         isChanging = true
-        change()
+        // 文字與底色跟著選取淡過去的那些動畫也停掉，圓裡一開始就是新的顏色
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, change)
         isChanging = false
         guard let cover, let window else { return }
-        // 整個介面會重建，先排好再開始，圓裡才不會是空的
-        window.contentView?.layoutSubtreeIfNeeded()
+        // 先把新的樣子排好再開始，圓裡才不會是空的
+        settle(window)
         cover.start(style)
+        #if DEBUG
+        let now = CACurrentMediaTime(), pressed = (ProcessInfo.processInfo.systemUptime - (event?.timestamp ?? 0)) * 1000
+        DebugControl.shared.log(String(format: "theme: event to start %.0f ms, set and layout %.0f ms", pressed, (now - covered) * 1000))
+        DispatchQueue.main.async { DebugControl.shared.log(String(format: "theme: next turn %.0f ms after start", (CACurrentMediaTime() - now) * 1000)) }
+        #endif
+    }
+
+    /// 深淺色一換，AppKit 會替畫在玻璃上的 view（側欄的搜尋欄、「設定」與底部文字、視窗按鈕）各加一段 0.6 秒的淡入淡出，
+    /// 圓都開完了它們還停在舊的顏色。過場只由蓋在上面的那一層來做，這些拿掉
+    static func dropSystemFades(under layer: CALayer) {
+        if layer.animation(forKey: kCATransition) is CATransition { layer.removeAnimation(forKey: kCATransition) }
+        layer.sublayers?.forEach(dropSystemFades)
+    }
+
+    /// 新的樣子排好、畫好，系統的淡入淡出拿掉
+    private func settle(_ window: NSWindow) {
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        // 系統是在這一次送出畫面時才加上淡入淡出，要先送出去才拿得到。這時照片還蓋滿整個視窗，看不到
+        CATransaction.flush()
+        for window in NSApp.windows where window.isVisible { window.contentView?.superview?.layer.map(Self.dropSystemFades) }
     }
 
     /// 跟隨系統時，系統換了深淺色也淡過去
@@ -78,7 +106,10 @@ final class ThemeReveal {
             guard let self, !self.isChanging, change.oldValue?.name != change.newValue?.name, let window = Self.window,
                   let cover = self.putCover(on: window) else { return }
             // 這時視窗還沒重畫，照片是舊的樣子
-            DispatchQueue.main.async { cover.start(.fade) }
+            DispatchQueue.main.async {
+                self.settle(window)
+                cover.start(.fade)
+            }
         }
     }
 
