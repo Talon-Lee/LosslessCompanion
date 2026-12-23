@@ -240,6 +240,16 @@ final class DebugControl: NSObject {
             sweep(from: Double(arguments[0]) ?? 0, to: Double(arguments[1]) ?? 0, fromTop: Double(arguments[2]) ?? 0,
                   milliseconds: Double(arguments[3]) ?? 100, output: arguments[4])
             return
+        case "film":
+            // film <動作> <毫秒> <資料夾>：做一件事，之後每一格拍下視窗。動作用 + 連起來，中間等 120 毫秒
+            film(arguments[0].split(separator: "+").map(String.init), milliseconds: Double(arguments[1]) ?? 400, output: arguments[2])
+            return
+        case "flight":
+            fly(arguments[0])
+            if let flight = CoverFlight.debugCurrent {
+                reply(flight.debugState(model.player.currentItem?.artworkSource))
+                return
+            }
         case "frametime":
             // frametime start 開始計時，frametime stop 回報主執行緒兩次畫面更新之間最長隔了多久
             reply(frameTimer.run(arguments.first ?? "stop"))
@@ -459,6 +469,39 @@ final class DebugControl: NSObject {
         }
         visit(frame)
         return owners
+    }
+
+    private func fly(_ action: String) {
+        guard let flight = CoverFlight.debugCurrent else { return }
+        CoverFlight.debugIgnoresEvent = true
+        switch action {
+        case "open": model.player.currentItem.map { flight.open($0.artworkSource, model.navigation) }
+        case "close": flight.close(model.player.currentItem?.artworkSource, model.navigation)
+        case "prepare": model.player.currentItem.map { flight.prepare($0.artworkSource) }
+        case "toggle": model.navigation.showsPlayer.toggle()
+        case "next": model.player.next()
+        default: break
+        }
+    }
+
+    private func film(_ actions: [String], milliseconds: Double, output: String) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain) else { return }
+        for (index, action) in actions.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12 * Double(index)) { [weak self] in self?.fly(action) }
+        }
+        let began = CACurrentMediaTime()
+        var shots = [(time: Int, image: NSBitmapImageRep)]()
+        sweepTimer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            let elapsed = (CACurrentMediaTime() - began) * 1000
+            if let image = Self.capture(window) { shots.append((Int(elapsed), image)) }
+            guard elapsed > milliseconds else { return }
+            timer.invalidate()
+            for (index, shot) in shots.enumerated() {
+                try? shot.image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output + String(format: "/%04d.png", index + 1)))
+            }
+            self?.reply(["times": shots.map(\.time)])
+        }
+        sweepTimer.map { RunLoop.main.add($0, forMode: .common) }
     }
 
     /// 指標從 x0 等速滑到 x1，同時每一格拍下視窗，看滑過的底色跟不跟得上

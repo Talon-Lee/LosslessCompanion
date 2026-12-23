@@ -94,6 +94,11 @@ final class ArtworkStore: ObservableObject {
         return image
     }
 
+    /// 已經在記憶體裡的圖，不用等
+    func cached(_ source: ArtworkSource, side: CGFloat) -> NSImage? {
+        source.cacheKey.flatMap { memory.object(forKey: "\($0)#\(Int(side))" as NSString) }
+    }
+
     /// 換過檔案裡的封面後，已快取的圖不會自己更新
     func clearCache() {
         memory.removeAllObjects()
@@ -215,7 +220,8 @@ struct ArtworkView: View {
 
     var body: some View {
         ZStack {
-            if let image {
+            // 第一格就有圖可用時直接畫，不先閃一下佔位圖
+            if let image = image ?? store.cached(source, side: side) {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)

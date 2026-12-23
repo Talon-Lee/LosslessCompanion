@@ -15,6 +15,7 @@ struct PlayerPage: View {
     @EnvironmentObject private var navigation: NavigationModel
     @ObservedObject private var artwork = ArtworkStore.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.coverFlight) private var flight
     /// 右半邊封面色塊的平均，按鍵都在那裡
     @State private var tint: NSColor?
 
@@ -25,9 +26,15 @@ struct PlayerPage: View {
     private static let verticalMargin: CGFloat = 170
     private static let horizontalMargin: CGFloat = 120
 
-    private func artworkSide(in size: CGSize) -> CGFloat {
-        let available = min(size.height - Self.verticalMargin, size.width - Self.infoWidth - Self.columnSpacing - Self.horizontalMargin)
-        return max(Self.minArtwork, min(available, Self.maxArtwork))
+    private static func artworkSide(in size: CGSize) -> CGFloat {
+        let available = min(size.height - verticalMargin, size.width - infoWidth - columnSpacing - horizontalMargin)
+        return max(minArtwork, min(available, maxArtwork))
+    }
+
+    /// 封面在頁面上的位置：和資訊欄一起置中。封面從播放列飛過來時，頁面還沒排好就要知道終點
+    static func coverFrame(in size: CGSize) -> CGRect {
+        let side = artworkSide(in: size)
+        return CGRect(x: (size.width - side - columnSpacing - infoWidth) / 2, y: (size.height - side) / 2, width: side, height: side)
     }
 
     var body: some View {
@@ -43,9 +50,11 @@ struct PlayerPage: View {
                 if let item = player.currentItem {
                     ArtworkBackdrop(source: item.artworkSource, style: .fullPage)
                     HStack(spacing: Self.columnSpacing) {
-                        let side = artworkSide(in: geometry.size)
-                        ArtworkView(source: item.artworkSource, side: side, radius: 14)
+                        let side = Self.artworkSide(in: geometry.size)
+                        ArtworkView(source: item.artworkSource, side: side, radius: CoverFlight.pageRadius)
                             .shadow(color: .black.opacity(0.3), radius: 28, y: 14)
+                            .hiddenInFlight()
+                            .onChange(of: item.artworkSource, initial: true) { flight?.pageSide = side }
                             .contextMenu { NowPlayingMenu() }
                         info(for: item)
                             .frame(width: Self.infoWidth, alignment: .leading)
@@ -56,7 +65,8 @@ struct PlayerPage: View {
         }
         .overlay(alignment: .topTrailing) {
             Button {
-                navigation.showsPlayer = false
+                if let flight { flight.close(player.currentItem?.artworkSource, navigation) }
+                else { navigation.showsPlayer = false }
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .semibold))

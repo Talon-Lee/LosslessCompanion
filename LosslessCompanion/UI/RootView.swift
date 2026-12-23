@@ -107,6 +107,7 @@ struct RootView: View {
     @State private var isFullScreen = false
     @State private var tips = TipCenter()
     @State private var panels = MorphPanelCenter()
+    @State private var flight = CoverFlight()
     /// 開啟時先顯示標誌。預覽與測試不顯示，LC_PREVIEW_SPLASH 可以強制顯示來截圖
     @State private var showsSplash = AppRuntime.current.isLive || ProcessInfo.processInfo.environment["LC_PREVIEW_SPLASH"] != nil
     private static let splashDuration: TimeInterval = 1.6
@@ -162,10 +163,13 @@ struct RootView: View {
             }
         }
         .animation(Motion.page, value: navigation.showsPlayer)
+        .overlay { CoverFlightHost(flight: flight).ignoresSafeArea() }
         .overlay { MorphPanelHost(center: panels).ignoresSafeArea() }
         .overlay { GooeyTipHost(center: tips).ignoresSafeArea() }
         .environment(\.tipCenter, tips)
         .environment(\.morphPanels, panels)
+        .environment(\.coverFlight, flight)
+        .onChange(of: navigation.showsPlayer) { flight.sync(showsPlayer: navigation.showsPlayer) }
         // 換頁後指標底下已經是別的東西
         .onChange(of: PageState(navigation)) {
             tips.dismiss()

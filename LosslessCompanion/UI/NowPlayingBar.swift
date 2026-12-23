@@ -193,11 +193,12 @@ struct NowPlayingDisplay: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
+    @Environment(\.coverFlight) private var flight
     @State private var width: CGFloat = 0
     @State private var isHovering = false
 
-    private static let height: CGFloat = 80
-    private static let radius: CGFloat = 11
+    private static let height = CoverFlight.barSide
+    private static let radius = CoverFlight.barRadius
     /// 太窄時文字會被擠壞，VU 錶就不顯示
     private static let minimumWidthForVU: CGFloat = 600
 
@@ -207,8 +208,14 @@ struct NowPlayingDisplay: View {
                 ArtworkView(source: item.artworkSource, side: Self.height, radius: 0)
                     .overlay {
                         if player.status == .preparing { ProgressView().controlSize(.small) }
-                        else { expandHint }
+                        else {
+                            CoverExpandHint()
+                                .opacity(isHovering ? 1 : 0)
+                                .animation(Motion.hover, value: isHovering)
+                        }
                     }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { flight?.barFrame = $0 }
+                    .hiddenInFlight()
                 VStack(spacing: 5) {
                     HStack(spacing: 5) {
                         if model.isFavorite(item) { FavoriteStar(size: 10) }
@@ -242,29 +249,21 @@ struct NowPlayingDisplay: View {
         .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
         .modifier(MachinedEdge(radius: Self.radius))
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        .onHover {
+            isHovering = $0
+            if $0, let item = player.currentItem { flight?.prepare(item.artworkSource) }
+        }
+        .onChange(of: player.currentItem?.artworkSource) { flight?.change(to: player.currentItem?.artworkSource) }
         .onTapGesture(perform: openPlayer)
         .help(player.currentItem == nil ? "" : "打開播放視窗（⌘L）")
         .contextMenu { NowPlayingMenu() }
         .accessibilityAction(named: "打開播放視窗", openPlayer)
     }
 
-    /// 點整塊面板都會放大成播放頁，滑過時在封面上先說清楚
-    private var expandHint: some View {
-        ZStack {
-            Color.black.opacity(0.46)
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .opacity(isHovering ? 1 : 0)
-        .animation(Motion.hover, value: isHovering)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private func openPlayer() {
-        if player.currentItem != nil { navigation.showsPlayer = true }
+        guard let item = player.currentItem else { return }
+        if let flight { flight.open(item.artworkSource, navigation) }
+        else { navigation.showsPlayer = true }
     }
 
     private func subtitle(for item: QueueItem) -> String {
