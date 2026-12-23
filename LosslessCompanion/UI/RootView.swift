@@ -574,6 +574,7 @@ struct SidebarView: View {
     @State private var topSafeArea: CGFloat = 0
     /// 列表和底部的「設定」共用一塊選取底色
     @State private var light = SelectionLight(lightsEdge: true)
+    @State private var folderArrivals = RowArrivals<String>()
 
     /// 分組標題列比內容列往右延伸得多，+ 要往內收這麼多才會和右邊的數字對齊
     private static let headerTrailingInset: CGFloat = 17
@@ -583,6 +584,7 @@ struct SidebarView: View {
     private static let footerTextLeading: CGFloat = 6
 
     var body: some View {
+        let _ = folderArrivals.follow(folderPlaylists.playlists.map(\.id), animates: Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving) != nil)
         List(selection: selectionBinding) {
             Label("首頁", systemImage: "house")
                 .selectableRow(SidebarItem.home, selection: navigation.selection)
@@ -611,6 +613,7 @@ struct SidebarView: View {
                 ForEach(folderPlaylists.playlists) { playlist in
                     Label(playlist.name, systemImage: "folder")
                         .lineLimit(1)
+                        .arrives(folderArrivals.isNew(playlist.id))
                         .selectableRow(SidebarItem.folderPlaylist(playlist.id), selection: navigation.selection)
                         .contextMenu {
                             Button("移除播放列表") { model.removeFolderPlaylist(playlist) }

@@ -18,6 +18,8 @@ extension Motion {
     static let contentTime: TimeInterval = 0.14
     /// 列出現或離開，旁邊的讓開或補上
     static let reveal = Animation.easeOut(duration: 0.18)
+    /// 系統列表多一列：列用 `reveal` 讓開，讓出一半多才開始淡入
+    static let arrive = Animation.easeOut(duration: 0.14).delay(0.07)
 
     /// 排序箭頭轉半圈
     static let turn = Animation.easeOut(duration: 0.16)
@@ -176,6 +178,49 @@ extension View {
     func collapsesRows<List: Hashable>(total: Int, in list: List) -> some View {
         modifier(CollapseRows(total: total, list: AnyHashable(list)))
     }
+}
+
+// MARK: - 系統列表多了一列
+
+/// 哪幾列是剛加進來的。系統的 `List` 插入一列時，字一開始就全部畫出來，疊在還沒讓開的下一列上面，
+/// 也不理會 `.transition`，所以新的列要自己等位置讓出來才淡入。放在 `@State`，畫面更新時就要知道
+final class RowArrivals<ID: Hashable> {
+    private static var memory: TimeInterval { 0.5 }
+    private var known: Set<ID>?
+    private var arrived = [ID: TimeInterval]()
+
+    /// 第一次出現、一次換掉一整批、鍵盤造成的都不算
+    func follow(_ ids: [ID], animates: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let new = Set(ids)
+        defer { known = new }
+        guard let known, new != known else { return }
+        let added = new.subtracting(known)
+        arrived = animates && added.count <= RowChange.limit ? Dictionary(uniqueKeysWithValues: added.map { ($0, now) }) : [:]
+    }
+
+    func isNew(_ id: ID, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        arrived[id].map { now - $0 < Self.memory } ?? false
+    }
+}
+
+private struct ArrivingRow: ViewModifier {
+    @State private var isShown: Bool
+
+    init(isNew: Bool) { _isShown = State(initialValue: !isNew) }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .onAppear {
+                guard !isShown else { return }
+                withAnimation(Motion.arrive) { isShown = true }
+            }
+    }
+}
+
+extension View {
+    /// 給系統 `List` 裡會一列一列加進來的項目：剛加的等位置讓出來才淡入
+    func arrives(_ isNew: Bool) -> some View { modifier(ArrivingRow(isNew: isNew)) }
 }
 
 // MARK: - 整塊內容換掉

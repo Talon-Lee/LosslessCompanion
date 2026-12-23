@@ -206,6 +206,22 @@ final class ChangeMotionTests: XCTestCase {
 
     // MARK: - 清單少了幾列
 
+    func testOnlyRowsJustAddedFadeIn() {
+        let arrivals = RowArrivals<String>()
+        arrivals.follow(["a", "b"], animates: true, now: 10)
+        XCTAssertFalse(arrivals.isNew("a", now: 10), "第一次出現")
+        arrivals.follow(["a", "b", "c"], animates: true, now: 20)
+        XCTAssertTrue(arrivals.isNew("c", now: 20))
+        XCTAssertFalse(arrivals.isNew("a", now: 20))
+        arrivals.follow(["a", "b", "c"], animates: true, now: 20.1)
+        XCTAssertTrue(arrivals.isNew("c", now: 20.1), "同一次更新裡可能重畫好幾次")
+        XCTAssertFalse(arrivals.isNew("c", now: 21), "捲出去再捲回來不能又淡一次")
+        arrivals.follow(["a", "b", "c", "d"], animates: false, now: 30)
+        XCTAssertFalse(arrivals.isNew("d", now: 30), "鍵盤造成的直接出現")
+        arrivals.follow((0...RowChange.limit + 5).map(String.init), animates: true, now: 40)
+        XCTAssertFalse(arrivals.isNew("0", now: 40), "換掉一整批")
+    }
+
     func testOnlyAFewHandledRowsCollapse() throws {
         try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "「減少動態效果」時不移動")
         let change = RowChange()
