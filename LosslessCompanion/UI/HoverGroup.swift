@@ -20,6 +20,8 @@ final class HoverGroup {
         var isHovering: Bool
         var isLifted: Bool
         var isPressed: Bool
+        /// 提示出來時底色再加深多少，見 LiftedStyle.depth
+        var depth = 0.0
 
         var isActive: Bool { isHovering || isLifted }
     }
@@ -30,6 +32,7 @@ final class HoverGroup {
         var isVisible = false
         var isLifted = false
         var isPressed = false
+        var depth = 0.0
         /// 從旁邊的按鍵滑過來；剛出現時直接在那裡
         var slides = false
         /// 離開與放開才淡，出現與按下是立即的
@@ -54,6 +57,7 @@ final class HoverGroup {
             owner = id
             ownerIsHovering = member.isHovering
             next.frame = member.frame
+            next.depth = member.depth
         }
         else {
             owner = nil
@@ -102,10 +106,11 @@ private struct HoverSpot: View {
         let spot = group.spot
         let shows = spot.isVisible && !spot.isPressed
         Circle()
-            .fill(Theme.ink.opacity(0.06))
+            .fill(Theme.ink.opacity(ControlLevel.hover))
             .overlay {
                 Circle()
                     .fill((liftedStyle ?? .standard).fill)
+                    .overlay { Circle().fill(Theme.ink.opacity(spot.depth)) }
                     .opacity(spot.isLifted ? 1 : 0)
                     .animation(Motion.hover, value: spot.isLifted)
             }

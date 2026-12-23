@@ -62,7 +62,7 @@ private struct BarToggleButton: View {
                 .foregroundStyle(isOn ? Theme.ink : Theme.secondaryInk)
         }
         .buttonStyle(IconButtonStyle(resting: isOn && marksOn ? 0.08 : 0))
-        .barTip(title, shortcut: shortcut)
+        .barTip(title, shortcut: shortcut, resting: isOn && marksOn ? 0.08 : 0)
         .accessibilityLabel(Text(title))
         .accessibilityAddTraits(isOn && marksOn ? .isSelected : [])
     }
@@ -159,7 +159,7 @@ struct PlayPauseButton: View {
         .buttonStyle(IconButtonStyle(side: side, resting: resting))
         .accessibilityLabel(isPlaying ? "暫停" : "播放")
         .disabled(player.status == .idle || player.status == .preparing)
-        .barTip(isPlaying ? "暫停" : "播放", shortcut: String(localized: "空白鍵"), distance: tipDistance)
+        .barTip(isPlaying ? "暫停" : "播放", shortcut: String(localized: "空白鍵"), distance: tipDistance, resting: resting)
     }
 }
 
@@ -185,7 +185,7 @@ struct RepeatButton: View {
         .buttonStyle(IconButtonStyle(side: side, resting: isOn ? 0.08 : 0))
         .accessibilityLabel("重複播放")
         .accessibilityValue(player.repeatMode.menuTitle)
-        .barTip(verbatim: player.repeatMode.menuTitle, shortcut: "⌘R", distance: tipDistance)
+        .barTip(verbatim: player.repeatMode.menuTitle, shortcut: "⌘R", distance: tipDistance, resting: isOn ? 0.08 : 0)
     }
 }
 

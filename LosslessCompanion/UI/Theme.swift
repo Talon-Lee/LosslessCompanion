@@ -162,13 +162,14 @@ enum Theme {
                        blue: channel(base.blueComponent, ink.blueComponent), alpha: 1)
     }
 
+    static func luminance(_ color: NSColor) -> CGFloat {
+        guard let color = color.usingColorSpace(.sRGB) else { return 0 }
+        func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+    }
+
     /// WCAG 的對比
     static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
-        func luminance(_ color: NSColor) -> CGFloat {
-            guard let color = color.usingColorSpace(.sRGB) else { return 0 }
-            func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
-            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
-        }
         let first = luminance(a), second = luminance(b)
         return (max(first, second) + 0.05) / (min(first, second) + 0.05)
     }
@@ -180,34 +181,75 @@ enum Theme {
 struct LiftedStyle: Equatable {
     let fill: Color
     let secondary: Color
+    /// 底色加深之後（depth 大於 0）用的次要文字，濃一點才夠清楚
+    let deepSecondary: Color
+
+    /// 平常就有底色的按鍵裡最深的一顆
+    static let deepestResting = 0.1
+
+    /// 平常就有底色的按鍵（播放頁的播放鍵、開著待播清單的按鍵），滑過時比 liftedLevel 深。
+    /// 拉起來的一塊再疊上這麼多墨色，才和它滑過時一樣深，否則提示一出來按鍵反而變淡
+    static func depth(resting: Double) -> Double {
+        max(0, 1 - (1 - resting - ControlLevel.hover) / (1 - Theme.liftedLevel))
+    }
 
     /// 預設主題淺色時，系統的次要文字色在這塊底色上只有 3.8:1，所以從主要文字色淡下來
     static var standard: LiftedStyle {
-        LiftedStyle(fill: Theme.lifted, secondary: Theme.isThemed ? Theme.secondaryInk : Color(nsColor: .labelColor).opacity(Theme.secondaryInkAlpha))
+        LiftedStyle(fill: Theme.lifted,
+                    secondary: Theme.isThemed ? Theme.secondaryInk : Color(nsColor: .labelColor).opacity(Theme.secondaryInkAlpha),
+                    deepSecondary: Theme.ink.opacity(0.85))
     }
 
     /// 播放頁鋪著封面的顏色，拉起來的一塊也要帶著它，否則按鍵會在提示出現時突然變成另一個顏色。
-    /// opacity 是封面色塊在頁面上的濃度。次要文字不夠清楚時先把字加深，還不夠才讓封面的顏色少一點
+    /// opacity 是封面色塊在頁面上的濃度
     static func over(_ artwork: NSColor, opacity: CGFloat, isDark: Bool) -> LiftedStyle {
-        var base = NSColor.windowBackgroundColor, ink = isDark ? NSColor.white : .black
-        if let palette = Theme.current.palette(isDark: isDark) {
-            base = Theme.mix(Theme.color(palette.backdropTop), Theme.color(palette.backdropBottom), 0.5)
-            ink = Theme.color(palette.ink)
-        }
-        else {
-            NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
-                base = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? base
-            }
-        }
-        var tint = opacity
-        while true {
+        let (base, ink) = surroundings(isDark: isDark)
+        let page = Theme.mix(base, artwork, opacity)
+
+        /// 封面的顏色留多少時，兩種深度上的字都夠清楚；不夠就是 nil
+        func style(tint: CGFloat, faintest: CGFloat) -> (style: LiftedStyle, fills: [NSColor])? {
             let fill = Theme.mix(Theme.mix(base, artwork, tint), ink, Theme.liftedLevel)
-            let alpha = [Theme.secondaryInkAlpha, 0.8, 0.9].first { Theme.contrast(Theme.mix(fill, ink, $0), fill) >= 4.5 }
-            if alpha != nil || tint <= 0 {
-                return LiftedStyle(fill: Color(nsColor: fill), secondary: Color(nsColor: ink.withAlphaComponent(alpha ?? 0.9)))
+            let deepFill = Theme.mix(fill, ink, depth(resting: deepestResting))
+            func alpha(on fill: NSColor, upTo last: CGFloat) -> CGFloat? {
+                [Theme.secondaryInkAlpha, 0.8, 0.9, 1].first { $0 <= last && Theme.contrast(Theme.mix(fill, ink, $0), fill) >= 4.5 }
             }
-            tint = max(0, tint - 0.03)
+            guard let normal = alpha(on: fill, upTo: faintest), let deep = alpha(on: deepFill, upTo: 1) else { return nil }
+            return (LiftedStyle(fill: Color(nsColor: fill), secondary: Color(nsColor: ink.withAlphaComponent(normal)),
+                                deepSecondary: Color(nsColor: ink.withAlphaComponent(deep))), [fill, deepFill])
         }
+
+        // 和滑過時一樣往文字的顏色靠。寧可讓次要文字和主要文字一樣濃，也不犧牲封面的顏色
+        for tint in [opacity, opacity - 0.03, opacity - 0.06] {
+            if let result = style(tint: max(0, tint), faintest: 1), isVisible(result.fills, on: page) { return result.style }
+        }
+        // 封面太亮（深色模式）或太暗（淺色模式），再靠過去字就看不清楚：改成往另一邊沉下去，但不能和頁面一樣深
+        var tint = opacity - 0.09
+        while tint > 0 {
+            if let result = style(tint: tint, faintest: 0.9), isVisible(result.fills, on: page) { return result.style }
+            tint -= 0.03
+        }
+        return style(tint: 0, faintest: 1)?.style ?? .standard
+    }
+
+    /// 頁面在傳輸鍵那個高度的底色，還沒疊上封面
+    static func surroundings(isDark: Bool) -> (base: NSColor, ink: NSColor) {
+        if let palette = Theme.current.palette(isDark: isDark) {
+            return (Theme.mix(Theme.color(palette.backdropTop), Theme.color(palette.backdropBottom), 0.75), Theme.color(palette.ink))
+        }
+        var base = NSColor.windowBackgroundColor
+        NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            base = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? base
+        }
+        return (base, isDark ? .white : .black)
+    }
+
+    /// 和頁面差多少才看得出是一塊
+    static let visibleContrast: CGFloat = 1.06
+
+    /// 兩種深度要在頁面的同一邊，否則介於中間的深度會剛好和頁面一樣
+    private static func isVisible(_ fills: [NSColor], on page: NSColor) -> Bool {
+        let lighter = fills.filter { Theme.luminance($0) > Theme.luminance(page) }
+        return (lighter.isEmpty || lighter.count == fills.count) && fills.allSatisfy { Theme.contrast($0, page) >= visibleContrast }
     }
 }
 
