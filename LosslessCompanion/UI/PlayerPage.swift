@@ -75,7 +75,7 @@ struct PlayerPage: View {
             .buttonStyle(IconButtonStyle(side: 32, resting: 0.08))
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel("關閉播放視窗")
-            .barTip("回到音樂庫", shortcut: "Esc")
+            .barTip("回到音樂庫", shortcut: "Esc", resting: 0.08)
             .padding(22)
         }
         .environment(\.liftedStyle, tint.map { LiftedStyle.over($0, opacity: scheme == .dark ? 0.42 : 0.34, isDark: scheme == .dark) })
@@ -89,9 +89,12 @@ struct PlayerPage: View {
         }
     }
 
+    /// 封面在傳輸鍵那一帶的顏色：右下四格，依傳輸鍵在頁面上的位置加權
     private static func tint(of palette: ArtworkPalette) -> NSColor {
-        let colors = [4, 5, 7, 8].compactMap { NSColor(palette.colors[$0]).usingColorSpace(.sRGB) }
-        func mean(_ channel: (NSColor) -> CGFloat) -> CGFloat { colors.map(channel).reduce(0, +) / CGFloat(max(1, colors.count)) }
+        let colors = [(4, 0.2), (5, 0.25), (7, 0.2), (8, 0.35)].compactMap { index, weight in
+            NSColor(palette.colors[index]).usingColorSpace(.sRGB).map { ($0, weight) }
+        }
+        func mean(_ channel: (NSColor) -> CGFloat) -> CGFloat { colors.map { channel($0) * $1 }.reduce(0, +) }
         return NSColor(srgbRed: mean(\.redComponent), green: mean(\.greenComponent), blue: mean(\.blueComponent), alpha: 1)
     }
 

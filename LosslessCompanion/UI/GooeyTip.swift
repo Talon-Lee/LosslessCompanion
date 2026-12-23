@@ -405,6 +405,8 @@ struct TipAnchor: Equatable {
     var distance: CGFloat
     var text: TipText
     var style = LiftedStyle.standard
+    /// 比 style 的底色再深多少，和按鍵滑過時一樣
+    var depth = 0.0
 }
 
 /// 畫面上的提示。所有會動的值都在這裡，動畫由 TipCenter 決定
@@ -414,6 +416,8 @@ struct TipScene {
         var text: TipText
         /// 在文字帶上的位置：指標往右移時新的字排在右邊，提示像一個往右滑的視窗
         let position: CGFloat
+        /// 底色加深過的提示，快捷鍵用濃一點的字
+        var isDeep = false
     }
 
     var source: GooeyBox
@@ -423,6 +427,7 @@ struct TipScene {
     var detach: CGFloat = 0
     var labels: [Label]
     var style = LiftedStyle.standard
+    var depth = 0.0
     var offset: CGFloat = 0
     var opacity: CGFloat = 1
 }
@@ -500,7 +505,11 @@ final class TipCenter {
         scene.bubble = placement.rect
         scene.isAbove = placement.isAbove
         scene.style = anchor.style
-        if let last = scene.labels.indices.last { scene.labels[last].text = anchor.text }
+        scene.depth = anchor.depth
+        if let last = scene.labels.indices.last {
+            scene.labels[last].text = anchor.text
+            scene.labels[last].isDeep = anchor.depth > 0
+        }
         // 這裡是從 onChange 進來的。在那裡面開始動畫，畫面會漏掉同一輪的其他變化，所以等到下一輪
         let generation = generation
         DispatchQueue.main.async { [weak self] in
@@ -582,9 +591,9 @@ final class TipCenter {
         GooeyPlacement.bubble(text: anchor.text.size, source: anchor.frame, distance: anchor.distance, in: window)
     }
 
-    private func label(_ text: TipText, at position: CGFloat) -> TipScene.Label {
+    private func label(_ anchor: TipAnchor, at position: CGFloat) -> TipScene.Label {
         nextLabel += 1
-        return TipScene.Label(id: nextLabel, text: text, position: position)
+        return TipScene.Label(id: nextLabel, text: anchor.text, position: position, isDeep: anchor.depth > 0)
     }
 
     private func show(_ id: UUID, _ anchor: TipAnchor, from previous: UUID?) {
@@ -601,12 +610,12 @@ final class TipCenter {
         }
         // 還看得到上一個提示：同一塊滑過去。上下方向不同時沒有路可以滑，重新長一個
         if let scene, scene.isAbove == placement.isAbove, scene.opacity == 1 {
-            glide(scene, to: anchor.text, source: source, bubble: placement.rect)
+            glide(scene, to: anchor, source: source, bubble: placement.rect)
             return
         }
         openedAt = now
-        var scene = TipScene(source: source, bubble: placement.rect, isAbove: placement.isAbove, labels: [label(anchor.text, at: 0)],
-                             style: anchor.style)
+        var scene = TipScene(source: source, bubble: placement.rect, isAbove: placement.isAbove, labels: [label(anchor, at: 0)],
+                             style: anchor.style, depth: anchor.depth)
         if reducesMotion {
             scene.progress = 1
             scene.opacity = 0
@@ -619,7 +628,7 @@ final class TipCenter {
         }
     }
 
-    private func glide(_ scene: TipScene, to text: TipText, source: GooeyBox, bubble: CGRect) {
+    private func glide(_ scene: TipScene, to anchor: TipAnchor, source: GooeyBox, bubble: CGRect) {
         var next = scene
         // 前一次滑動停下來之後，看不到的舊文字就不用留著
         if now - glidedAt > 0.5 { next.labels = next.labels.suffix(1) }
@@ -629,13 +638,14 @@ final class TipCenter {
 
         let last = next.labels.last?.position ?? 0
         let travel = (scene.bubble.width + bubble.width) / 2 + GooeyPlacement.padding.width
-        next.labels.append(label(text, at: last + (bubble.midX >= scene.bubble.midX ? travel : -travel)))
+        next.labels.append(label(anchor, at: last + (bubble.midX >= scene.bubble.midX ? travel : -travel)))
         // 新的文字先放進文字帶，還在提示外面，再一起滑過去
         self.scene = next
         // 頸部還連著上一顆：讓它很快斷開，斷開之後才換到新的按鍵
         let isAttached = scene.progress < 1 || now - openedAt < 0.32 * GooeyGeometry.settlePoint
         next.offset = next.labels.last?.position ?? 0
         next.bubble = bubble
+        next.depth = anchor.depth
         next.progress = 1
         if !isAttached { next.source = source }
 
@@ -698,7 +708,7 @@ final class TipCenter {
     func debugScene(for anchor: TipAnchor, progress: Double) -> TipScene {
         let placement = place(anchor)
         return TipScene(source: GooeyBox(rect: anchor.frame, radius: anchor.radius), bubble: placement.rect, isAbove: placement.isAbove,
-                        progress: progress, labels: [TipScene.Label(id: 1, text: anchor.text, position: 0)], style: anchor.style)
+                        progress: progress, labels: [TipScene.Label(id: 1, text: anchor.text, position: 0, isDeep: anchor.depth > 0)], style: anchor.style, depth: anchor.depth)
     }
 
     func debugGlide(from old: TipAnchor, to new: TipAnchor, amount: Double) -> TipScene {
@@ -706,8 +716,9 @@ final class TipCenter {
         let target = place(new).rect
         let travel = (scene.bubble.width + target.width) / 2 + GooeyPlacement.padding.width
         let position = target.midX >= scene.bubble.midX ? travel : -travel
-        scene.labels.append(TipScene.Label(id: 2, text: new.text, position: position))
+        scene.labels.append(TipScene.Label(id: 2, text: new.text, position: position, isDeep: new.depth > 0))
         scene.offset = position * amount
+        scene.depth += (new.depth - scene.depth) * amount
         scene.source = GooeyBox(rect: new.frame, radius: new.radius)
         var bubble = scene.bubble.animatableData, difference = target.animatableData - bubble
         difference.scale(by: amount)
@@ -731,13 +742,16 @@ extension EnvironmentValues {
 
 extension View {
     /// 播放列與播放頁按鍵的提示，取代 .help。要放在 .disabled 外面，停用的按鍵也要能提示。
-    /// 圓形按鍵不用給 radius；distance 是按鍵中心到提示近端的距離，同一排要一樣
-    func barTip(_ title: LocalizedStringResource, shortcut: String? = nil, radius: CGFloat? = nil, distance: CGFloat = BarTip.barDistance) -> some View {
-        modifier(BarTip(text: TipText(title: String(localized: title), shortcut: shortcut), radius: radius, distance: distance))
+    /// 圓形按鍵不用給 radius；distance 是按鍵中心到提示近端的距離，同一排要一樣。
+    /// resting 和按鍵的 IconButtonStyle 用同一個值
+    func barTip(_ title: LocalizedStringResource, shortcut: String? = nil, radius: CGFloat? = nil, distance: CGFloat = BarTip.barDistance,
+                resting: Double = 0) -> some View {
+        modifier(BarTip(text: TipText(title: String(localized: title), shortcut: shortcut), radius: radius, distance: distance, resting: resting))
     }
 
-    func barTip(verbatim title: String, shortcut: String? = nil, radius: CGFloat? = nil, distance: CGFloat = BarTip.barDistance) -> some View {
-        modifier(BarTip(text: TipText(title: title, shortcut: shortcut), radius: radius, distance: distance))
+    func barTip(verbatim title: String, shortcut: String? = nil, radius: CGFloat? = nil, distance: CGFloat = BarTip.barDistance,
+                resting: Double = 0) -> some View {
+        modifier(BarTip(text: TipText(title: title, shortcut: shortcut), radius: radius, distance: distance, resting: resting))
     }
 }
 
@@ -748,6 +762,7 @@ struct BarTip: ViewModifier {
     let text: TipText
     let radius: CGFloat?
     let distance: CGFloat
+    let resting: Double
 
     @Environment(\.tipCenter) private var center
     @Environment(\.isCovered) private var isCovered
@@ -756,7 +771,8 @@ struct BarTip: ViewModifier {
     @State private var frame = CGRect.zero
 
     private var anchor: TipAnchor {
-        TipAnchor(frame: frame, radius: radius ?? min(frame.width, frame.height) / 2, distance: distance, text: text, style: style ?? .standard)
+        TipAnchor(frame: frame, radius: radius ?? min(frame.width, frame.height) / 2, distance: distance, text: text, style: style ?? .standard,
+                  depth: LiftedStyle.depth(resting: resting))
     }
 
     func body(content: Content) -> some View {
@@ -818,13 +834,15 @@ struct GooeyTipView: View, Animatable {
     var scene: TipScene
 
     private typealias Pair = AnimatablePair
-    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>, CGRect.AnimatableData> {
-        get { Pair(Pair(Pair(scene.progress, scene.detach), Pair(scene.offset, scene.opacity)), scene.bubble.animatableData) }
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, Double>>>,
+                                       CGRect.AnimatableData> {
+        get { Pair(Pair(Pair(scene.progress, scene.detach), Pair(scene.offset, Pair(scene.opacity, scene.depth))), scene.bubble.animatableData) }
         set {
             scene.progress = newValue.first.first.first
             scene.detach = newValue.first.first.second
             scene.offset = newValue.first.second.first
-            scene.opacity = newValue.first.second.second
+            scene.opacity = newValue.first.second.second.first
+            scene.depth = newValue.first.second.second.second
             scene.bubble.animatableData = newValue.second
         }
     }
@@ -849,9 +867,11 @@ struct GooeyTipView: View, Animatable {
         ZStack(alignment: .topLeading) {
             flipped(geometry.blobPath)
                 .fill(scene.style.fill)
+                .overlay { flipped(geometry.blobPath).fill(Theme.ink.opacity(scene.depth)) }
                 .shadow(color: .black.opacity((scheme == .dark ? 0.36 : 0.18) * geometry.shadow), radius: 7, y: 4)
             flipped(geometry.neckPath)
                 .fill(scene.style.fill)
+                .overlay { flipped(geometry.neckPath).fill(Theme.ink.opacity(scene.depth)) }
             labels
                 .opacity(geometry.textOpacity)
                 .frame(width: blob.rect.width, height: blob.rect.height)
@@ -872,7 +892,7 @@ struct GooeyTipView: View, Animatable {
     private var labels: some View {
         ZStack {
             ForEach(scene.labels) { label in
-                TipLabel(text: label.text, secondary: scene.style.secondary)
+                TipLabel(text: label.text, secondary: label.isDeep ? scene.style.deepSecondary : scene.style.secondary)
                     .offset(x: label.position - scene.offset)
                     .transition(.identity)
             }

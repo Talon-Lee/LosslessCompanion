@@ -283,6 +283,36 @@ final class MotionTests: XCTestCase {
         return result
     }
 
+    /// 提示出來時，按鍵的底色要和滑過時一樣深，不能變淡
+    func testTipIsAsDeepAsItsButtonHovered() {
+        for resting in [0.08, 0.1] {
+            let level = 1 - (1 - Theme.liftedLevel) * (1 - LiftedStyle.depth(resting: resting))
+            XCTAssertEqual(level, resting + ControlLevel.hover, accuracy: 0.0001)
+        }
+        XCTAssertEqual(LiftedStyle.depth(resting: 0), 0)
+    }
+
+    /// 不管封面多亮多暗，播放頁的提示和按鍵都要看得出是一塊
+    func testTipStandsOutFromThePlayerPage() {
+        let original = Theme.current
+        defer { Theme.current = original }
+        for theme in ColorTheme.allCases {
+            Theme.current = theme
+            for isDark in [false, true] {
+                let opacity = isDark ? 0.42 : 0.34, (base, ink) = LiftedStyle.surroundings(isDark: isDark)
+                for step in 0...10 {
+                    let artwork = NSColor(white: CGFloat(step) / 10, alpha: 1).usingColorSpace(.sRGB)!
+                    let style = LiftedStyle.over(artwork, opacity: opacity, isDark: isDark), page = Theme.mix(base, artwork, opacity)
+                    let fill = resolved(style.fill, isDark: isDark)
+                    for resting in [0, 0.08, 0.1] {
+                        let shown = Theme.mix(fill, ink, LiftedStyle.depth(resting: resting))
+                        XCTAssertGreaterThanOrEqual(Theme.contrast(shown, page), 1.05, "\(theme) dark=\(isDark) cover \(step) resting \(resting)")
+                    }
+                }
+            }
+        }
+    }
+
     func testTextOnTheTipIsReadableInEveryTheme() {
         let original = Theme.current
         defer { Theme.current = original }
@@ -299,9 +329,14 @@ final class MotionTests: XCTestCase {
                     return style
                 }
                 for (index, style) in styles.enumerated() {
-                    let fill = resolved(style.fill, isDark: isDark), text = resolved(style.secondary, isDark: isDark)
-                    let shown = Theme.mix(fill, text.withAlphaComponent(1), text.alphaComponent)
-                    XCTAssertGreaterThanOrEqual(Theme.contrast(shown, fill), 4.45, "\(theme) dark=\(isDark) style \(index)")
+                    let base = resolved(style.fill, isDark: isDark)
+                    for resting in [0, 0.08, 0.1] {
+                        let ink = resolved(Theme.ink, isDark: isDark)
+                        let text = resolved(resting > 0 ? style.deepSecondary : style.secondary, isDark: isDark)
+                        let fill = Theme.mix(base, ink.withAlphaComponent(1), LiftedStyle.depth(resting: resting) * ink.alphaComponent)
+                        let shown = Theme.mix(fill, text.withAlphaComponent(1), text.alphaComponent)
+                        XCTAssertGreaterThanOrEqual(Theme.contrast(shown, fill), 4.45, "\(theme) dark=\(isDark) style \(index) resting \(resting)")
+                    }
                 }
             }
         }

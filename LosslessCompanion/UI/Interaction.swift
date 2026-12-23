@@ -74,6 +74,12 @@ private struct HoverTracking: ViewModifier {
 
 // MARK: - 底色
 
+/// 滑過與按下時疊在平常的底色上多深
+enum ControlLevel {
+    static let hover = 0.06
+    static let press = 0.1
+}
+
 /// 控制項的底色。base 是實色底（膠囊、播放鈕），resting 是平常就有的深度，滑過與按下再疊一層 tint
 struct ControlSurface<S: Shape>: ViewModifier {
     let shape: S
@@ -97,13 +103,14 @@ struct ControlSurface<S: Shape>: ViewModifier {
         if group != nil, isLifted, !isPressed { return 0 }
         guard isEnabled else { return resting }
         // 按下的顏色由按鍵自己畫，共用的底色還沒滑到也一樣深
-        if isPressed { return resting + 0.1 }
+        if isPressed { return resting + ControlLevel.press }
         if group != nil { return resting }
-        return isHovering ? resting + 0.06 : resting
+        return isHovering ? resting + ControlLevel.hover : resting
     }
 
     private var member: HoverGroup.Member {
-        HoverGroup.Member(frame: frame, isHovering: isHovering && isEnabled, isLifted: isLifted, isPressed: isPressed && isEnabled)
+        HoverGroup.Member(frame: frame, isHovering: isHovering && isEnabled, isLifted: isLifted, isPressed: isPressed && isEnabled,
+                          depth: LiftedStyle.depth(resting: resting))
     }
 
     func body(content: Content) -> some View {
@@ -120,6 +127,7 @@ struct ControlSurface<S: Shape>: ViewModifier {
                         // 提示從這裡拉出來時，按鍵、頸部與提示要是同一個顏色
                         shape
                             .fill((liftedStyle ?? .standard).fill)
+                            .overlay { shape.fill(Theme.ink.opacity(LiftedStyle.depth(resting: resting))) }
                             .opacity(isLifted && !isPressed && group == nil ? 1 : 0)
                             .animation(isPressed ? nil : Motion.hover, value: isLifted)
                     }
