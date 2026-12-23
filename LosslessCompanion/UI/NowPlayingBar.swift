@@ -358,21 +358,12 @@ struct FavoriteStar: View {
 }
 
 /// 播放列右側、音量旁的訊號摘要：第一行是本地／串流與取樣規格，第二行是輸出裝置。
-/// 點一下展開完整的訊號路徑。內容改變才重算，播放位置更新不會影響這裡
+/// 點一下整塊展開成完整的訊號路徑
 struct SignalStatus: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
-    @State private var showsSignalPath = false
 
-    private var quality: String {
-        if player.activeRoute == .local, let format = player.sourceFormat {
-            return Format.quality(rate: format.sampleRate, bits: format.bitsPerSample)
-        }
-        if let format = model.streamFormat {
-            return Format.quality(rate: format.sampleRate, bits: format.bitDepth)
-        }
-        return String(localized: "規格未知")
-    }
+    static let radius: CGFloat = 8
 
     /// 警告圖示太小，滑過整塊都說明原因
     private func tip(for item: QueueItem) -> String {
@@ -382,32 +373,49 @@ struct SignalStatus: View {
 
     var body: some View {
         if let item = player.currentItem {
-            let content = SignalStatusLabel(
-                route: item.route,
-                quality: quality,
-                device: model.outputDeviceName,
-                attenuated: item.route == .local && model.isDeviceAttenuated,
-                streamWarning: item.route == .appleMusic ? model.streamWarning : nil
-            )
             HStack(spacing: 10) {
-                Button {
-                    showsSignalPath.toggle()
-                } label: {
-                    content.equatable()
-                        .padding(.horizontal, 8)
-                        .frame(height: 40)
-                }
-                .buttonStyle(SurfaceButtonStyle())
-                .accessibilityLabel("訊號路徑")
-                .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(quality)，\(model.outputDeviceName)")
-                .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
+                // 靠右邊長出去，不蓋住音量
+                MorphButton(title: "訊號路徑", radius: Self.radius, edge: .trailing) {
+                    SignalChip()
+                } panel: {
                     SignalPathView()
                 }
-                .barTip(verbatim: tip(for: item), radius: 8)
+                .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(model.signalQuality)，\(model.outputDeviceName)")
+                .barTip(verbatim: tip(for: item), radius: Self.radius)
                 Rectangle()
                     .fill(Theme.ink.opacity(0.14))
                     .frame(width: 1, height: 26)
             }
+        }
+    }
+}
+
+extension AppModel {
+    /// 目前播放的取樣規格
+    var signalQuality: String {
+        if player.activeRoute == .local, let format = player.sourceFormat {
+            return Format.quality(rate: format.sampleRate, bits: format.bitsPerSample)
+        }
+        if let format = streamFormat {
+            return Format.quality(rate: format.sampleRate, bits: format.bitDepth)
+        }
+        return String(localized: "規格未知")
+    }
+}
+
+/// 訊號摘要的內容。播放列與展開中的面板各畫一份，都自己讀狀態。內容改變才重算，播放位置更新不會影響這裡
+private struct SignalChip: View {
+    @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if let item = player.currentItem {
+            SignalStatusLabel(route: item.route, quality: model.signalQuality, device: model.outputDeviceName,
+                              attenuated: item.route == .local && model.isDeviceAttenuated,
+                              streamWarning: item.route == .appleMusic ? model.streamWarning : nil)
+                .equatable()
+                .padding(.horizontal, 8)
+                .frame(height: 40)
         }
     }
 }
@@ -438,6 +446,7 @@ private struct SignalStatusLabel: View, Equatable {
                     .lineLimit(1)
                     .fixedSize()
             }
+            .morphPiece(0)
             HStack(spacing: 4) {
                 Text(device)
                     .font(.system(size: 11))
@@ -457,6 +466,7 @@ private struct SignalStatusLabel: View, Equatable {
                         .accessibilityLabel(streamWarning)
                 }
             }
+            .morphPiece(1)
         }
         .frame(maxWidth: 165, alignment: .leading)
         .fixedSize(horizontal: true, vertical: false)
@@ -705,6 +715,9 @@ struct VolumeControl: View {
 struct SignalPathView: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
+    @Environment(\.liftedStyle) private var style
+
+    private var secondary: Color { style?.secondary ?? Theme.secondaryInk }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -715,18 +728,20 @@ struct SignalPathView: View {
                 else {
                     header(String(localized: "Bit-Perfect 獨佔輸出"), color: Theme.ink, symbol: "checkmark.seal.fill")
                 }
-                step(String(localized: "音訊規格"), localSource)
-                step(String(localized: "解碼"), player.currentItem?.local.map { Format.codec(of: $0.url) } ?? "PCM")
-                step(String(localized: "輸出"), player.outputPath == .directInteger ? String(localized: "非混音整數格式，直接交給驅動程式") : String(localized: "32 位元浮點，由 HAL 轉為硬體格式"))
-                step(String(localized: "系統混音"), String(localized: "已略過"))
-                step(String(localized: "裝置"), model.outputDeviceName)
-                step(String(localized: "DAC 音量"), model.isDeviceAttenuated ? String(localized: "\(Format.deviceVolume(model.deviceVolume))，DAC 可能會縮放訊號") : Format.deviceVolume(model.deviceVolume))
+                step(1, String(localized: "音訊規格"), localSource)
+                step(2, String(localized: "解碼"), player.currentItem?.local.map { Format.codec(of: $0.url) } ?? "PCM")
+                step(3, String(localized: "輸出"), player.outputPath == .directInteger ? String(localized: "非混音整數格式，直接交給驅動程式") : String(localized: "32 位元浮點，由 HAL 轉為硬體格式"))
+                step(4, String(localized: "系統混音"), String(localized: "已略過"))
+                step(5, String(localized: "裝置"), model.outputDeviceName)
+                step(6, String(localized: "DAC 音量"), model.isDeviceAttenuated ? String(localized: "\(Format.deviceVolume(model.deviceVolume))，DAC 可能會縮放訊號") : Format.deviceVolume(model.deviceVolume))
             }
             else {
                 let verdict = model.streamVerdict
-                header(verdict.title, color: verdict == .processed ? .orange : verdict == .unknown ? Theme.secondaryInk : Theme.ink,
+                header(verdict.title, color: verdict == .processed ? .orange : verdict == .unknown ? secondary : Theme.ink,
                        symbol: verdict == .processed ? "exclamationmark.triangle.fill" : verdict == .unknown ? "dot.radiowaves.left.and.right" : "checkmark.seal")
-                ForEach(model.streamRows) { checkRow($0) }
+                ForEach(Array(model.streamRows.enumerated()), id: \.element.id) { index, row in
+                    checkRow(row).morphRow(index + 1)
+                }
             }
         }
         .padding(16)
@@ -735,8 +750,12 @@ struct SignalPathView: View {
             model.refreshDeviceVolume()
             model.refreshStreamPath()
         }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            if player.activeRoute != .local { model.refreshStreamPath() }
+        // 面板收起來時跟著取消
+        .task {
+            while true {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                if player.activeRoute != .local { model.refreshStreamPath() }
+            }
         }
     }
 
@@ -749,12 +768,13 @@ struct SignalPathView: View {
         Label(title, systemImage: symbol)
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(color)
+            .morphRow(0)
     }
 
     private func checkRow(_ row: StreamCheckRow) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(row.title)
-                .foregroundStyle(Theme.secondaryInk)
+                .foregroundStyle(secondary)
                 .frame(width: 64, alignment: .leading)
             Text(row.value)
                 .foregroundStyle(row.state == .warning ? .orange : Theme.ink)
@@ -763,20 +783,21 @@ struct SignalPathView: View {
             if row.state != .unknown {
                 Image(systemName: row.state == .ok ? "checkmark" : "exclamationmark.triangle.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(row.state == .ok ? Theme.secondaryInk : Color.orange)
+                    .foregroundStyle(row.state == .ok ? secondary : Color.orange)
             }
         }
         .font(.system(size: 12))
     }
 
-    private func step(_ title: String, _ value: String) -> some View {
+    private func step(_ index: Int, _ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(title)
-                .foregroundStyle(Theme.secondaryInk)
+                .foregroundStyle(secondary)
                 .frame(width: 64, alignment: .leading)
             Text(value)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 12))
+        .morphRow(index)
     }
 }

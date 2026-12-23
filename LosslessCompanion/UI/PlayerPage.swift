@@ -13,7 +13,10 @@ struct PlayerPage: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: NavigationModel
-    @State private var showsSignalPath = false
+    @ObservedObject private var artwork = ArtworkStore.shared
+    @Environment(\.colorScheme) private var scheme
+    /// 右半邊封面色塊的平均，按鍵都在那裡
+    @State private var tint: NSColor?
 
     private static let infoWidth: CGFloat = 400
     private static let columnSpacing: CGFloat = 56
@@ -65,9 +68,21 @@ struct PlayerPage: View {
             .barTip("回到音樂庫", shortcut: "Esc")
             .padding(22)
         }
+        .environment(\.liftedStyle, tint.map { LiftedStyle.over($0, opacity: scheme == .dark ? 0.42 : 0.34, isDark: scheme == .dark) })
+        .task(id: player.currentItem.map { ArtworkRequest(source: $0.artworkSource, generation: artwork.generation) }) {
+            guard let item = player.currentItem else { return }
+            let image = await artwork.image(for: item.artworkSource, side: ArtworkPalette.sampleSide)
+            tint = image.flatMap(ArtworkPalette.init).map(Self.tint)
+        }
         .onChange(of: player.currentItem == nil) { _, isEmpty in
             if isEmpty { navigation.showsPlayer = false }
         }
+    }
+
+    private static func tint(of palette: ArtworkPalette) -> NSColor {
+        let colors = [4, 5, 7, 8].compactMap { NSColor(palette.colors[$0]).usingColorSpace(.sRGB) }
+        func mean(_ channel: (NSColor) -> CGFloat) -> CGFloat { colors.map(channel).reduce(0, +) / CGFloat(max(1, colors.count)) }
+        return NSColor(srgbRed: mean(\.redComponent), green: mean(\.greenComponent), blue: mean(\.blueComponent), alpha: 1)
     }
 
     private func info(for item: QueueItem) -> some View {
@@ -102,25 +117,33 @@ struct PlayerPage: View {
         }
     }
 
-    /// 點一下展開完整的訊號路徑
+    /// 點一下整排展開成完整的訊號路徑
     private func specButton(for item: QueueItem) -> some View {
-        Button {
-            showsSignalPath.toggle()
-        } label: {
-            HStack(spacing: 6) {
-                RouteChip(route: item.route)
-                ForEach(specs(for: item), id: \.self) { SpecChip(text: $0) }
-                if item.route == .local, let path = player.outputPath { PathChip(path: path) }
-            }
-            .padding(6)
+        MorphButton(title: "訊號路徑", radius: 15, edge: .leading) {
+            SpecChips()
+        } panel: {
+            SignalPathView()
         }
-        .buttonStyle(SurfaceButtonStyle(radius: 15))
         // 底色往外多 6 點，標籤仍和歌名對齊
         .padding(-6)
         .help("訊號路徑")
-        .accessibilityLabel("訊號路徑")
-        .popover(isPresented: $showsSignalPath, arrowEdge: .bottom) {
-            SignalPathView()
+    }
+}
+
+/// 規格小標籤。播放頁與展開中的面板各畫一份，都自己讀狀態
+private struct SpecChips: View {
+    @EnvironmentObject private var player: PlaybackCoordinator
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if let item = player.currentItem {
+            let specs = specs(for: item)
+            HStack(spacing: 6) {
+                RouteChip(route: item.route).morphPiece(0)
+                ForEach(Array(specs.enumerated()), id: \.offset) { index, spec in SpecChip(text: spec).morphPiece(index + 1) }
+                if item.route == .local, let path = player.outputPath { PathChip(path: path).morphPiece(specs.count + 1) }
+            }
+            .padding(6)
         }
     }
 

@@ -86,6 +86,7 @@ struct ControlSurface<S: Shape>: ViewModifier {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.isTipLifted) private var isLifted
+    @Environment(\.liftedStyle) private var liftedStyle
     @State private var isHovering = false
 
     private var level: Double {
@@ -107,7 +108,7 @@ struct ControlSurface<S: Shape>: ViewModifier {
                     .overlay {
                         // 提示從這裡拉出來時，按鍵、頸部與提示要是同一個顏色
                         shape
-                            .fill(Theme.lifted)
+                            .fill((liftedStyle ?? .standard).fill)
                             .opacity(isLifted && !isPressed ? 1 : 0)
                             .animation(isPressed ? nil : Motion.hover, value: isLifted)
                     }

@@ -162,7 +162,50 @@ enum Theme {
                        blue: channel(base.blueComponent, ink.blueComponent), alpha: 1)
     }
 
+    /// WCAG 的對比
+    static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        func luminance(_ color: NSColor) -> CGFloat {
+            guard let color = color.usingColorSpace(.sRGB) else { return 0 }
+            func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+        }
+        let first = luminance(a), second = luminance(b)
+        return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+    }
+
     static func swiftUIColor(_ hex: UInt32) -> Color { Color(nsColor: color(hex)) }
+}
+
+/// 從按鍵拉起來的一塊（提示、訊號路徑面板）用什麼底色，上面的次要文字多深
+struct LiftedStyle: Equatable {
+    let fill: Color
+    let secondary: Color
+
+    static var standard: LiftedStyle { LiftedStyle(fill: Theme.lifted, secondary: Theme.solidSecondaryInk) }
+
+    /// 播放頁鋪著封面的顏色，拉起來的一塊也要帶著它，否則按鍵會在提示出現時突然變成另一個顏色。
+    /// opacity 是封面色塊在頁面上的濃度。次要文字不夠清楚時先把字加深，還不夠才讓封面的顏色少一點
+    static func over(_ artwork: NSColor, opacity: CGFloat, isDark: Bool) -> LiftedStyle {
+        var base = NSColor.windowBackgroundColor, ink = isDark ? NSColor.white : .black
+        if let palette = Theme.current.palette(isDark: isDark) {
+            base = Theme.mix(Theme.color(palette.backdropTop), Theme.color(palette.backdropBottom), 0.5)
+            ink = Theme.color(palette.ink)
+        }
+        else {
+            NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+                base = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? base
+            }
+        }
+        var tint = opacity
+        while true {
+            let fill = Theme.mix(Theme.mix(base, artwork, tint), ink, Theme.liftedLevel)
+            let alpha = [Theme.secondaryInkAlpha, 0.8, 0.9].first { Theme.contrast(Theme.mix(fill, ink, $0), fill) >= 4.5 }
+            if alpha != nil || tint <= 0 {
+                return LiftedStyle(fill: Color(nsColor: fill), secondary: Color(nsColor: ink.withAlphaComponent(alpha ?? 0.9)))
+            }
+            tint = max(0, tint - 0.03)
+        }
+    }
 }
 
 /// 一套主題的顏色，每個都隨深淺色外觀變化。預先建好，換主題時只換用哪一套，顏色物件不會每次重畫都重建

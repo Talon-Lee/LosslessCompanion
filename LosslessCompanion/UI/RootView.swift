@@ -106,6 +106,7 @@ struct RootView: View {
     @State private var sidebarVisibility = NavigationSplitViewVisibility.all
     @State private var isFullScreen = false
     @State private var tips = TipCenter()
+    @State private var panels = MorphPanelCenter()
     /// 開啟時先顯示標誌。預覽與測試不顯示，LC_PREVIEW_SPLASH 可以強制顯示來截圖
     @State private var showsSplash = AppRuntime.current.isLive || ProcessInfo.processInfo.environment["LC_PREVIEW_SPLASH"] != nil
     private static let splashDuration: TimeInterval = 1.6
@@ -161,10 +162,16 @@ struct RootView: View {
             }
         }
         .animation(Motion.page, value: navigation.showsPlayer)
+        .overlay { MorphPanelHost(center: panels).ignoresSafeArea() }
         .overlay { GooeyTipHost(center: tips).ignoresSafeArea() }
         .environment(\.tipCenter, tips)
+        .environment(\.morphPanels, panels)
         // 換頁後指標底下已經是別的東西
-        .onChange(of: PageState(navigation)) { tips.dismiss() }
+        .onChange(of: PageState(navigation)) {
+            tips.dismiss()
+            panels.close(fades: true)
+        }
+        .onAppear { panels.onChange = { [tips] in tips.isBlocked = $0 } }
         .appTheme(settings.colorTheme)
         .overlay {
             if showsSplash {

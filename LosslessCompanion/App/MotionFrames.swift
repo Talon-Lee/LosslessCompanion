@@ -20,18 +20,21 @@ enum MotionFrames {
     static func render(_ name: String, to directory: String, reply: @escaping ([String: Any]) -> Void) {
         switch name {
         case "tip": Task { reply(await tip(to: directory)) }
+        case "panel": Task { reply(await panel(to: directory)) }
         default: reply(["error": "unknown \(name)"])
         }
     }
 
     // MARK: 共用
 
-    private static func dressed<Content: View>(_ content: Content, size: CGSize, tips: TipCenter?) -> some View {
+    private static func dressed<Content: View>(_ content: Content, size: CGSize, tips: TipCenter? = nil, panels: MorphPanelCenter? = nil) -> some View {
         content
             .frame(width: size.width, height: size.height, alignment: .top)
             .background(Theme.isThemed ? Theme.background : Color(nsColor: .windowBackgroundColor))
+            .overlay { if let panels { MorphPanelHost(center: panels) } }
             .overlay { if let tips { GooeyTipHost(center: tips) } }
             .environment(\.tipCenter, tips)
+            .environment(\.morphPanels, panels)
             .environment(\.colorScheme, NSApp.effectiveAppearance.name == .darkAqua ? .dark : .light)
             .environment(\.isSnapshot, true)
             .environmentObject(model.navigation)
@@ -115,10 +118,47 @@ enum MotionFrames {
         for frame in 0...11 {
             index += 1
             let amount = UnitCurve.easeOut.value(at: min(1, Double(frame) / rate / 0.16))
-            tips.debugShow(tips.debugScene(for: next.anchor, progress: 1 - amount), lifted: nil)
+            tips.debugShow(frame < 10 ? tips.debugScene(for: next.anchor, progress: 1 - amount) : nil, lifted: frame < 10 ? next.id : nil)
             await snapshot(renderer, crop: crop, to: directory + "/tip-leave", index: index)
         }
         report["leave"] = index
+        return report
+    }
+
+    // MARK: 訊號路徑
+
+    private static func panel(to directory: String) async -> [String: Any] {
+        let panels = MorphPanelCenter()
+        let size = CGSize(width: 1044, height: 420)
+        let bar = VStack(spacing: 0) {
+            NowPlayingBar(showsQueue: .constant(false))
+            Divider()
+            Spacer()
+        }
+        let renderer = await renderer(dressed(bar, size: size, panels: panels))
+        guard let source = panels.debugPanels["\(SignalStatus.radius)"] else {
+            write(renderer.cgImage, crop: CGRect(origin: .zero, size: size), to: directory + "/failed", index: 1)
+            return ["error": "no chip"]
+        }
+        // 先讓面板量到自己的高度
+        panels.debugShow(source, progress: 0)
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(40))
+            _ = renderer.cgImage
+        }
+        let left = source.source.maxX - MorphPanelView.width - 28
+        let crop = CGRect(x: left.rounded(), y: 0, width: size.width - left.rounded(), height: 300)
+        var report: [String: Any] = ["source": "\(source.source)", "size": "\(panels.size ?? .zero)"]
+        for (name, spring, isOpening) in [("panel-open", Spring(duration: MorphPanelCenter.openingTime, bounce: 0), true),
+                                          ("panel-close", Spring(duration: 0.22, bounce: 0), false)] {
+            let count = isOpening ? 26 : 20
+            for frame in 0..<count {
+                let amount = spring.value(target: 1.0, time: Double(frame) / rate)
+                panels.debugShow(source, progress: isOpening ? amount : 1 - amount)
+                await snapshot(renderer, crop: crop, to: directory + "/" + name, index: frame + 1)
+            }
+            report[name] = count
+        }
         return report
     }
 }

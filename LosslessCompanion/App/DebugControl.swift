@@ -235,6 +235,14 @@ final class DebugControl: NSObject {
             // frames <名稱> <資料夾>：把動畫逐格存圖
             MainActor.assumeIsolated { MotionFrames.render(arguments[0], to: arguments[1]) { [weak self] in self?.reply($0) } }
             return
+        case "frametime":
+            // frametime start 開始計時，frametime stop 回報主執行緒兩次畫面更新之間最長隔了多久
+            reply(frameTimer.run(arguments.first ?? "stop"))
+            return
+        case "appkey":
+            // 經過 NSApp，事件監看才看得到
+            appKey(code: UInt16(arguments[0]) ?? 0)
+            return
         case "click":
             click(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0)
             return
@@ -461,6 +469,19 @@ final class DebugControl: NSObject {
             self.reply(["responder": responder.map { "\(type(of: $0))" } ?? "nil", "isKey": window.isKeyWindow,
                         "consumesSpace": SpaceKeyMonitor.consumesSpace(responder),
                         "status": "\(self.model.player.status)", "title": self.model.player.currentItem?.title ?? ""])
+        }
+    }
+
+    private let frameTimer = FrameTimer()
+
+    private func appKey(code: UInt16) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain),
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                                           charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: code) else { return }
+        NSApp.sendEvent(event)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.reply(["showsPlayer": self?.model.navigation.showsPlayer ?? false])
         }
     }
 
@@ -841,5 +862,27 @@ final class DebugControl: NSObject {
         guard let directory, let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: directory.appendingPathComponent("out"), options: .atomic)
     }
+}
+
+/// 量動畫期間主執行緒最長停了多久
+private final class FrameTimer: NSObject {
+    private var link: CADisplayLink?
+    private var times = [CFTimeInterval]()
+
+    func run(_ command: String) -> [String: Any] {
+        guard command == "stop" else {
+            link?.invalidate()
+            times = []
+            link = NSScreen.main?.displayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
+            return ["started": link != nil]
+        }
+        link?.invalidate()
+        link = nil
+        let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
+        return ["frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
+    }
+
+    @objc private func tick() { times.append(CACurrentMediaTime()) }
 }
 #endif
