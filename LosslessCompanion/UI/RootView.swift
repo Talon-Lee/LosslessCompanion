@@ -144,6 +144,8 @@ struct RootView: View {
                             .themedBackground()
                             .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
                     }
+                    // 減少動態效果時面板直接出現，不滑
+                    .transaction(value: navigation.showsQueue) { if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { $0.disablesAnimations = true } }
                     // 面板出現的途中會比視窗寬，整個視窗（連側欄和播放列）會被推向左邊再彈回來。
                     // 寬度固定用分到的，靠左對齊：頁面留在原地，面板從右緣進來。不能再加 clipped，頁面會鑽到側欄底下
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

@@ -122,13 +122,12 @@ enum Theme {
     }
     /// 側欄、設定目錄選取的列與「設定」鍵的底色。上面的文字與圖示一律用 ink
     static var selection: Color { Color(nsColor: colors.selection) }
-    /// 分段選擇的選取框。主題用同一個選取色；預設主題沿用系統的樣子：淺色是白、深色是淡白
-    static var segmentThumb: Color { isThemed ? selection : colors.segmentThumb }
     /// 從播放列拉起來的一塊：按鍵的提示與訊號路徑面板。和滑過時的底色同一個深淺，但是不透明，浮在頁面上也讀得清楚
     static var lifted: Color { colors.lifted }
     static let liftedLevel: CGFloat = 0.08
     /// 選取底色畫在 AppKit 的圖層裡，要 NSColor
     static var selectionNSColor: NSColor { colors.selection }
+    /// 分段選擇的選取框。主題用同一個選取色；預設主題沿用系統的樣子：淺色是白、深色是淡白
     static var segmentThumbNSColor: NSColor { isThemed ? colors.selection : colors.segmentThumbColor }
     static var inkNSColor: NSColor { colors.inkColor }
     static func light(isDark: Bool) -> LightLevel {
@@ -262,7 +261,7 @@ struct LiftedStyle: Equatable {
 
 /// 一套主題的顏色，每個都隨深淺色外觀變化。預先建好，換主題時只換用哪一套，顏色物件不會每次重畫都重建
 private struct ThemeColors {
-    let accent, onAccent, background, ink, secondaryInk, tertiaryInk, segmentThumb, lifted: Color
+    let accent, onAccent, background, ink, secondaryInk, tertiaryInk, lifted: Color
     let sidebarTop, sidebarBottom, backdropTop, backdropBottom: Color
     let selection, segmentThumbColor, inkColor: NSColor
 
@@ -287,7 +286,6 @@ private struct ThemeColors {
         secondaryInk = token(\.ink, alpha: Theme.secondaryInkAlpha) { _ in .secondaryLabelColor }
         tertiaryInk = token(\.ink, alpha: 0.45) { _ in .tertiaryLabelColor }
         segmentThumbColor = dynamic(\.selection) { NSColor(white: 1, alpha: $0 ? 0.2 : 1) }
-        segmentThumb = Color(nsColor: segmentThumbColor)
         sidebarTop = token(\.sidebarTop) { _ in .clear }
         sidebarBottom = token(\.sidebarBottom) { _ in .clear }
         backdropTop = token(\.backdropTop) { _ in .windowBackgroundColor }
