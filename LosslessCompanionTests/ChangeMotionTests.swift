@@ -204,7 +204,16 @@ final class ChangeMotionTests: XCTestCase {
         XCTAssertEqual(glass.animationKeys(), [kCATransition])
     }
 
-    // MARK: - 清單少了幾列
+    // MARK: - 清單多了或少了幾列
+
+    /// 離開的比補上來的早走一步，字才不會疊在一起
+    func testRowsThatLeaveCloseTheGapSlowerThanRowsThatArriveOpenIt() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "「減少動態效果」時不移動")
+        let change = RowChange()
+        _ = change.animation(for: 507, in: "tracks")
+        XCTAssertEqual(change.animation(for: 505, in: "tracks"), Motion.collapse)
+        XCTAssertEqual(change.animation(for: 507, in: "tracks"), Motion.reveal)
+    }
 
     func testOnlyRowsJustAddedFadeIn() {
         let arrivals = RowArrivals<String>()

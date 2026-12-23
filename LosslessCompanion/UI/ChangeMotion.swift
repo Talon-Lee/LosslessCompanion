@@ -20,6 +20,8 @@ extension Motion {
     static let reveal = Animation.easeOut(duration: 0.18)
     /// 系統列表多一列：列用 `reveal` 讓開，讓出一半多才開始淡入
     static let arrive = Animation.easeOut(duration: 0.14).delay(0.07)
+    /// 幾列離開，下面的補上：起步慢，離開的列淡得差不多了位置才合起來，補上來的字不會和它疊在一起
+    static let collapse = Animation.timingCurve(0.55, 0, 0.25, 1, duration: 0.24)
 
     /// 排序箭頭轉半圈
     static let turn = Animation.easeOut(duration: 0.16)
@@ -70,6 +72,8 @@ private struct SwapFade: ViewModifier, Animatable {
     var direction: SwapDirection?
     /// 離開的往另一邊走
     var side: CGFloat = 0
+    /// 大於 1 時一開始就淡得快，尾巴拖長
+    var falloff: CGFloat = 1
 
     var animatableData: CGFloat {
         get { progress }
@@ -78,7 +82,7 @@ private struct SwapFade: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         content
-            .opacity(MorphGeometry.ramp(progress, visible.lowerBound, visible.upperBound))
+            .opacity(pow(MorphGeometry.ramp(progress, visible.lowerBound, visible.upperBound), falloff))
             .offset(x: SwapDirection.offset(progress, sign: direction?.sign ?? 0, side: side,
                                             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
     }
@@ -90,15 +94,16 @@ extension AnyTransition {
         .asymmetric(insertion: fade(0.4...1, direction, side: 1), removal: fade(0.6...1, direction, side: -1))
     }
 
-    /// 一列出現或離開。放在會動的容器裡，旁邊的列同時讓開或補上：位置讓出來才淡入，離開的先淡掉
-    static var row: AnyTransition { .asymmetric(insertion: fade(0.4...1), removal: fade(0.65...1)) }
+    /// 一列出現或離開。放在會動的容器裡，旁邊的列同時讓開或補上：位置讓出來才淡入；離開的邊淡邊讓位置合起來，
+    /// 用 `Motion.collapse` 時大約 0.12 秒淡完。更快的話只看得到列一下子不見，然後一塊空白在縮
+    static var row: AnyTransition { .asymmetric(insertion: fade(0.4...1), removal: fade(0.4...1, falloff: 2)) }
 
     /// 新的圖蓋在舊的上面淡入，舊的等它差不多蓋滿才走，中途不會透出底色
     fileprivate static var cover: AnyTransition { .asymmetric(insertion: fade(0...1), removal: fade(0...0.4)) }
 
-    private static func fade(_ visible: ClosedRange<CGFloat>, _ direction: SwapDirection? = nil, side: CGFloat = 0) -> AnyTransition {
-        .modifier(active: SwapFade(progress: 0, visible: visible, direction: direction, side: side),
-                  identity: SwapFade(progress: 1, visible: visible, direction: direction, side: side))
+    private static func fade(_ visible: ClosedRange<CGFloat>, _ direction: SwapDirection? = nil, side: CGFloat = 0, falloff: CGFloat = 1) -> AnyTransition {
+        .modifier(active: SwapFade(progress: 0, visible: visible, direction: direction, side: side, falloff: falloff),
+                  identity: SwapFade(progress: 1, visible: visible, direction: direction, side: side, falloff: falloff))
     }
 }
 
@@ -160,7 +165,7 @@ final class RowChange {
             animation = nil
             return nil
         }
-        animation = Motion.moving(Motion.reveal)
+        animation = Motion.moving(count < old ? Motion.collapse : Motion.reveal)
         return animation
     }
 }
