@@ -112,8 +112,12 @@ struct RootView: View {
     @State private var showsSplash = AppRuntime.current.isLive || ProcessInfo.processInfo.environment["LC_PREVIEW_SPLASH"] != nil
     private static let splashDuration: TimeInterval = 1.6
 
-    /// 側欄收起時，視窗按鈕與側欄按鈕會落在播放列左邊。全螢幕時視窗按鈕不在視窗裡，不用讓
+    /// 側欄收起時，視窗按鈕與側欄按鈕會落在播放列左邊。全螢幕時視窗按鈕不在視窗裡，不用讓。
+    /// 讓多少看右邊這一欄現在從哪裡開始，側欄滑動時播放列才會跟著一起走
     private static let windowButtonsInset: CGFloat = 130
+    /// 右邊這一欄在視窗裡的左右緣
+    @State private var detail: ClosedRange<CGFloat> = windowButtonsInset...windowButtonsInset
+    @State private var windowWidth: CGFloat = .infinity
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
@@ -125,7 +129,7 @@ struct RootView: View {
         } detail: {
             VStack(spacing: 0) {
                 NowPlayingBar(showsQueue: $navigation.showsQueue,
-                              leadingInset: sidebarVisibility == .detailOnly && !isFullScreen ? Self.windowButtonsInset : 0,
+                              leadingInset: isFullScreen ? 0 : max(0, Self.windowButtonsInset - detail.lowerBound),
                               showsSidebar: isFullScreen ? showsSidebar : nil)
                 Divider()
                 StallBanner()
@@ -146,10 +150,19 @@ struct RootView: View {
             }
             // 提示列淡入，底下的頁面平順讓開
             .animation(Motion.moving(Motion.page), value: BannerState(model))
+            // 側欄進來的途中這一欄有一部分在視窗外，內容只排在看得到的寬度裡，右邊的按鍵與待播清單才不會被推出去
+            .padding(.trailing, max(0, detail.upperBound - max(windowWidth, detail.lowerBound)))
+            .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                return frame.minX...max(frame.minX, frame.maxX)
+            } action: { detail = $0 }
             // 標題列的高度會被保留，播放列要貼齊視窗頂端
             .ignoresSafeArea(.container, edges: .top)
             .themedBackground()
         }
+        // 側欄進來的途中整體會比視窗寬，置中的話側欄只走一半就跳到位。靠左對齊，側欄從頭滑到尾
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         .environment(\.isCovered, navigation.showsPlayer)
         .background(FullScreenReader { isFullScreen = $0 })
         .sheet(item: $navigation.reviewRequest) { MatchReviewSheet(request: $0).themedBackground() }
