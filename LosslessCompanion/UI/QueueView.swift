@@ -446,7 +446,7 @@ private struct QueueRow: View, Equatable {
                     .lineLimit(1)
                 Text(item.artist)
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondaryInk)
+                    .foregroundStyle(isCurrent ? Theme.selectedSecondaryInk : Theme.secondaryInk)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -468,7 +468,7 @@ private struct QueueRow: View, Equatable {
         return HStack(spacing: 6) {
             if isFavorite { FavoriteStar() }
             // 本地是常態，只標出串流，列表才不會滿是重複的標籤
-            if item.route != .local { RouteChip(route: item.route) }
+            if item.route != .local { RouteChip(route: item.route, isSelected: isCurrent) }
         }
         .frame(minWidth: 24, alignment: .trailing)
         .opacity(showsRemove ? 0 : 1)

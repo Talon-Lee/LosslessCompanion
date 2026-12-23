@@ -477,16 +477,20 @@ private struct SignalStatusLabel: View, Equatable {
 
 struct RouteChip: View {
     let route: PlaybackRoute
+    /// 放在選取底色上
+    var isSelected = false
+
+    private var ink: Color { isSelected ? Theme.ink : Theme.secondaryInk }
 
     var body: some View {
         HStack(spacing: 4) {
             Circle()
                 .fill(route == .local ? Theme.accent : Color.clear)
-                .strokeBorder(route == .local ? Color.clear : Theme.secondaryInk, lineWidth: 1)
+                .strokeBorder(route == .local ? Color.clear : ink, lineWidth: 1)
                 .frame(width: 6, height: 6)
             Text(route == .local ? "本地" : "串流")
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(route == .local ? Theme.ink : Theme.secondaryInk)
+                .foregroundStyle(route == .local ? Theme.ink : ink)
         }
         .padding(.horizontal, 7)
         .frame(height: 18)

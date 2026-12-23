@@ -49,7 +49,7 @@ enum ColorTheme: String, CaseIterable, Identifiable {
         case (.moonHaze, true):
             return ThemePalette(background: 0x232836, sidebarTop: 0x343A49, sidebarBottom: 0x292E3C, ink: 0xE2D8C7,
                                 accent: 0xE2D8C7, onAccent: 0x232836, backdropTop: 0x3A404E, backdropBottom: 0x1C202B,
-                                selection: 0x4F5464, light: LightLevel(spill: 0.10, glint: 0.24, trail: 0.10))
+                                selection: 0x4F5464, light: LightLevel(spill: 0.06, glint: 0.24, trail: 0.10))
         // 港灣黎明：深海軍藍，往下透出黎明的玫瑰色
         case (.harborDawn, false):
             return ThemePalette(background: 0xF8F0EC, sidebarTop: 0xF2E5E0, sidebarBottom: 0xE6CCC2, ink: 0x0F1A30,
@@ -109,6 +109,9 @@ enum Theme {
     static var ink: Color { isThemed ? colors.ink : .primary }
     /// 取代 Theme.secondaryInk
     static var secondaryInk: Color { isThemed ? colors.secondaryInk : .secondary }
+    /// 選取底色上的次要文字。底色比頁面深（或淺），平常的次要文字在上面不到 4.5:1，要濃一點
+    static var selectedSecondaryInk: Color { isThemed ? colors.ink.opacity(selectedSecondaryInkAlpha) : Color(nsColor: .labelColor).opacity(secondaryInkAlpha) }
+    static let selectedSecondaryInkAlpha: CGFloat = 0.9
     /// 不帶鮮明效果的文字色。側欄樣式的列表放在內容區時底下沒有材質，預設主題的 .primary 會畫得很淡
     static var solidInk: Color { isThemed ? colors.ink : Color(nsColor: .labelColor) }
     static var solidSecondaryInk: Color { isThemed ? colors.secondaryInk : Color(nsColor: .secondaryLabelColor) }
