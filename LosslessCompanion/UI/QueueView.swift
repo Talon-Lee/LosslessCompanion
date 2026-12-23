@@ -25,20 +25,17 @@ struct QueueView: View {
     var body: some View {
         let sections = QueueSections(count: player.queue.count, currentIndex: player.currentIndex)
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("待播清單")
-                    .font(.system(size: 15, weight: .bold))
-                Spacer()
-                if !sections.upcoming.isEmpty {
-                    Button("清除待播") { clearUpcoming(sections) }
-                        .buttonStyle(QuietButtonStyle())
-                        .help("清除接下來的 \(sections.upcoming.count) 首，正在播放的歌不受影響")
-                }
+            QueueHeader(upcoming: sections.upcoming.count, cleared: cleared.count) {
+                clearUpcoming(sections)
+            } onUndo: {
+                if player.status != .idle { player.enqueue(cleared) }
+                cleared = []
             }
-            // 清除鍵收起來時標題不會跟著往上跳
-            .frame(minHeight: Theme.selectionHeight)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .task(id: cleared.map(\.id)) {
+                guard !cleared.isEmpty else { return }
+                do { try await Task.sleep(for: Self.undoTime) } catch { return }
+                cleared = []
+            }
 
             if player.queue.isEmpty {
                 ContentUnavailableView("目前沒有歌曲", systemImage: "list.bullet")
@@ -47,9 +44,7 @@ struct QueueView: View {
             else {
                 list(sections)
             }
-            if !cleared.isEmpty { undoBar }
         }
-        .animation(Motion.moving(Motion.page), value: cleared.isEmpty)
         // 已經換成別的歌，再把清掉的接上去就接錯地方了
         .onChange(of: player.currentItem?.id) { cleared = [] }
     }
@@ -59,29 +54,6 @@ struct QueueView: View {
         let removed = sections.upcoming.map { player.queue[$0] }
         player.clearUpcoming()
         cleared = player.status == .idle ? [] : removed
-    }
-
-    private var undoBar: some View {
-        HStack(spacing: 8) {
-            Text("已清除 \(cleared.count) 首")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.secondaryInk)
-                .monospacedDigit()
-            Spacer(minLength: 8)
-            Button("復原") {
-                if player.status != .idle { player.enqueue(cleared) }
-                cleared = []
-            }
-            .buttonStyle(SecondaryPillStyle(isCompact: true))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Theme.ink.opacity(0.05))
-        .transition(.opacity)
-        .task(id: cleared.map(\.id)) {
-            do { try await Task.sleep(for: Self.undoTime) } catch { return }
-            cleared = []
-        }
     }
 
     private func list(_ sections: QueueSections) -> some View {

@@ -21,6 +21,7 @@ enum MotionFrames {
         switch name {
         case "tip": Task { reply(await tip(to: directory)) }
         case "panel": Task { reply(await panel(to: directory)) }
+        case "queue": Task { reply(await queue(to: directory)) }
         default: reply(["error": "unknown \(name)"])
         }
     }
@@ -157,6 +158,36 @@ enum MotionFrames {
                 let amount = spring.value(target: 1.0, time: Double(frame) / rate)
                 panels.debugShow(source, progress: isOpening ? amount : 1 - amount)
                 await snapshot(renderer, crop: crop, to: directory + "/" + name, index: frame + 1)
+            }
+            report[name] = count
+        }
+        return report
+    }
+
+    // MARK: 清除待播
+
+    @Observable final class Amount { var value: CGFloat = 0 }
+
+    private struct QueueSample: View {
+        let amount: Amount
+        var body: some View {
+            QueueHeader(upcoming: 24, cleared: 24, onClear: {}, onUndo: {})
+                .environment(\.clearUndoProgress, amount.value)
+                .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private static func queue(to directory: String) async -> [String: Any] {
+        let amount = Amount()
+        let size = CGSize(width: 320, height: 52)
+        let renderer = await renderer(dressed(QueueSample(amount: amount), size: size))
+        var report = [String: Any]()
+        for (name, spring, isOpening) in [("queue-clear", Spring(duration: 0.28, bounce: 0), true), ("queue-return", Spring(duration: 0.22, bounce: 0), false)] {
+            let count = isOpening ? 24 : 20
+            for frame in 0..<count {
+                let value = spring.value(target: 1.0, time: Double(frame) / rate)
+                amount.value = isOpening ? value : 1 - value
+                await snapshot(renderer, crop: CGRect(origin: .zero, size: size), to: directory + "/" + name, index: frame + 1)
             }
             report[name] = count
         }
