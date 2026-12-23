@@ -93,6 +93,10 @@ Brand/          原始標誌與圖示、1024 圖示與文字標誌
 
 不要用 `.toolbar(.hidden, for: .windowToolbar)`：它會把整個標題列容器藏起來，關閉、最小化、全螢幕三顆按鈕也跟著不見。移除側欄按鈕則會讓標題列縮成 32 點，按鈕擠進側欄圓角，所以保留系統的側欄按鈕。
 
+側欄的選取底色自己畫（`UI/Flashlight.swift`），每一列用 `LightSpot` 標出位置。SwiftUI 的 `List` 會把換下來的列藏在分組標題的那一列裡等著重複使用，標記還是原來那一項，所以找列的時候要跳過藏起來的（`isLeftover`），否則底色偶爾會跑到標題上。待播清單不用 `List`，位置由 `UI/QueueLayout.swift` 算。
+
+視窗內容暫時比視窗寬時（側欄或待播清單進出的那 0.3 秒），SwiftUI 會把它置中，整個畫面就往左跳。`RootView` 因此一律靠左對齊，超出視窗的部分用右邊的內距扣掉。
+
 macOS 26 的圖示要用圓角主體：滿版方形會被放進灰色底板，系統也會再套一次圓角，所以金框完整內縮在標準 824 主體裡。`NSWorkspace` 會快取圖示，驗證時要把 App 複製到新路徑。
 
 `PlaybackCoordinator` 是核心，只透過 `LocalTransport` 與 `StreamTransport` 兩個介面操作播放。切換來源時一定等目前的一方放開 DAC，另一方才開始。

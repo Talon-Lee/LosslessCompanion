@@ -255,6 +255,19 @@ final class DebugControl: NSObject {
                 MusicPlaylist(id: "debug-\($0)", name: "測試播放列表 \($0 + 1)", isSmart: false, isSubscription: false, entries: [])
             }
             model.playlists.debugReplace(MusicSnapshot(playlists: fakes + kept, library: model.playlists.library))
+        case "divider":
+            // divider <第幾個分割畫面> <位置>：拖不到分隔線（視窗不在前景），直接移動它
+            guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+            var splits = [NSSplitView](), waiting = [frame]
+            while !waiting.isEmpty {
+                let view = waiting.removeFirst()
+                waiting.append(contentsOf: view.subviews)
+                if let split = view as? NSSplitView { splits.append(split) }
+            }
+            if arguments.count > 1, let index = Int(arguments[0]), splits.indices.contains(index) {
+                splits[index].setPosition(Double(arguments[1]) ?? 0, ofDividerAt: 0)
+            }
+            return reply(["splits": splits.map { "\($0.frame) \($0.arrangedSubviews.map { Int($0.frame.width) })" }])
         case "spots":
             // spots：每個選取標記記得的列，和它現在真正所在的列
             guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }

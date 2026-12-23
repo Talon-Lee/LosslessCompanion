@@ -235,7 +235,7 @@ struct QueueView: View {
                 RoundedRectangle(cornerRadius: Theme.selectionRadius, style: .continuous)
                     .fill(Theme.lifted)
                     .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(QueueMotion.land)))
             }
         }
         // 歌名變粗、播放動畫出現都在列裡面，跟著整列一起走
@@ -299,6 +299,8 @@ enum QueueMotion {
     static let light = Animation.spring(duration: LightMotion.pill, bounce: 0)
     /// 放開拖曳的歌
     static let settle = Animation.spring(duration: 0.26, bounce: 0)
+    /// 拿起來的底色等那一列落定才淡，不然底下那一列的字會透出來
+    static let land = Animation.easeOut(duration: 0.14).delay(0.16)
     /// 走的那一列，與新加入的那一列
     static let leave = Animation.easeOut(duration: 0.08)
     static let enter = Animation.easeOut(duration: 0.14).delay(0.06)
