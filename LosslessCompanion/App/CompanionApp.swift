@@ -93,6 +93,7 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ThemeReveal.shared.followSystem()
         if case .testing = AppRuntime.current {
             NSApp.setActivationPolicy(.prohibited)
         }

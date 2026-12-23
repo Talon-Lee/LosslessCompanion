@@ -355,6 +355,10 @@ struct ThemeSwatch: View {
     let action: () -> Void
 
     @State private var isHovering = false
+    @State private var isPressed = false
+
+    /// 整個介面重建要一點時間，按下去框就先亮，等的時候才知道按到了
+    private var ring: Double { isSelected ? 1 : isPressed ? 0.7 : isHovering ? 0.3 : 0 }
 
     var body: some View {
         Button(action: action) {
@@ -370,15 +374,15 @@ struct ThemeSwatch: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                             .strokeBorder(Theme.accent, lineWidth: 2)
-                            .opacity(isSelected ? 1 : (isHovering ? 0.3 : 0))
-                            .animation(isHovering ? nil : Motion.hover, value: isHovering)
+                            .opacity(ring)
+                            .animation(isHovering || isPressed ? nil : Motion.hover, value: ring)
                     }
                 Text(theme.title)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Theme.ink : Theme.secondaryInk)
             }
         }
-        .buttonStyle(CoverButtonStyle())
+        .buttonStyle(CoverButtonStyle(isPressed: $isPressed))
         .onHover { isHovering = $0 }
         .accessibilityLabel(theme.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

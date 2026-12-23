@@ -280,7 +280,8 @@ struct SettingsView: View {
                 WrappingRow(spacing: 14) {
                     ForEach(ColorTheme.allCases) { theme in
                         ThemeSwatch(theme: theme, isSelected: settings.colorTheme == theme) {
-                            settings.colorTheme = theme
+                            guard settings.colorTheme != theme else { return }
+                            ThemeReveal.shared.perform { settings.colorTheme = theme }
                         }
                     }
                 }
@@ -288,7 +289,7 @@ struct SettingsView: View {
             }
             .settingsAnchor(.theme)
             labeled(SettingsItem.colorScheme.title, height: Theme.selectionHeight) {
-                SegmentedPicker("配色", selection: $settings.appearance, options: AppearanceMode.allCases, label: \.title)
+                SegmentedPicker("配色", selection: appearance, options: AppearanceMode.allCases, label: \.title)
             }
             .settingsAnchor(.colorScheme)
             Text(SettingsItem.theme.detail ?? "")
@@ -307,6 +308,15 @@ struct SettingsView: View {
                     Button("重新開啟") { model.relaunch() }
                 }
             }
+        }
+    }
+
+    private var appearance: Binding<AppearanceMode> {
+        Binding {
+            settings.appearance
+        } set: { mode in
+            guard settings.appearance != mode else { return }
+            ThemeReveal.shared.perform { settings.appearance = mode }
         }
     }
 

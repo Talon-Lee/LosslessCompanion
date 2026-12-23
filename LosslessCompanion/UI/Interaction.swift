@@ -416,10 +416,14 @@ private struct ColumnHeaderButtonBody: View {
 
 /// 封面卡片：按下時整張縮一點點，封面本身不加濾鏡
 struct CoverButtonStyle: ButtonStyle {
+    /// 按鈕自己還要畫別的按下狀態時用
+    var isPressed: Binding<Bool>?
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .contentShape(Rectangle())
             .modifier(PressScale(isPressed: configuration.isPressed, scale: 0.98))
+            .onChange(of: configuration.isPressed) { isPressed?.wrappedValue = $1 }
     }
 }
 

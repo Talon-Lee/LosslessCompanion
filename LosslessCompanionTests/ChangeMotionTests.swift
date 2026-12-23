@@ -147,4 +147,32 @@ final class ChangeMotionTests: XCTestCase {
     private func wait(until isDone: () -> Bool) async {
         for _ in 0..<200 where !isDone() { try? await Task.sleep(for: .milliseconds(10)) }
     }
+
+    // MARK: - 換主題
+
+    func testThemeOpensFromAFreshClickAndOtherwiseFades() {
+        func style(_ type: NSEvent.EventType?, age: TimeInterval = 0.01, reduceMotion: Bool = false) -> RevealStyle {
+            .choose(eventType: type, age: age, location: CGPoint(x: 30, y: 40), reduceMotion: reduceMotion)
+        }
+        XCTAssertEqual(style(.leftMouseUp), .circle(from: CGPoint(x: 30, y: 40)))
+        XCTAssertEqual(style(.leftMouseDown), .circle(from: CGPoint(x: 30, y: 40)))
+        XCTAssertEqual(style(.keyDown), .fade, "鍵盤沒有按下的地方")
+        XCTAssertEqual(style(nil), .fade, "系統或輔助使用換的")
+        XCTAssertEqual(style(.leftMouseUp, age: 5), .fade, "很久以前的點擊")
+        XCTAssertEqual(style(.leftMouseUp, reduceMotion: true), .fade)
+    }
+
+    func testThemeCircleReachesTheFarthestCorner() {
+        let size = CGSize(width: 300, height: 400)
+        XCTAssertEqual(RevealStyle.radius(from: .zero, in: size), 500, accuracy: 0.001)
+        XCTAssertEqual(RevealStyle.radius(from: CGPoint(x: 300, y: 400), in: size), 500, accuracy: 0.001)
+        XCTAssertEqual(RevealStyle.radius(from: CGPoint(x: 150, y: 200), in: size), 250, accuracy: 0.001)
+    }
+
+    /// 沒有視窗可拍時（縮到 Dock、測試中）也一定要換
+    func testThemeChangesEvenWithoutAWindow() {
+        var changed = false
+        ThemeReveal.shared.perform { changed = true }
+        XCTAssertTrue(changed)
+    }
 }

@@ -137,6 +137,9 @@ final class DebugControl: NSObject {
         case "volume": model.musicVolume.set(Double(arguments[0]) ?? 100)
         case "appearance":
             model.settings.appearance = AppearanceMode(rawValue: arguments[0]) ?? .system
+        case "chromeappearance":
+            // chromeappearance <light|dark>：不經過設定直接換，像系統換了深淺色
+            NSApp.appearance = NSAppearance(named: arguments[0] == "dark" ? .darkAqua : .aqua)
         case "artcheck":
             checkArtwork()
             return
@@ -668,7 +671,7 @@ final class DebugControl: NSObject {
             var shots = [(time: Double, image: CGImage)]()
             while (CACurrentMediaTime() - began) * 1000 < milliseconds {
                 // 拍完才記時間：到這時候，畫面一定已經是這個樣子
-                if let image = Self.captureImage(number) { shots.append(((CACurrentMediaTime() - began) * 1000, image)) }
+                if let image = WindowPicture.take(number) { shots.append(((CACurrentMediaTime() - began) * 1000, image)) }
                 usleep(2000)
             }
             for (index, shot) in shots.enumerated() {
@@ -925,18 +928,8 @@ final class DebugControl: NSObject {
         return "\(view.convert(view.bounds, to: nil))"
     }
 
-    /// 畫面伺服器實際合成的樣子，包含玻璃與陰影。只拍自己的視窗，不需要螢幕錄製權限。
-    /// 新的 SDK 不再公開這個函式，所以執行時才找
     static func capture(_ window: NSWindow) -> NSBitmapImageRep? {
-        return captureImage(UInt32(window.windowNumber)).map(NSBitmapImageRep.init(cgImage:))
-    }
-
-    /// 可以在背景執行緒呼叫
-    private static func captureImage(_ window: UInt32) -> CGImage? {
-        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
-        // 8：只拍這個視窗；1 | 8：不含視窗外框的陰影、視窗有幾倍就拍幾倍
-        return unsafeBitCast(symbol, to: Capture.self)(.null, 8, window, 1 | 8)?.takeRetainedValue()
+        WindowPicture.take(UInt32(window.windowNumber)).map(NSBitmapImageRep.init(cgImage:))
     }
 
     /// 主視窗存成 output，上面的對話框另外存成 -sheet1、-sheet2
