@@ -121,7 +121,14 @@ enum LightMotion {
 /// 選取底色、光與滑過的底色畫在這裡。放在項目後面，不收事件。座標從左上角算起
 final class LightStage: NSView {
     struct Look: Equatable {
-        var fill: NSColor
+        enum Fill {
+            case selection, segment
+
+            /// 用到時才取，換主題時才會是新的顏色
+            var color: NSColor { self == .selection ? Theme.selectionNSColor : Theme.segmentThumbNSColor }
+        }
+
+        var fill: Fill
         var radius: CGFloat = Theme.selectionRadius
         /// 光的中心離底色左緣多遠；nil 是正中間
         var focus: CGFloat?
@@ -133,11 +140,11 @@ final class LightStage: NSView {
         var clip: CGFloat?
 
         /// 側欄與目錄：光對著圖示與文字，不是整條底色的中間
-        static var row: Look { Look(fill: Theme.selectionNSColor, focus: 64) }
+        static var row: Look { Look(fill: .selection, focus: 64) }
         /// 待播清單的列比較高，光對著封面與歌名
-        static var queue: Look { Look(fill: Theme.selectionNSColor, focus: 84, reach: CGSize(width: 132, height: 36)) }
+        static var queue: Look { Look(fill: .selection, focus: 84, reach: CGSize(width: 132, height: 36)) }
         /// 分段選擇：浮起來的一段，光在正中間
-        static var segment: Look { Look(fill: Theme.segmentThumbNSColor, radius: 6, clip: 8) }
+        static var segment: Look { Look(fill: .segment, radius: 6, clip: 8) }
     }
 
     var look: Look { didSet { if look != oldValue { recolor(); render() } } }
@@ -210,7 +217,10 @@ final class LightStage: NSView {
         press.opacity = 0
         for layer in [spill, glint, press] { pill.addSublayer(layer) }
         recolor()
+        themeObserver = NotificationCenter.default.addObserver(forName: Theme.didChange, object: nil, queue: nil) { [weak self] _ in self?.recolor() }
     }
+
+    private var themeObserver: NSObjectProtocol?
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
@@ -226,8 +236,8 @@ final class LightStage: NSView {
         func white(_ alpha: CGFloat) -> CGColor { CGColor(gray: 1, alpha: alpha) }
         withoutActions {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                pill.backgroundColor = look.fill.cgColor
-                ghost.backgroundColor = look.fill.cgColor
+                pill.backgroundColor = look.fill.color.cgColor
+                ghost.backgroundColor = look.fill.color.cgColor
                 hover.backgroundColor = Theme.inkNSColor.withAlphaComponent(1).cgColor
                 press.backgroundColor = Theme.inkNSColor.withAlphaComponent(Theme.rowLevel(isDark: isDark).press).cgColor
             }
@@ -600,7 +610,10 @@ final class LightStage: NSView {
         watchPresses()
     }
 
-    deinit { stopWatching() }
+    deinit {
+        stopWatching()
+        themeObserver.map(NotificationCenter.default.removeObserver)
+    }
 
     // MARK: 跟著項目
 

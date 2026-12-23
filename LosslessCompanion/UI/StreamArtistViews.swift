@@ -176,6 +176,7 @@ struct StreamArtistView: View {
         else {
             ContentUnavailableView(name, systemImage: "person.crop.circle",
                                    description: Text("Apple Music 資料庫裡沒有這位歌手的歌曲。"))
+                .emptyInk()
         }
     }
 

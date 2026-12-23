@@ -344,6 +344,31 @@ final class FlashlightTests: XCTestCase {
         }
     }
 
+    /// 選取底色畫在圖層裡，SwiftUI 不會替它更新：換主題的那一刻自己換成新的顏色
+    func testTheSelectionTakesTheNewThemeAtOnce() throws {
+        let before = Theme.current
+        defer { Theme.current = before }
+        for look in [LightStage.Look.row, .queue, .segment] {
+            Theme.current = .snowCountry
+            let stage = LightStage(look: look)
+            stage.appearance = NSAppearance(named: .darkAqua)
+            stage.frame = CGRect(x: 0, y: 0, width: 236, height: 600)
+            stage.jump(to: first)
+            func colors(_ layer: CALayer) -> [CGColor] { [layer.backgroundColor].compactMap { $0 } + (layer.sublayers ?? []).flatMap(colors) }
+            func expected() -> CGColor {
+                var color = CGColor.clear
+                stage.effectiveAppearance.performAsCurrentDrawingAppearance { color = look.fill.color.cgColor }
+                return color
+            }
+            let old = expected(), layer = try XCTUnwrap(stage.layer)
+            XCTAssertTrue(colors(layer).contains(old))
+            Theme.current = .harborDawn
+            XCTAssertNotEqual(old, expected())
+            XCTAssertTrue(colors(layer).contains(expected()))
+            XCTAssertFalse(colors(layer).contains(old))
+        }
+    }
+
     // MARK: - 對比
 
     /// 光最亮的那一點上，主要與次要文字都要讀得清楚。預設主題的文字色帶透明度，先疊到底色上再比

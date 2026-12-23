@@ -52,6 +52,7 @@ struct QueueView: View {
 
             if shown.items.isEmpty {
                 ContentUnavailableView("目前沒有歌曲", systemImage: "list.bullet")
+                    .emptyInk()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             else {

@@ -175,6 +175,7 @@ struct SettingsView: View {
                     sections(for: category)
                 }
                 .formStyle(.grouped)
+                .formInk()
                 .scrollContentBackground(.hidden)
                 .environment(\.settingsHighlight, highlighted)
                 .animation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving), value: conditionalRows)
@@ -386,7 +387,7 @@ struct SettingsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryInk)
 
-                LabeledContent(SettingsItem.dacVolume.title, value: Format.deviceVolume(model.deviceVolume))
+                LabeledContent(SettingsItem.dacVolume.title) { FormValue(Format.deviceVolume(model.deviceVolume)) }
                     .settingsAnchor(.dacVolume)
                 Toggle(SettingsItem.forcesMaxVolume.title, isOn: option(\.forcesMaxVolume, uid: uid))
                     .disabled(model.deviceVolume == nil)
@@ -432,8 +433,8 @@ struct SettingsView: View {
 
     private var reviewSection: some View {
         Section(SettingsItem.review.title) {
-            LabeledContent("手動連結", value: String(localized: "\(review.decisions.links.count) 首"))
-            LabeledContent("標記為僅本地", value: String(localized: "\(review.decisions.localOnly.count) 首"))
+            LabeledContent("手動連結") { FormValue(String(localized: "\(review.decisions.links.count) 首")) }
+            LabeledContent("標記為僅本地") { FormValue(String(localized: "\(review.decisions.localOnly.count) 首")) }
             HStack {
                 Button("前往校閱") { navigation.open(.unmatched) }
                 Button("清除所有校閱…") { isConfirmingClear = true }
@@ -526,6 +527,7 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.secondaryInk)
                 Link(Self.contactEmail, destination: URL(string: "mailto:\(Self.contactEmail)")!)
                     .font(.system(size: 11))
+                    .foregroundStyle(Theme.link)
             }
             .settingsAnchor(.about)
         }
@@ -908,4 +910,13 @@ private struct NotificationPermissionHint: View {
             }
         }
     }
+}
+
+/// 設定列右邊的數值
+private struct FormValue: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View { Text(text).foregroundStyle(Theme.formValue) }
 }

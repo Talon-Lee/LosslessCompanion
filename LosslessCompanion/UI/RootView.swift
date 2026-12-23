@@ -122,6 +122,7 @@ struct RootView: View {
                 // 播放視窗蓋住整個視窗，側欄按鈕卻還浮在標題列上，按了只會切換底下看不到的側欄。
                 // 全螢幕時工具列是另一個視窗，側欄按鈕會疊在傳輸鍵上，改由播放列放在傳輸鍵左邊
                 .toolbar(removing: navigation.showsPlayer || isFullScreen ? .sidebarToggle : nil)
+                .columnInk()
         } detail: {
             VStack(spacing: 0) {
                 NowPlayingBar(showsQueue: $navigation.showsQueue,
@@ -155,7 +156,9 @@ struct RootView: View {
             // 標題列的高度會被保留，播放列要貼齊視窗頂端
             .ignoresSafeArea(.container, edges: .top)
             .themedBackground()
+            .columnInk()
         }
+        .windowButtonInk()
         // 側欄進來的途中整體會比視窗寬，置中的話側欄只走一半就跳到位。靠左對齊，側欄從頭滑到尾
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detail.windowWidth = $0 }
@@ -191,7 +194,7 @@ struct RootView: View {
             panels.onChange = { [tips] in tips.isBlocked = $0 }
             ScrollActivity.watch()
         }
-        .appTheme(settings.colorTheme)
+        .appTheme()
         .overlay {
             if showsSplash {
                 LaunchSplash()
@@ -490,14 +493,14 @@ struct MainPage: View {
                     FolderPlaylistView(playlist: playlist).id(id)
                 }
                 else {
-                    ContentUnavailableView("找不到這張播放列表", systemImage: "folder")
+                    ContentUnavailableView("找不到這張播放列表", systemImage: "folder").emptyInk()
                 }
             case .playlist(let id):
                 if let playlist = playlists.playlist(id: id) {
                     PlaylistDetailView(playlist: playlist).id(id)
                 }
                 else {
-                    ContentUnavailableView("找不到這張播放列表", systemImage: "music.note.list")
+                    ContentUnavailableView("找不到這張播放列表", systemImage: "music.note.list").emptyInk()
                 }
             case .settings: SettingsView()
             }
@@ -630,9 +633,10 @@ struct SidebarView: View {
                 }
                 // 標題列比內容列寬，右緣幾乎貼著側欄；+ 收回到和右邊的數字同一條線
                 .padding(.trailing, Self.headerTrailingInset)
+                .foregroundStyle(Theme.sidebarHeading)
             }
 
-            Section("Apple Music") {
+            Section {
                 Label("最近加入", systemImage: "clock")
                     .selectableRow(SidebarItem.musicRecent, selection: navigation.selection)
                 ForEach(playlists.playlists) { playlist in
@@ -640,6 +644,8 @@ struct SidebarView: View {
                         .lineLimit(1)
                         .selectableRow(SidebarItem.playlist(playlist.id), selection: navigation.selection)
                 }
+            } header: {
+                Text("Apple Music").foregroundStyle(Theme.sidebarHeading)
             }
         }
         .listStyle(.sidebar)

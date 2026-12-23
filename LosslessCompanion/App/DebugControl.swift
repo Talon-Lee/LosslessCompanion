@@ -137,6 +137,9 @@ final class DebugControl: NSObject {
         case "volume": model.musicVolume.set(Double(arguments[0]) ?? 100)
         case "appearance":
             model.settings.appearance = AppearanceMode(rawValue: arguments[0]) ?? .system
+        case "theme":
+            // theme <standard|moonHaze|harborDawn|snowCountry>：在哪一頁都可以換主題，走和設定頁同一條路
+            ThemeReveal.shared.perform { model.settings.colorTheme = ColorTheme(rawValue: arguments[0]) ?? .standard }
         case "chromeappearance":
             // chromeappearance <light|dark>：不經過設定直接換，像系統換了深淺色
             NSApp.appearance = NSAppearance(named: arguments[0] == "dark" ? .darkAqua : .aqua)

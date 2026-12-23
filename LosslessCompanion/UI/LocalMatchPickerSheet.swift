@@ -228,7 +228,7 @@ struct LocalMatchPickerSheet: View {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         else if results.isEmpty {
-            emptyState.frame(maxWidth: .infinity, maxHeight: .infinity).fadesInOnAppear()
+            emptyState.emptyInk().frame(maxWidth: .infinity, maxHeight: .infinity).fadesInOnAppear()
         }
         else {
             let currentPath = current?.track.path

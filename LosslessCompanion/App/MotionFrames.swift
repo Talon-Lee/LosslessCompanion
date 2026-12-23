@@ -49,7 +49,7 @@ enum MotionFrames {
             .environmentObject(model.player)
             .environmentObject(model.player.clock)
             .environmentObject(model.musicVolume)
-            .appTheme(Theme.current)
+            .appTheme()
     }
 
     /// 同一個 renderer 從頭用到尾，元件的狀態與識別才會延續

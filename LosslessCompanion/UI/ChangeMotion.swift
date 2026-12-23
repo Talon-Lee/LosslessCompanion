@@ -191,7 +191,7 @@ extension View {
     func fadesInOnAppear() -> some View { modifier(FadeOnAppear()) }
 
     /// 頁面中間的空狀態
-    func emptyState() -> some View { frame(maxWidth: .infinity).fadesInOnAppear() }
+    func emptyState() -> some View { emptyInk().frame(maxWidth: .infinity).fadesInOnAppear() }
 }
 
 /// 用狀態驅動。之前用 keyframeAnimator，換頁時有效，分段選擇底下的內容卻一格都沒淡（數值有跑，原因沒查到）。

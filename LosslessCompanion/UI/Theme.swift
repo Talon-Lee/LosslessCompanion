@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import Observation
 import SwiftUI
 
 /// 介面主題。預設是原本的中性色；其他三套取自參考色票，各有淺色與深色版本，深淺照「配色」設定
@@ -91,9 +92,26 @@ struct ThemePalette {
     let light: LightLevel
 }
 
+/// 目前的主題放在可觀察的物件裡：畫面在 body 裡讀了 Theme 的顏色，換主題時就只重算那些 body，
+/// 列表、捲動位置與打開的頁面都留在原地。以前用 id 把整個視窗重建，要等六百多毫秒
+@Observable
+private final class ThemeState {
+    static let shared = ThemeState()
+    var theme = ColorTheme.standard
+}
+
 enum Theme {
-    /// 目前的主題。AppSettings 讀取與修改時更新；換主題時根視圖用 id 重建，所有顏色重新取值
-    static var current: ColorTheme = .standard
+    /// 目前的主題。AppSettings 讀取與修改時更新
+    static var current: ColorTheme {
+        get { ThemeState.shared.theme }
+        set {
+            guard newValue != ThemeState.shared.theme else { return }
+            ThemeState.shared.theme = newValue
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+    /// 不是 SwiftUI 畫的東西（選取底色的圖層）聽這個，同一格就換色
+    static let didChange = Notification.Name("Theme.didChange")
     static var isThemed: Bool { current != .standard }
 
     private static let colorSets = Dictionary(uniqueKeysWithValues: ColorTheme.allCases.map { ($0, ThemeColors($0)) })
@@ -117,6 +135,21 @@ enum Theme {
     static var solidSecondaryInk: Color { isThemed ? colors.secondaryInk : Color(nsColor: .secondaryLabelColor) }
     /// 只給不必讀的裝飾：箭頭、佔位圖示。要讀的文字用 secondaryInk
     static var tertiaryInk: Color { isThemed ? colors.tertiaryInk : Color(nsColor: .tertiaryLabelColor) }
+    // 以下幾種在預設主題裡是系統自己的顏色，見 `InkLayers`。分組標題與側欄按鈕沒有對應的系統顏色，深淺是量出來的
+    static var sidebarHeading: Color { isThemed ? colors.ink : Color(nsColor: sidebarHeadingColor) }
+    private static let sidebarHeadingColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.28) : NSColor(white: 0, alpha: 0.305)
+    }
+    static var windowButton: Color { isThemed ? colors.ink : Color(nsColor: windowButtonColor) }
+    private static let windowButtonColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .labelColor : NSColor(white: 0, alpha: 0.7)
+    }
+    static var formValue: Color { isThemed ? colors.ink : .secondary }
+    fileprivate static var emptyText: Color { isThemed ? colors.ink : Color(nsColor: .secondaryLabelColor) }
+    fileprivate static var emptySymbol: AnyShapeStyle { isThemed ? pageLines : AnyShapeStyle(Color(nsColor: .tertiaryLabelColor)) }
+    static var link: Color { isThemed ? colors.ink : Color(nsColor: .linkColor) }
+    fileprivate static var pageLines: AnyShapeStyle { isThemed ? AnyShapeStyle(colors.ink.opacity(0.18)) : AnyShapeStyle(.separator) }
+    fileprivate static var formLines: AnyShapeStyle { isThemed ? AnyShapeStyle(colors.ink.opacity(0.18)) : AnyShapeStyle(Color(nsColor: .quinaryLabel)) }
     static var sidebarGradient: LinearGradient {
         LinearGradient(colors: [colors.sidebarTop, colors.sidebarBottom], startPoint: .top, endPoint: .bottom)
     }
@@ -326,25 +359,36 @@ extension View {
         }
     }
 
-    /// 根視圖用：強調色與文字顏色。換主題時整棵視圖重建，所有顏色才會重新取值
-    func appTheme(_ theme: ColorTheme) -> some View {
-        modifier(AppThemeModifier(theme: theme))
+    /// 根視圖用：強調色與文字顏色
+    func appTheme() -> some View {
+        modifier(InkLayers(primary: Theme.isThemed ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.primary), lines: Theme.pageLines)).tint(Theme.accent)
     }
+
+    /// 給 `NavigationSplitView`：標題列的側欄按鈕是系統放的，跟著這一層的顏色走
+    func windowButtonInk() -> some View { modifier(InkLayers(primary: AnyShapeStyle(Theme.windowButton), lines: Theme.pageLines)) }
+
+    /// 側欄與右邊那一欄：換回文字的顏色
+    func columnInk() -> some View { modifier(InkLayers(primary: AnyShapeStyle(Theme.ink), lines: Theme.pageLines)) }
+
+    /// 系統的設定表單：分隔線比頁面上的淡
+    func formInk() -> some View { modifier(InkLayers(primary: AnyShapeStyle(Theme.ink), lines: Theme.formLines)) }
+
+    /// `ContentUnavailableView`：預設主題的字與圖示比頁面上的淡
+    func emptyInk() -> some View { modifier(InkLayers(primary: AnyShapeStyle(Theme.emptyText), lines: Theme.emptySymbol)) }
 }
 
-private struct AppThemeModifier: ViewModifier {
-    let theme: ColorTheme
+/// 文字的三層顏色。預設主題也照樣給，值就是系統自己的那些：只有預設不給的話，在它和其他主題之間切換時整個畫面會重建。
+/// 給了之後，本來會自己挑顏色的系統元件都改跟著這三層走，所以預設主題要把它們原本的顏色另外寫明：
+/// 分隔線（`pageLines`、`formLines`）、側欄的分組標題（`sidebarHeading`）、設定裡的數值（`formValue`）、
+/// 連結（`link`）、側欄按鈕（`windowButton`）、空狀態（`emptyInk()`）
+private struct InkLayers: ViewModifier {
+    let primary: AnyShapeStyle
+    /// 第三層是分隔線的深淺，不是 tertiaryInk
+    let lines: AnyShapeStyle
 
     func body(content: Content) -> some View {
-        Group {
-            // 預設主題不設文字顏色：系統的 .primary 在側欄有半透明的鮮明效果
-            if theme == .standard { content }
-            // 第二層要給，系統元件用的 .secondary 才不會自己淡到 50%。
-            // 設定表單的分隔線跟著最後一層走，所以第三層是分隔線的深淺，不是 tertiaryInk
-            else { content.foregroundStyle(Theme.ink, Theme.secondaryInk, Theme.ink.opacity(0.18)) }
-        }
-        .tint(Theme.accent)
-        .id(theme)
+        // 第二層要給，系統元件用的 .secondary 才不會自己淡到 50%
+        content.foregroundStyle(primary, Theme.isThemed ? AnyShapeStyle(Theme.secondaryInk) : AnyShapeStyle(.secondary), lines)
     }
 }
 

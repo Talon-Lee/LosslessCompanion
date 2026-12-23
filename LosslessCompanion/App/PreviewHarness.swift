@@ -273,7 +273,7 @@ private struct PreviewComposite: View {
                 sheet { ExportSheet(request: request) }
             }
         }
-        .appTheme(Theme.current)
+        .appTheme()
     }
 
     private func sheet<Content: View>(@ViewBuilder content: () -> Content) -> some View {

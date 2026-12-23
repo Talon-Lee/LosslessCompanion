@@ -96,6 +96,7 @@ struct MatchReviewSheet: View {
             ContentUnavailableView(query.isEmpty ? "沒有相近的歌曲" : "找不到符合的歌曲",
                                    systemImage: "music.note.list",
                                    description: Text(query.isEmpty ? "可以用歌名或歌手搜尋，或標記為僅本地。" : "換個歌名或歌手試試。"))
+                .emptyInk()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         else {

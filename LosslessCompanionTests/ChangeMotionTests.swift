@@ -176,6 +176,21 @@ final class ChangeMotionTests: XCTestCase {
         XCTAssertTrue(changed)
     }
 
+    /// 畫面讀了主題的顏色，換主題時就要自己更新；設成同一個主題不算
+    func testThemeColoursAreObserved() {
+        let before = Theme.current
+        defer { Theme.current = before }
+        Theme.current = .snowCountry
+        var updates = 0, posts = 0
+        let observer = NotificationCenter.default.addObserver(forName: Theme.didChange, object: nil, queue: nil) { _ in posts += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        withObservationTracking { _ = Theme.ink } onChange: { updates += 1 }
+        Theme.current = .snowCountry
+        XCTAssertEqual([updates, posts], [0, 0])
+        Theme.current = .harborDawn
+        XCTAssertEqual([updates, posts], [1, 1])
+    }
+
     /// 只拿掉系統加的淡入淡出，自己的動畫不動
     func testOnlyTheSystemFadesAreDropped() {
         let root = CALayer(), glass = CALayer(), bar = CALayer()
