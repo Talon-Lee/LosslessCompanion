@@ -403,6 +403,11 @@ enum Format {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
+    /// 還剩多久。長度不明時不假裝已經播完
+    static func remaining(after elapsed: TimeInterval, of duration: TimeInterval) -> String {
+        duration > 0 ? "-" + time(max(0, duration - elapsed)) : "--:--"
+    }
+
     static func longDuration(_ seconds: TimeInterval) -> String {
         let minutes = Int(seconds) / 60
         if minutes >= 60 {

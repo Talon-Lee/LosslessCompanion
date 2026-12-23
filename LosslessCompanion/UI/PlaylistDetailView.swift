@@ -110,7 +110,7 @@ struct PlaylistDetailView: View {
     private func header(_ songs: [AlbumSong]) -> some View {
         let coverage = model.coverage(of: songs)
         let localOnly = songs.filter(\.isLocalOnly).count
-        let duration = Format.longDuration(songs.reduce(0) { $0 + $1.duration })
+        let duration = Format.longDuration(songs.reduce(0) { $0 + model.duration(of: $1) })
         return DetailHeader(title: playlist.name) { side in
             PlaylistCover(sources: model.coverSources(for: playlist), side: side)
         } details: {
@@ -189,7 +189,7 @@ struct PlaylistDetailView: View {
                                  title: entry.title,
                                  artist: entry.artist,
                                  album: entry.album,
-                                 duration: entry.duration,
+                                 duration: model.duration(of: song),
                                  artwork: model.artworkSource(for: entry, in: playlist),
                                  quality: preference == .appleMusicOnly ? nil : match.map { ($0.track.sampleRate, $0.track.bitsPerSample) },
                                  isStreamOnly: match == nil,

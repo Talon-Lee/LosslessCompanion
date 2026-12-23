@@ -264,7 +264,8 @@ final class PlaybackCoordinator: ObservableObject {
 
     func seek(to seconds: TimeInterval) {
         guard let item = currentItem, status == .playing || status == .paused else { return }
-        let target = max(0, min(seconds, item.duration))
+        // 長度不明時沒有終點可以擋，不能當成 0 而跳回開頭
+        let target = max(0, clock.duration > 0 ? min(seconds, clock.duration) : seconds)
         clock.elapsed = target
         cancelTimers()
         switch item.route {
@@ -383,13 +384,18 @@ final class PlaybackCoordinator: ObservableObject {
         hasCountedPlay = false
     }
 
+    /// 聽了多久算播過一次：一半，最多 playCountLimit
+    private static func playCountTime(for duration: TimeInterval) -> TimeInterval {
+        duration > 0 ? min(duration * playCountFraction, playCountLimit) : playCountLimit
+    }
+
     private func notePosition(_ position: TimeInterval, of item: QueueItem) {
         if let last = lastPosition, position > last, position - last <= Self.maxPositionStep {
             listenedTime += position - last
         }
         lastPosition = position
         guard !hasCountedPlay, let track = item.local,
-              listenedTime >= min(item.duration * Self.playCountFraction, Self.playCountLimit) else { return }
+              listenedTime >= Self.playCountTime(for: clock.duration) else { return }
         hasCountedPlay = true
         onLocalPlayCounted?(track)
     }
@@ -613,7 +619,7 @@ final class PlaybackCoordinator: ObservableObject {
         let item = queue[index]
         guard item.stream != nil else { return nil }
         return QueueItem(id: item.id, title: item.title, artist: item.artist, album: item.album,
-                         duration: item.duration, route: .appleMusic, local: item.local, stream: item.stream)
+                         duration: item.listedDuration, route: .appleMusic, local: item.local, stream: item.stream)
     }
 
     private func handleStreamFailure(_ error: Error) {
@@ -638,6 +644,8 @@ final class PlaybackCoordinator: ObservableObject {
                 self.select(queueIndex)
             }
             self.sourceFormat = format
+            // 引擎實際打開的檔案最準，索引可能是舊的
+            if format.frameCount > 0, format.sampleRate > 0 { self.clock.duration = Double(format.frameCount) / format.sampleRate }
             self.outputPath = path
             if self.status == .preparing { self.status = .playing }
         }
@@ -748,8 +756,8 @@ final class PlaybackCoordinator: ObservableObject {
             }
         }
         clock.elapsed = position
-        // 讀不到長度的自動播放歌曲沒有結尾可以等
-        if item.duration > 0 { armEndTimer(remaining: item.duration - position) }
+        // Music 沒有回報長度的歌沒有結尾可以等
+        if item.listedDuration > 0 { armEndTimer(remaining: item.listedDuration - position) }
     }
 
     private var isMusicStarted: Bool {
@@ -790,7 +798,7 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private func isNearEnd(of item: QueueItem) -> Bool {
-        clock.elapsed >= item.duration - Self.endMargin
+        clock.elapsed >= item.listedDuration - Self.endMargin
     }
 
     private func finishStream() {

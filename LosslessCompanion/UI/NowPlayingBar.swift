@@ -506,7 +506,7 @@ struct PlaybackProgress: View {
             Text(Format.time(elapsed))
                 .frame(minWidth: 38, alignment: .trailing)
             Scrubber(preview: $preview)
-            Text("-" + Format.time(max(0, clock.duration - elapsed)))
+            Text(Format.remaining(after: elapsed, of: clock.duration))
                 .frame(minWidth: 42, alignment: .leading)
         }
         .font(.system(size: 11))
@@ -528,6 +528,27 @@ private final class EnvelopeCache {
     }
 }
 
+/// 拖曳時攔下 Esc，不讓它順便關掉播放頁
+private final class EscapeWatcher {
+    private var monitor: Any?
+
+    func start(_ cancel: @escaping () -> Void) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            cancel()
+            return nil
+        }
+    }
+
+    func stop() {
+        monitor.map(NSEvent.removeMonitor)
+        monitor = nil
+    }
+
+    deinit { stop() }
+}
+
 /// 進度條，可拖曳，按住 Option 微調。本地歌曲且響度資料備妥時畫成響度波形，否則是細線，懸停時變粗
 struct Scrubber: View {
     /// 拖曳中的時間，沒有在拖是 nil
@@ -544,8 +565,16 @@ struct Scrubber: View {
     @State private var isHovering = false
     /// 拖曳被系統中斷時不會有 onEnded，只有它會自己歸零
     @GestureState private var isDragging = false
+    /// 拖到一半按了 Esc：手還沒放開，但不跟了，放開也不跳
+    @State private var isCancelled = false
+    @State private var escape = EscapeWatcher()
     @State private var envelopes = EnvelopeCache()
     @Environment(\.displayScale) private var displayScale
+
+    #if DEBUG
+    static var debugFraction: Double?
+    static var debugSeeks = [Double]()
+    #endif
 
     private static let barPitch: CGFloat = 3
     private static let barWidth: CGFloat = 2
@@ -580,13 +609,21 @@ struct Scrubber: View {
                     .updating($isDragging) { _, state, _ in state = true }
                     .onChanged { drag(to: $0.location.x, width: geometry.size.width) }
                     .onEnded { value in
+                        guard !isCancelled else { return }
                         drag(to: value.location.x, width: geometry.size.width)
-                        if let dragFraction { player.seek(to: dragFraction * clock.duration) }
+                        if let dragFraction {
+                            player.seek(to: dragFraction * clock.duration)
+                            #if DEBUG
+                            Self.debugSeeks.append(dragFraction * clock.duration)
+                            #endif
+                        }
                         endDrag()
                     }
             )
             .onChange(of: isDragging) { _, isDragging in
-                if !isDragging { endDrag() }
+                guard !isDragging else { return }
+                endDrag()
+                isCancelled = false
             }
             .padding(.vertical, -Self.hitMargin)
         }
@@ -594,7 +631,7 @@ struct Scrubber: View {
         .animation(isHovering ? nil : Motion.hover, value: isHovering)
         .accessibilityElement()
         .accessibilityLabel("播放位置")
-        .accessibilityValue("\(Format.time(clock.elapsed)) / \(Format.time(clock.duration))")
+        .accessibilityValue(clock.duration > 0 ? "\(Format.time(clock.elapsed)) / \(Format.time(clock.duration))" : Format.time(clock.elapsed))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: player.seek(by: PlaybackCoordinator.seekStep)
@@ -605,14 +642,25 @@ struct Scrubber: View {
     }
 
     private func drag(to x: CGFloat, width: CGFloat) {
-        guard clock.duration > 0 else { return }
+        guard clock.duration > 0, !isCancelled else { return }
+        escape.start {
+            isCancelled = true
+            endDrag()
+        }
         let fraction = tracker.update(x: x, width: width, isFine: NSEvent.modifierFlags.contains(.option))
         dragFraction = fraction
         preview = fraction * clock.duration
+        #if DEBUG
+        Self.debugFraction = fraction
+        #endif
     }
 
     private func endDrag() {
         tracker.end()
+        escape.stop()
+        #if DEBUG
+        Self.debugFraction = nil
+        #endif
         dragFraction = nil
         preview = nil
     }

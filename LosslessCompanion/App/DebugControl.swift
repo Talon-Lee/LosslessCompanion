@@ -307,6 +307,11 @@ final class DebugControl: NSObject {
         case "drag":
             drag(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0, by: Double(arguments[2]) ?? 0)
             return
+        case "scrub":
+            // scrub <x> <y> <水平移動> [垂直移動] [按住不放]：按下、分段拖曳、放開，回報每一步的位置、視窗有沒有跟著動
+            scrub(x: Double(arguments[0]) ?? 0, fromTop: Double(arguments[1]) ?? 0, by: Double(arguments[2]) ?? 0,
+                  vertically: arguments.count > 3 ? Double(arguments[3]) ?? 0 : 0, ending: arguments.count > 4 ? arguments[4] : "release")
+            return
         case "windows":
             reply(["windows": NSApp.windows.map { "\(type(of: $0)) visible=\($0.isVisible) level=\($0.level.rawValue)" }])
             return
@@ -730,6 +735,41 @@ final class DebugControl: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04 * Double(steps + 1) + 0.4) { [weak self] in
             guard let self else { return }
             self.reply(["titles": self.model.player.queue.map(\.title), "current": self.model.player.currentIndex ?? -1])
+        }
+    }
+
+    private func scrub(x: Double, fromTop: Double, by distance: Double, vertically drop: Double, ending: String) {
+        guard let window = NSApp.windows.first(where: \.canBecomeMain), let frame = window.contentView?.superview else { return }
+        let start = NSPoint(x: x, y: frame.bounds.height - fromTop), origin = window.frame.origin
+        let view = frame.hitTest(start), hit = view.map { "\(type(of: $0))" } ?? "nil"
+        // App 不在前景時第一下只算啟用視窗。測試不該搶走使用者的前景，所以讓這個 view 收第一下，其餘照平常的路徑走
+        if let view {
+            let accepts: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+            class_replaceMethod(type(of: view), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(accepts), "B@:@")
+        }
+        let steps = 10
+        var trail = [Double]()
+        post(.leftMouseDown, at: start, in: window)
+        for step in 1...steps {
+            let part = Double(step) / Double(steps)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04 * Double(step)) { [weak self] in
+                self?.post(.leftMouseDragged, at: NSPoint(x: start.x + distance * part, y: start.y - drop * part), in: window)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04 * Double(step) + 0.03) { trail.append(Scrubber.debugFraction ?? -1) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04 * Double(steps + 1)) { [weak self] in
+            guard let self else { return }
+            if ending == "escape" { self.postKey(code: 53, characters: "\u{1b}") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (ending == "release" ? 0 : 0.1)) {
+                self.post(.leftMouseUp, at: NSPoint(x: start.x + distance, y: start.y - drop), in: window)
+            }
+        }
+        let before = model.player.clock.elapsed
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04 * Double(steps + 1) + 0.4) { [weak self] in
+            guard let self else { return }
+            self.reply(["hit": hit, "active": NSApp.isActive, "key": window.isKeyWindow, "before": before, "after": self.model.player.clock.elapsed,
+                        "duration": self.model.player.clock.duration, "showsPlayer": self.model.navigation.showsPlayer,
+                        "moved": [window.frame.minX - origin.x, window.frame.minY - origin.y], "trail": trail, "seeks": Scrubber.debugSeeks])
         }
     }
 

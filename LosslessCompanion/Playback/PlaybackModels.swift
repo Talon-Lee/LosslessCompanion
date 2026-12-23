@@ -64,12 +64,33 @@ struct QueueItem: Identifiable, Hashable {
     let title: String
     let artist: String
     let album: String
-    let duration: TimeInterval
+    /// Music 或檔案列出的長度。Music 有些歌（自己上傳、配對過的）不回報，是 0。
+    /// 什麼時候換歌由 Music 決定，跟它有關的判斷用這個，其他地方用 duration
+    let listedDuration: TimeInterval
     let route: PlaybackRoute
     let local: LibraryTrack?
     let stream: StreamReference?
     /// 佇列播完後 Music 自己接上的歌。不在任何歌單裡，只有正在播時才留在佇列中
-    var isAutoplay = false
+    let isAutoplay: Bool
+
+    init(id: String, title: String, artist: String, album: String, duration: TimeInterval, route: PlaybackRoute,
+         local: LibraryTrack?, stream: StreamReference?, isAutoplay: Bool = false) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        listedDuration = duration
+        self.route = route
+        self.local = local
+        self.stream = stream
+        self.isAutoplay = isAutoplay
+    }
+
+    /// 播本地檔案就是那個檔案的長度；串流用 Music 回報的，沒有回報時用配對到的檔案。都沒有是 0
+    var duration: TimeInterval {
+        if let file = local?.duration, file > 0, route == .local || listedDuration <= 0 { return file }
+        return listedDuration
+    }
 }
 
 /// Music 目前在播的歌。自動播放接上的串流歌曲不在任何歌單裡，只能這樣讀到
@@ -187,7 +208,7 @@ enum QueueBuilder {
     static func rematched(_ item: QueueItem, match: LibraryTrack?, isStreamable: Bool, preference: RoutePreference) -> QueueItem {
         guard item.stream != nil, !item.isAutoplay, item.local?.path != match?.path,
               let route = route(hasLocal: match != nil, isStreamable: isStreamable, preference: preference) else { return item }
-        return QueueItem(id: item.id, title: item.title, artist: item.artist, album: item.album, duration: item.duration,
+        return QueueItem(id: item.id, title: item.title, artist: item.artist, album: item.album, duration: item.listedDuration,
                          route: route, local: match, stream: item.stream)
     }
 }

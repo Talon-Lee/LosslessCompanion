@@ -215,7 +215,7 @@ private struct PlayerProgress: View {
             HStack {
                 Text(Format.time(elapsed))
                 Spacer()
-                Text("-" + Format.time(max(0, clock.duration - elapsed)))
+                Text(Format.remaining(after: elapsed, of: clock.duration))
             }
             .font(.system(size: 11))
             .monospacedDigit()

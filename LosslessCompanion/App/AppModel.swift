@@ -405,6 +405,12 @@ final class AppModel: ObservableObject {
         matches[entry.trackID]
     }
 
+    /// Music 沒有回報長度的歌，用配對到的檔案的長度
+    func duration(of song: AlbumSong) -> TimeInterval {
+        guard case .apple(let entry) = song, entry.duration <= 0 else { return song.duration }
+        return match(for: entry)?.track.duration ?? 0
+    }
+
     /// 這首歌的所有本地候選。整理歌名要零點幾秒，在背景做
     func localCandidates(for entry: MusicPlaylistEntry) async -> LocalMatchCandidates {
         let tracks = library.tracks, aliases = artistAliases
