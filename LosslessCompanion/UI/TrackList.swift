@@ -125,46 +125,6 @@ struct TrackListHeader: View {
     }
 }
 
-/// 播放中的動態圖示，暫停時停在低位
-struct PlayingIndicator: View {
-    let isAnimating: Bool
-    var color: Color = .white
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isPageOnTop) private var isPageOnTop
-    @Environment(\.isCovered) private var isCovered
-
-    private static let bars: [(speed: Double, phase: Double)] = [(5.3, 0), (7.1, 1.7), (4.4, 3.1), (6.2, 0.9)]
-    private static let maxHeight: CGFloat = 14
-    private static let restingHeight: CGFloat = 4
-    /// 「減少動態效果」時長條停住，高低不一才看得出和暫停不同
-    private static let stillHeights: [CGFloat] = [8, 14, 6, 11]
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !isAnimating || reduceMotion || !isPageOnTop || isCovered)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(Self.bars.indices, id: \.self) { index in
-                    Capsule()
-                        .fill(color)
-                        .frame(width: 2.5, height: height(of: index, at: time))
-                }
-            }
-            .frame(height: Self.maxHeight, alignment: .bottom)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func height(of index: Int, at time: TimeInterval) -> CGFloat {
-        guard isAnimating else { return Self.restingHeight }
-        if reduceMotion { return Self.stillHeights[index] }
-        let bar = Self.bars[index]
-        // 兩個頻率疊加，看起來才不像固定循環
-        let wave = sin(time * bar.speed + bar.phase) * 0.6 + sin(time * bar.speed * 0.37 + bar.phase * 2) * 0.4
-        return Self.restingHeight + (Self.maxHeight - Self.restingHeight) * CGFloat((wave + 1) / 2)
-    }
-}
-
 /// 封面：懸停時顯示播放鍵，點一下就播放；播放中的歌顯示動態圖示
 struct TrackArtworkButton: View {
     let source: ArtworkSource

@@ -105,8 +105,6 @@ enum LightMotion {
     static let light = 0.46
     /// 面板邊緣的亮點最慢，三層各走各的
     static let edge = 0.5
-    /// 按下的那一列，顏色留到底色快到了才淡
-    static let pressHold = 0.09
     /// 出現與離開
     static let fadeIn = 0.16
     static let fadeOut = 0.12
@@ -156,6 +154,9 @@ final class LightStage: NSView {
 
     private let trail = CAGradientLayer()
     private let hover = CALayer()
+    /// 滑過的底色放在這裡面。選取底是半透明的主題，兩塊疊在一起會更深，所以選取底蓋到的地方把滑過的底色挖掉
+    private let hoverField = CALayer()
+    private let cut = CAShapeLayer()
     private let ghost = CALayer()
     private let pill = CALayer()
     private let press = CALayer()
@@ -199,10 +200,10 @@ final class LightStage: NSView {
             layer.cornerCurve = .continuous
         }
         pill.masksToBounds = true
-        for layer in [trail, hover, ghost, pill] {
-            layer.opacity = 0
-            self.layer?.addSublayer(layer)
-        }
+        for layer in [trail, hover, ghost, pill] { layer.opacity = 0 }
+        for layer in [trail, hoverField, ghost, pill] { self.layer?.addSublayer(layer) }
+        hoverField.addSublayer(hover)
+        cut.fillRule = .evenOdd
         edge.locations = [0, 0.5, 1]
         edge.opacity = 0
         self.layer?.addSublayer(edge)
@@ -228,8 +229,9 @@ final class LightStage: NSView {
                 pill.backgroundColor = look.fill.cgColor
                 ghost.backgroundColor = look.fill.cgColor
                 hover.backgroundColor = Theme.inkNSColor.withAlphaComponent(1).cgColor
-                press.backgroundColor = Theme.inkNSColor.withAlphaComponent(ControlLevel.press).cgColor
+                press.backgroundColor = Theme.inkNSColor.withAlphaComponent(Theme.rowLevel(isDark: isDark).press).cgColor
             }
+            hoverField.mask = (pill.backgroundColor?.alpha ?? 1) < 1 ? cut : nil
             spill.colors = Self.falloff.map { white(level.spill * $0.0) }
             trail.colors = Self.falloff.map { white(level.trail * $0.0) }
             glint.colors = [white(0), white(level.glint), white(0)]
@@ -431,9 +433,31 @@ final class LightStage: NSView {
                 set(edge, "position.y", { $0.rim }) { $0 }
                 set(edge, "opacity", { $0.shown }) { $0 }
             }
+            // 還在淡入的底色先不挖，按下的顏色和它各淡各的
+            set(cut, "path", { $0.shown > 0.98 ? $0.pill : $0.pill.offsetBy(dx: -Self.farAway, dy: 0) }) { [look] in Self.everything(except: $0, radius: look.radius) }
             set(trail, "position", { $0.glow }) { NSValue(point: $0) }
             set(trail, "opacity", { $0.trail }) { $0 }
         }
+    }
+
+    private static let farAway: CGFloat = 100_000
+
+    private static func everything(except rect: CGRect, radius: CGFloat) -> CGPath {
+        let path = CGMutablePath(), corner = max(0.01, min(radius, rect.width / 2, rect.height / 2))
+        path.addRect(CGRect(x: -farAway / 2, y: -farAway / 2, width: farAway, height: farAway))
+        path.addRoundedRect(in: rect, cornerWidth: corner, cornerHeight: corner)
+        return path
+    }
+
+    /// 底色再過多久完全蓋住 frame；不是往那裡去就回傳 nil
+    func reaches(_ frame: CGRect, after now: CFTimeInterval = CACurrentMediaTime()) -> TimeInterval? {
+        guard rect.target == frame, shown.target > 0 else { return nil }
+        let steps = Int((max(0, rect.settlesAt(within: 0.5) - now) / Self.step).rounded(.up))
+        let step = (0...steps).first { index in
+            let pill = rect.value(at: now + Double(index) * Self.step)
+            return hypot(pill.minX - frame.minX, pill.minY - frame.minY) < 1 && abs(pill.width - frame.width) < 1
+        }
+        return Double(step ?? steps) * Self.step
     }
 
     // MARK: 滑過與按下
@@ -492,17 +516,20 @@ final class LightStage: NSView {
         return content.hitTest(location)?.isDescendant(of: table) != true
     }
 
-    /// 剛按下的那一項選到了：滑過與按下的顏色留到底色過來再淡。先排好，主執行緒接下來要忙著換頁
+    /// 剛按下的那一項選到了：按下的顏色留到底色滑過來蓋住它，再遠都不會有一段什麼都沒亮。
+    /// 先排好，主執行緒接下來要忙著換頁
     func release(_ id: AnyHashable) {
         if pressed == id { pressed = nil }
         guard hovers.owner == id else { return }
-        hovers.update(id, HoverGroup.Member(frame: hovers.spot.frame, isHovering: false, isLifted: false, isPressed: false))
-        showHover(fadesAfter: LightMotion.pressHold)
+        let frame = hovers.spot.frame
+        hovers.update(id, HoverGroup.Member(frame: frame, isHovering: false, isLifted: false, isPressed: false))
+        showHover(fadesAfter: reaches(frame) ?? 0)
     }
 
     private func showHover(fadesAfter delay: TimeInterval = 0) {
         let spot = hovers.spot
-        let level = Float(spot.isPressed ? ControlLevel.press : spot.isHovering ? ControlLevel.hover : 0)
+        let levels = Theme.rowLevel(isDark: isDark)
+        let level = Float(spot.isPressed ? levels.press : spot.isHovering ? levels.hover : 0)
         withoutActions {
             if spot.frame != .zero, hover.position != spot.frame.origin || hover.bounds.size != spot.frame.size {
                 let old = (hover.presentation() ?? hover).position
@@ -620,8 +647,8 @@ final class SelectionLight {
         selection = tag
         isWaiting = false
         guard !Self.isKeyboard else { return move(slides: false) }
-        spot(for: tag).map { $0.stage?.release($0.id) }
         move(slides: true)
+        spot(for: tag).map { $0.stage?.release($0.id) }
         #if DEBUG
         let began = CACurrentMediaTime()
         defer { DebugControl.shared.log(String(format: "light sent, flush took %.1f ms", (CACurrentMediaTime() - began) * 1000)) }

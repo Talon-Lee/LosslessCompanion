@@ -164,7 +164,7 @@ struct RowFill: View {
     private var fill: Color {
         if isHighlighted { return Theme.accent.opacity(0.22) }
         if isSelected { return hasFocus ? Theme.selection : Theme.ink.opacity(0.12) }
-        if isHovering { return Theme.ink.opacity(0.08) }
+        if isHovering { return Theme.rowHover }
         return isStriped ? Theme.ink.opacity(0.03) : .clear
     }
 

@@ -10,7 +10,8 @@ import SwiftUI
 
 struct NowPlayingBar: View {
     @Binding var showsQueue: Bool
-    var leadingInset: CGFloat = 0
+    /// 側欄收起時，左邊要讓開視窗按鈕
+    var detail: DetailEdges?
     /// 有值時在傳輸鍵左邊放側欄按鈕。全螢幕時系統的側欄按鈕在另一個工具列視窗裡，會疊在傳輸鍵上
     var showsSidebar: Binding<Bool>?
 
@@ -33,7 +34,8 @@ struct NowPlayingBar: View {
             }
         }
         // 兩端都是 28 點的圖示鍵，邊距一樣
-        .padding(.leading, (showsSidebar == nil ? 12 : 14) + leadingInset)
+        .padding(.leading, showsSidebar == nil ? 12 : 14)
+        .modifier(WindowButtonsInset(detail: detail))
         .padding(.trailing, 14)
         .frame(height: Self.height)
         .background {
@@ -42,6 +44,31 @@ struct NowPlayingBar: View {
                 .gesture(WindowDragGesture())
         }
     }
+}
+
+/// 右邊這一欄在視窗裡從哪裡開始、超出視窗多少。側欄滑動時每一格都在變，
+/// 所以只讓用到的兩個小地方讀，整個視窗的內容不必每一格都重算一次
+@Observable
+final class DetailEdges {
+    /// 側欄收起時，視窗按鈕與側欄按鈕會落在播放列左邊
+    private static let windowButtons: CGFloat = 130
+
+    private(set) var buttonsInset: CGFloat = 0
+    private(set) var overflow: CGFloat = 0
+    @ObservationIgnored var frame: ClosedRange<CGFloat> = windowButtons...windowButtons { didSet { update() } }
+    @ObservationIgnored var windowWidth: CGFloat = .infinity { didSet { update() } }
+
+    private func update() {
+        let inset = max(0, Self.windowButtons - frame.lowerBound), extra = max(0, frame.upperBound - max(windowWidth, frame.lowerBound))
+        if inset != buttonsInset { buttonsInset = inset }
+        if extra != overflow { overflow = extra }
+    }
+}
+
+private struct WindowButtonsInset: ViewModifier {
+    let detail: DetailEdges?
+
+    func body(content: Content) -> some View { content.padding(.leading, detail?.buttonsInset ?? 0) }
 }
 
 /// 播放列兩端的開關：左邊的側欄、右邊的待播清單。打開時圖示變深並留著底色，不只靠顏色分辨

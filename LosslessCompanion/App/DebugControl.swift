@@ -1165,6 +1165,19 @@ private final class FrameTimer: NSObject {
     private var times = [CFTimeInterval]()
     private var began: CFTimeInterval = 0
     private var tookOff: CFTimeInterval?
+    /// 每一格側欄右緣在哪裡，才知道畫面真的每一格都有動，而不只是主執行緒沒停
+    private var edges = [CGFloat]()
+    private weak var sidebar: NSView?
+
+    private static func sidebarPane() -> NSView? {
+        var waiting = NSApp.windows.compactMap { $0.canBecomeMain ? $0.contentView?.superview : nil }
+        while !waiting.isEmpty {
+            let view = waiting.removeFirst()
+            if let split = view as? NSSplitView, split.isVertical, let first = split.arrangedSubviews.first ?? split.subviews.first { return first }
+            waiting += view.subviews
+        }
+        return nil
+    }
 
     /// 封面起飛後的那一段另外算：起飛前那一格在切換頁面，本來就久
     func mark() { began = CACurrentMediaTime() }
@@ -1174,6 +1187,8 @@ private final class FrameTimer: NSObject {
             link?.invalidate()
             times = []
             tookOff = nil
+            edges = []
+            sidebar = Self.sidebarPane()
             CoverFlight.debugOnTakeOff = { [weak self] in self?.tookOff = CACurrentMediaTime() }
             link = NSScreen.main?.displayLink(target: self, selector: #selector(tick))
             link?.add(to: .main, forMode: .common)
@@ -1185,6 +1200,12 @@ private final class FrameTimer: NSObject {
         var report: [String: Any] = ["frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
         // 掉格發生在開始後幾毫秒、停了多久
         report["slow"] = zip(times, gaps).filter { $1 > 20 }.map { "\(Int(($0 - times[0]) * 1000))+\(Int($1))" }.joined(separator: " ")
+        if let first = edges.first, let from = edges.firstIndex(where: { $0 != first }), let to = edges.lastIndex(where: { $0 != edges[edges.count - 1] }) {
+            let moving = edges[max(0, from - 1)...min(edges.count - 1, to + 1)]
+            report["sidebarFrames"] = moving.count - 1
+            report["sidebarStill"] = zip(moving, moving.dropFirst()).filter { $0 == $1 }.count
+            report["sidebarPath"] = moving.map { String(Int($0.rounded())) }.joined(separator: " ")
+        }
         if let tookOff {
             let flight = zip(times.dropFirst(), times).filter { $0.1 >= tookOff }.map { ($0 - $1) * 1000 }
             report["flightLongest"] = flight.max() ?? 0
@@ -1193,6 +1214,11 @@ private final class FrameTimer: NSObject {
         return report
     }
 
-    @objc private func tick() { times.append(CACurrentMediaTime()) }
+    @objc private func tick() {
+        times.append(CACurrentMediaTime())
+        // 還沒放進視窗伺服器的樹裡就沒有 presentation，那時讀模型的值
+        guard let sidebar, let layer = sidebar.layer else { return }
+        edges.append((layer.presentation() ?? layer).frame.maxX)
+    }
 }
 #endif

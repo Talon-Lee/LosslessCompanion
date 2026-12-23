@@ -130,6 +130,15 @@ enum Theme {
     static let liftedLevel: CGFloat = 0.08
     /// 選取底色畫在 AppKit 的圖層裡，要 NSColor
     static var selectionNSColor: NSColor { colors.selection }
+    /// 清單的列滑過與按下多深（文字色的比例）。一定要比選取底淺：預設主題淺色的選取底只有 8%，其他主題的選取底深得多
+    static func rowLevel(isDark: Bool) -> (hover: Double, press: Double) {
+        isThemed || isDark ? (ControlLevel.hover, ControlLevel.press) : (0.045, 0.065)
+    }
+    /// 內容區的列滑過的底色
+    static var rowHover: Color { isThemed ? ink.opacity(0.08) : Color(nsColor: rowHoverColor) }
+    private static let rowHoverColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.08) : NSColor(white: 0, alpha: 0.055)
+    }
     /// 分段選擇的選取框。主題用同一個選取色；預設主題沿用系統的樣子：淺色是白、深色是淡白
     static var segmentThumbNSColor: NSColor { isThemed ? colors.selection : colors.segmentThumbColor }
     static var inkNSColor: NSColor { colors.inkColor }

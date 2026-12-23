@@ -292,6 +292,58 @@ final class FlashlightTests: XCTestCase {
         XCTAssertEqual(list.rect.target.minY, frame(1, in: sidebar).minY, accuracy: 0.5)
     }
 
+    // MARK: - 滑過與按下
+
+    /// 按下的那一列要亮到底色過來為止，跳得越遠等得越久
+    func testThePressedRowStaysLitUntilThePillArrives() throws {
+        let near = CGRect(x: 8, y: 32, width: 220, height: 28)
+        var waits = [TimeInterval]()
+        for target in [near, far] {
+            let stage = stage()
+            stage.slide(to: target, now: start)
+            let wait = try XCTUnwrap(stage.reaches(target, after: start))
+            XCTAssertEqual(stage.sample(at: start + wait).pill.minY, target.minY, accuracy: 1)
+            XCTAssertGreaterThan(abs(stage.sample(at: start + wait * 0.6).pill.minY - target.minY), 1, "還沒到就不能淡")
+            waits.append(wait)
+        }
+        XCTAssertGreaterThan(waits[1], waits[0])
+        XCTAssertLessThan(waits[1], 0.5)
+    }
+
+    func testOnlyTheRowThePillIsHeadingForWaits() {
+        let stage = stage()
+        stage.slide(to: far, now: start)
+        XCTAssertNil(stage.reaches(first, after: start))
+        stage.hide(fades: false)
+        XCTAssertNil(stage.reaches(far, after: start))
+    }
+
+    /// 滑過與按下都比選取底淺，每一套主題、深色淺色都一樣
+    func testHoverIsWeakerThanTheSelectionInEveryTheme() throws {
+        let before = Theme.current
+        defer { Theme.current = before }
+        for theme in ColorTheme.allCases {
+            Theme.current = theme
+            for isDark in [false, true] {
+                let palette = theme.palette(isDark: isDark)
+                // 側欄是漸層，上下兩端都要成立；預設主題是系統材質，用接近的灰
+                let pages = palette.map { [Theme.color($0.sidebarTop), Theme.color($0.sidebarBottom)] } ?? [NSColor(white: isDark ? 0.12 : 0.97, alpha: 1)]
+                try XCTUnwrap(NSAppearance(named: isDark ? .darkAqua : .aqua)).performAsCurrentDrawingAppearance {
+                    let selection = Theme.selectionNSColor.usingColorSpace(.sRGB) ?? .black, level = Theme.rowLevel(isDark: isDark)
+                    for page in pages {
+                        func strength(_ color: NSColor, _ alpha: Double) -> Double {
+                            Theme.contrast(Theme.mix(page, color.withAlphaComponent(1), alpha), page)
+                        }
+                        let ink = palette.map { Theme.color($0.ink) } ?? (isDark ? .white : .black)
+                        let selected = strength(selection, selection.alphaComponent)
+                        XCTAssertLessThan(strength(ink, level.hover), strength(ink, level.press), "\(theme) dark=\(isDark)")
+                        XCTAssertLessThan(strength(ink, level.press), selected, "\(theme) dark=\(isDark)")
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - 對比
 
     /// 光最亮的那一點上，主要與次要文字都要讀得清楚。預設主題的文字色帶透明度，先疊到底色上再比
