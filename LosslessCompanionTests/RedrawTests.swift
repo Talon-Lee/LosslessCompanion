@@ -41,7 +41,8 @@ final class RedrawTests: XCTestCase {
 
     private func needleTip(of vu: Float) -> CGPoint {
         let angle = VUDial.needleAngle(forVU: vu)
-        return CGPoint(x: sin(angle) * VUDial.needleEnd, y: cos(angle) * VUDial.needleEnd)
+        let reach = VUDial.radius(height: StereoVUMeter.faceSize.height, scale: 1) + VUDial.needleOvershoot
+        return CGPoint(x: sin(angle) * reach, y: cos(angle) * reach)
     }
 
     func testTheNeedleStopsAtBothEnds() {

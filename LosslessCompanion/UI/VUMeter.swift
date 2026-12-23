@@ -4,7 +4,7 @@
 //
 //  播放列 LCD 右側的立體聲 VU 錶。本地歌曲的資料來自預先算好的響度（LoudnessStore），
 //  依播放位置取值；Apple Music 則取自 MusicProcessTap 的即時電平（LiveLevelMeter）。再套上 VU 錶的慣性。單色，只有 0 到 +3 的區段帶一點紅。
-//  錶面只畫一次；每一格在動的只有指針，是四個轉動的圖層，SwiftUI 不參與（`VUNeedleView`）。
+//  錶面只畫一次；每一格在動的只有指針，是轉動的圖層，SwiftUI 不參與（`VUNeedleDriver`）。
 //
 
 import AppKit
@@ -200,17 +200,17 @@ struct StereoVUMeter: View {
     var scale: CGFloat = 1
     var reference: VUReference = .perSong
 
+    @State private var driver = VUNeedleDriver()
+
     static let faceSize = CGSize(width: 124, height: 68)
     static let gap: CGFloat = 6
     static let size = CGSize(width: faceSize.width * 2 + gap, height: faceSize.height)
 
     var body: some View {
         HStack(spacing: Self.gap * scale) {
-            VUFace(label: "L", referenceLabel: reference.faceLabel, scale: scale)
-            VUFace(label: "R", referenceLabel: reference.faceLabel, scale: scale)
+            face("L", channel: 0)
+            face("R", channel: 1)
         }
-        // 指針壓在刻度字上面
-        .overlay { VUNeedles(source: source, reference: reference, scale: scale) }
         .overlay {
             HStack(spacing: Self.gap * scale) {
                 edge
@@ -219,6 +219,12 @@ struct StereoVUMeter: View {
         }
         .frame(width: Self.size.width * scale, height: Self.size.height * scale)
         .accessibilityHidden(true)
+    }
+
+    /// 指針壓在刻度字上面。兩根各有自己的 view，和錶面一起對齊像素，才不會差半個點
+    private func face(_ label: String, channel: Int) -> some View {
+        VUFace(label: label, referenceLabel: reference.faceLabel, scale: scale)
+            .overlay { VUNeedle(driver: driver, channel: channel, source: source, reference: reference, scale: scale) }
     }
 
     /// 和中央面板同一個光源：下緣比上緣深一點
@@ -237,12 +243,15 @@ enum VUDial {
     static let pivotDepth: CGFloat = 24
     /// 刻度弧線離錶面上緣
     static let arcInset: CGFloat = 11
-    static let radius = StereoVUMeter.faceSize.height + pivotDepth - arcInset
     static let needleStart: CGFloat = 22
-    static let needleEnd = radius + 1
+    /// 針尖比刻度弧線多出一點
+    static let needleOvershoot: CGFloat = 1
     static let needleWidth: CGFloat = 1.6
     /// 淡淡的影子讓指針浮在錶面上，光從正上方來，影子只往下
     static let shadowDrop: CGFloat = 1.1
+
+    /// 高度用實際畫出來的：放大後不是整數，系統會對齊像素，錶面和指針要跟著同一個數字才對得上
+    static func radius(height: CGFloat, scale: CGFloat) -> CGFloat { height + (pivotDepth - arcInset) * scale }
 
     static func angle(fraction: CGFloat) -> CGFloat { (fraction * 2 - 1) * sweep * .pi / 180 }
 
@@ -250,8 +259,10 @@ enum VUDial {
     static func needleAngle(forVU vu: Float) -> CGFloat { angle(fraction: min(1.03, VUScale.fraction(forVU: vu))) }
 }
 
-/// 把時鐘與播放狀態交給指針的圖層。位置更新時只有這裡重算，錶面不跟著重畫
-private struct VUNeedles: View {
+/// 把時鐘與播放狀態交給指針。位置更新時只有這裡重算，錶面不跟著重畫
+private struct VUNeedle: View {
+    let driver: VUNeedleDriver
+    let channel: Int
     let source: VUSource
     let reference: VUReference
     let scale: CGFloat
@@ -260,13 +271,15 @@ private struct VUNeedles: View {
     @EnvironmentObject private var player: PlaybackCoordinator
 
     var body: some View {
-        VUNeedleLayers(source: source, reference: reference, scale: scale, ink: Theme.ink,
-                       elapsed: clock.elapsed, duration: clock.duration, isPlaying: player.status == .playing)
+        VUNeedleLayer(driver: driver, channel: channel, source: source, reference: reference, scale: scale, ink: Theme.ink,
+                      elapsed: clock.elapsed, duration: clock.duration, isPlaying: player.status == .playing)
             .allowsHitTesting(false)
     }
 }
 
-private struct VUNeedleLayers: NSViewRepresentable {
+private struct VUNeedleLayer: NSViewRepresentable {
+    let driver: VUNeedleDriver
+    let channel: Int
     let source: VUSource
     let reference: VUReference
     let scale: CGFloat
@@ -275,37 +288,41 @@ private struct VUNeedleLayers: NSViewRepresentable {
     let duration: TimeInterval
     let isPlaying: Bool
 
-    func makeNSView(context: Context) -> VUNeedleView { VUNeedleView() }
-
-    func updateNSView(_ view: VUNeedleView, context: Context) {
-        view.movement.source = source
-        view.movement.reference = reference
-        view.movement.report(elapsed: elapsed, duration: duration, isPlaying: isPlaying)
-        view.scale = scale
-        view.color = ink.opacity(0.9).resolve(in: context.environment).cgColor
-        view.isCovered = context.environment.isCovered
-        view.updateLink()
+    func makeNSView(context: Context) -> VUNeedleView {
+        let view = VUNeedleView(driver: driver)
+        driver.views[channel] = view
+        return view
     }
 
-    static func dismantleNSView(_ view: VUNeedleView, coordinator: ()) { view.stop() }
+    func updateNSView(_ view: VUNeedleView, context: Context) {
+        view.scale = scale
+        view.color = ink.opacity(0.9).resolve(in: context.environment).cgColor
+        // 左右兩根各說一次，內容相同，第二次不會改變什麼
+        driver.movement.source = source
+        driver.movement.reference = reference
+        driver.movement.report(elapsed: elapsed, duration: duration, isPlaying: isPlaying)
+        driver.isCovered = context.environment.isCovered
+        driver.updateLink()
+    }
+
+    static func dismantleNSView(_ view: VUNeedleView, coordinator: ()) { view.driver.removed(view) }
 }
 
-/// 兩根指針。每一格只改四個圖層的角度，交給畫面伺服器合成；
+/// 跟著螢幕更新算出兩根指針的角度。每一格只改四個圖層，交給畫面伺服器合成；
 /// 以前整個錶面（刻度、數字、弧線）用 Canvas 逐格重畫，兩個錶就用掉將近三成的 CPU
-final class VUNeedleView: NSView {
+final class VUNeedleDriver: NSObject {
     let movement = VUMovement()
-    var scale: CGFloat = 1 { didSet { if scale != oldValue { layOut() } } }
-    var color: CGColor? { didSet { if color != oldValue { needles.forEach { $0.backgroundColor = color } } } }
     /// 被播放頁蓋住，看不到
     var isCovered = false
-
-    /// 指針的起點在錶面下緣以外，超出的部分裁掉。裁成矩形就夠，指針碰不到圓角
-    private let windows = [CALayer(), CALayer()]
-    private let needles = [CALayer(), CALayer()]
-    private let shadows = [CALayer(), CALayer()]
+    /// 左、右
+    var views: [VUNeedleView?] {
+        get { [left, right] }
+        set { (left, right) = (newValue[0], newValue[1]) }
+    }
+    private weak var left: VUNeedleView?
+    private weak var right: VUNeedleView?
     private var link: CADisplayLink?
     private var occlusion: NSObjectProtocol?
-    private var shown: (left: CGFloat, right: CGFloat)?
 
     #if DEBUG
     /// 量效能與拍片用的視窗在螢幕外，照樣要動
@@ -313,69 +330,13 @@ final class VUNeedleView: NSView {
     private(set) static var debugTicks = 0
     #endif
 
-    override var isFlipped: Bool { false }
-    override var allowsVibrancy: Bool { false }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .never
-        setAccessibilityElement(false)
-        // 角度每一格直接到位，不要系統的隱含動畫
-        let still = ["transform", "position", "bounds", "backgroundColor", "cornerRadius"].reduce(into: [String: any CAAction]()) { $0[$1] = NSNull() }
-        for index in 0..<2 {
-            windows[index].masksToBounds = true
-            shadows[index].backgroundColor = CGColor(gray: 0, alpha: 0.18)
-            for layer in [shadows[index], needles[index]] {
-                layer.allowsEdgeAntialiasing = true
-                windows[index].addSublayer(layer)
-            }
-            layer?.addSublayer(windows[index])
-        }
-        (windows + shadows + needles).forEach { $0.actions = still }
-        layOut()
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-    private func layOut() {
-        let k = scale, face = StereoVUMeter.faceSize
-        // 兩端是圓頭，各多出半個線寬
-        let cap = VUDial.needleWidth / 2
-        let length = VUDial.needleEnd - VUDial.needleStart + cap * 2
-        for index in 0..<2 {
-            windows[index].frame = CGRect(x: CGFloat(index) * (face.width + StereoVUMeter.gap) * k, y: 0, width: face.width * k, height: face.height * k)
-            for (layer, drop) in [(shadows[index], VUDial.shadowDrop), (needles[index], 0)] {
-                layer.bounds = CGRect(x: 0, y: 0, width: VUDial.needleWidth * k, height: length * k)
-                layer.cornerRadius = cap * k
-                // 錨點放在轉軸上，只改角度就會繞著它轉
-                layer.anchorPoint = CGPoint(x: 0.5, y: -(VUDial.needleStart - cap) / length)
-                layer.position = CGPoint(x: face.width / 2 * k, y: (-VUDial.pivotDepth - drop) * k)
-            }
-        }
-        let angles = shown ?? (VUDial.angle(fraction: 0), VUDial.angle(fraction: 0))
-        shown = nil
-        point(to: angles)
-    }
-
-    private func point(to angles: (left: CGFloat, right: CGFloat)) {
-        // 針尖移動不到二十分之一個像素就不送出去，安靜的段落畫面伺服器也能休息
-        let step = 0.05 / (VUDial.needleEnd * scale * (window?.backingScaleFactor ?? 2))
-        if let shown, abs(shown.left - angles.left) < step, abs(shown.right - angles.right) < step { return }
-        shown = angles
-        for (index, angle) in [angles.left, angles.right].enumerated() {
-            let turn = CATransform3DMakeRotation(-angle, 0, 0, 1)
-            shadows[index].transform = turn
-            needles[index].transform = turn
-        }
-    }
-
     @objc private func tick(_ link: CADisplayLink) {
         #if DEBUG
         Self.debugTicks += 1
         #endif
-        point(to: movement.angles(at: Date(timeIntervalSinceNow: link.timestamp - CACurrentMediaTime())))
+        let angles = movement.angles(at: Date(timeIntervalSinceNow: link.timestamp - CACurrentMediaTime()))
+        left?.point(to: angles.left)
+        right?.point(to: angles.right)
         if movement.isAtRest { link.isPaused = true }
     }
 
@@ -384,38 +345,118 @@ final class VUNeedleView: NSView {
         link?.isPaused = isCovered || movement.isAtRest || !isOnScreen
     }
 
-    private func makeLink() -> CADisplayLink? {
-        #if DEBUG
-        // 視窗不在螢幕上時，view 自己的 display link 不會動
-        if Self.ignoresOcclusion { return NSScreen.main?.displayLink(target: self, selector: #selector(tick)) }
-        #endif
-        return displayLink(target: self, selector: #selector(tick))
-    }
-
     private var isOnScreen: Bool {
         #if DEBUG
         if Self.ignoresOcclusion { return true }
         #endif
-        return window?.occlusionState.contains(.visible) == true
+        return left?.window?.occlusionState.contains(.visible) == true
     }
 
-    func stop() {
-        link?.invalidate()
-        link = nil
-        occlusion.map(NotificationCenter.default.removeObserver)
-        occlusion = nil
+    private func makeLink(for view: NSView) -> CADisplayLink? {
+        #if DEBUG
+        // 視窗不在螢幕上時，view 自己的 display link 不會動
+        if Self.ignoresOcclusion { return NSScreen.main?.displayLink(target: self, selector: #selector(tick)) }
+        #endif
+        return view.displayLink(target: self, selector: #selector(tick))
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
+    /// 跟著左邊那根進出視窗就夠了，兩根一定在一起
+    func windowChanged(of view: VUNeedleView) {
+        guard view === left else { return }
         stop()
-        guard let window else { return }
-        link = makeLink()
+        guard let window = view.window else { return }
+        link = makeLink(for: view)
         link?.add(to: .main, forMode: .common)
         occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
             self?.updateLink()
         }
         updateLink()
+    }
+
+    /// 錶面換掉時新的指針會先接手，舊的離開不能把它停下來
+    func removed(_ view: VUNeedleView) {
+        if left == nil || view === left { stop() }
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        occlusion.map(NotificationCenter.default.removeObserver)
+        occlusion = nil
+    }
+}
+
+/// 一根指針和它的影子
+final class VUNeedleView: NSView {
+    let driver: VUNeedleDriver
+    var scale: CGFloat = 1 { didSet { if scale != oldValue { layOut() } } }
+    var color: CGColor? { didSet { if color != oldValue { needle.backgroundColor = color } } }
+
+    private let needle = CALayer()
+    private let shade = CALayer()
+    private var shown: CGFloat?
+
+    override var isFlipped: Bool { false }
+    override var allowsVibrancy: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init(driver: VUNeedleDriver) {
+        self.driver = driver
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        setAccessibilityElement(false)
+        // 指針的起點在錶面下緣以外，超出的部分裁掉。裁成矩形就夠，指針碰不到圓角
+        clipsToBounds = true
+        shade.backgroundColor = CGColor(gray: 0, alpha: 0.18)
+        for part in [shade, needle] {
+            // 角度每一格直接到位，不要系統的隱含動畫
+            part.actions = ["transform": NSNull(), "position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull(), "cornerRadius": NSNull()]
+            part.allowsEdgeAntialiasing = true
+            layer?.addSublayer(part)
+        }
+        layOut()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    override func setFrameSize(_ size: NSSize) {
+        let changed = size != frame.size
+        super.setFrameSize(size)
+        if changed { layOut() }
+    }
+
+    /// 從轉軸到針尖
+    private var reach: CGFloat { VUDial.radius(height: bounds.height, scale: scale) + VUDial.needleOvershoot * scale }
+
+    private func layOut() {
+        // 兩端是圓頭，各多出半個線寬
+        let cap = VUDial.needleWidth / 2 * scale, start = VUDial.needleStart * scale - cap
+        let length = reach + cap - start
+        for (part, drop) in [(shade, VUDial.shadowDrop), (needle, 0)] {
+            part.bounds = CGRect(x: 0, y: 0, width: cap * 2, height: length)
+            part.cornerRadius = cap
+            // 錨點放在轉軸上，只改角度就會繞著它轉
+            part.anchorPoint = CGPoint(x: 0.5, y: -start / length)
+            part.position = CGPoint(x: bounds.width / 2, y: (-VUDial.pivotDepth - drop) * scale)
+        }
+        let angle = shown ?? VUDial.angle(fraction: 0)
+        shown = nil
+        point(to: angle)
+    }
+
+    func point(to angle: CGFloat) {
+        // 針尖移動不到二十分之一個像素就不送出去，安靜的段落畫面伺服器也能休息
+        if let shown, abs(shown - angle) * reach * (window?.backingScaleFactor ?? 2) < 0.05 { return }
+        shown = angle
+        let turn = CATransform3DMakeRotation(-angle, 0, 0, 1)
+        shade.transform = turn
+        needle.transform = turn
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        driver.windowChanged(of: self)
     }
 }
 
@@ -440,7 +481,7 @@ private struct VUFace: View {
             let k = scale
             let width = size.width, height = size.height
             let pivot = CGPoint(x: width / 2, y: height + VUDial.pivotDepth * k)
-            let radius = VUDial.radius * k
+            let radius = VUDial.radius(height: height, scale: k)
             func angle(_ vu: Float) -> Double { Double(VUDial.angle(fraction: VUScale.fraction(forVU: vu))) }
             func point(_ vu: Float, _ radius: CGFloat) -> CGPoint {
                 let a = angle(vu)

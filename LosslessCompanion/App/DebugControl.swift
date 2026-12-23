@@ -1266,7 +1266,7 @@ private final class FrameTimer: NSObject {
         guard command == "stop" else {
             link?.invalidate()
             times = []
-            ticksAtStart = VUNeedleView.debugTicks
+            ticksAtStart = VUNeedleDriver.debugTicks
             tookOff = nil
             edges = []
             sidebar = Self.sidebarPane()
@@ -1278,7 +1278,7 @@ private final class FrameTimer: NSObject {
         link?.invalidate()
         link = nil
         let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
-        var report: [String: Any] = ["needleTicks": VUNeedleView.debugTicks - ticksAtStart, "frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
+        var report: [String: Any] = ["needleTicks": VUNeedleDriver.debugTicks - ticksAtStart, "frames": times.count, "longest": gaps.max() ?? 0, "over20": gaps.filter { $0 > 20 }.count]
         // 掉格發生在開始後幾毫秒、停了多久
         report["slow"] = zip(times, gaps).filter { $1 > 20 }.map { "\(Int(($0 - times[0]) * 1000))+\(Int($1))" }.joined(separator: " ")
         if let first = edges.first, let from = edges.firstIndex(where: { $0 != first }), let to = edges.lastIndex(where: { $0 != edges[edges.count - 1] }) {
