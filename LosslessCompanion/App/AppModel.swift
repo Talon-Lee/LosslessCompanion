@@ -252,16 +252,7 @@ final class AppModel: ObservableObject {
             transport.resumeFromStart(completion: done)
         }
         matcher.onSwitchHold = { [weak self] active in self?.player.setRateSwitchHold(active) }
-        streamBridge.onStatus = { [weak self] status in
-            guard let self else { return }
-            let wasBridging = self.bridgeStatus != nil
-            self.bridgeStatus = status
-            // 開始或結束橋接時 Music 換了輸出裝置，樣本檢查要跟著換
-            if wasBridging != (status != nil) {
-                self.updateSampling(isMusicPlaying: self.rateMatcher?.isMusicPlaying == true)
-            }
-            if status != nil { self.bridgeProblem = nil }
-        }
+        streamBridge.onStatus = { [weak self] status in self?.bridgeReported(status) }
         streamBridge.onEnded = { [weak self] reason in self?.bridgeProblem = reason }
         settings.$usesHogBridge
             .dropFirst()
@@ -399,6 +390,17 @@ final class AppModel: ObservableObject {
                 if self?.folderAccessDenied == true { self?.checkFolderAccess() }
             }
             .store(in: &cancellables)
+    }
+
+    /// 橋接中輔助程序每半秒回報一次
+    private func bridgeReported(_ status: StreamBridgeStatus?) {
+        let wasBridging = bridgeStatus != nil
+        bridgeStatus = status
+        // 開始或結束橋接時 Music 換了輸出裝置，樣本檢查要跟著換
+        if wasBridging != (status != nil) {
+            updateSampling(isMusicPlaying: rateMatcher?.isMusicPlaying == true)
+        }
+        if status != nil { bridgeProblem = nil }
     }
 
     // MARK: - Lookups
@@ -974,6 +976,33 @@ final class AppModel: ObservableObject {
         report.startedLossy = hasProblem
         report.previousMissingTail = hasProblem ? 0.12 : nil
         streamSampling = .running(report)
+    }
+    #endif
+
+    #if DEBUG
+    private var simulation: Timer?
+
+    /// 量效能用：照正式串流時的節奏回報橋接、訊號路徑、樣本檢查與播放位置。不碰 Music，也不碰音訊裝置
+    func simulateStreaming() {
+        injectPreviewStreamCheck(hasProblem: false)
+        var tick = 0
+        simulation = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            tick += 1
+            bridgeReported(StreamBridgeStatus(sampleRate: 96000, sourceBits: 24, phaseError: Double(tick % 7) * 0.01))
+            guard player.status == .playing else { return }
+            player.clock.elapsed = min(player.clock.elapsed + 0.5, player.clock.duration)
+            if tick % 2 == 0 {
+                var report = StreamSampleReport()
+                report.checkedSeconds = tick / 2
+                streamSampling = .running(report)
+            }
+            if tick % 4 == 0 {
+                let path = streamPath
+                streamPath = path
+                streamPath.music = MusicProcessing(volume: 100, isEQEnabled: false)
+            }
+        }
     }
     #endif
 

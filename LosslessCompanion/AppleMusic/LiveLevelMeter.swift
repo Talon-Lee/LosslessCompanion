@@ -109,9 +109,20 @@ enum LiveLevelMeter {
     /// 目前沒有現成的延遲數字可用，先設 0，實機聽感不同步時只要調這個常數（秒）
     static let outputLatency: TimeInterval = 0
 
+    #if DEBUG
+    private static let previewMode = ProcessInfo.processInfo.environment["LC_PREVIEW_VULIVE"]
+
+    /// 像音樂一樣一直起伏的電平：每秒兩下鼓點，上面疊兩個慢的波動
+    static func previewLevels(at time: TimeInterval) -> (left: Float, right: Float) {
+        let beat = exp(-6 * (time * 2).truncatingRemainder(dividingBy: 1))
+        func level(_ phase: Double) -> Float { Float(0.07 + 0.09 * beat + 0.03 * sin(time * 2.3 + phase) + 0.02 * sin(time * 7.1 + phase * 2)) }
+        return (level(0), level(1.3))
+    }
+    #endif
+
     static func levels(at now: UInt64 = LiveLevelAccumulator.now()) -> (left: Float, right: Float) {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["LC_PREVIEW_VULIVE"] != nil { return (0.17, 0.12) }
+        if let mode = previewMode { return mode == "moving" ? previewLevels(at: Double(now) / 1e9) : (0.17, 0.12) }
         #endif
         return accumulator.rms(at: now, window: window, delay: outputLatency)
     }

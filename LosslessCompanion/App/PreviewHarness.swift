@@ -204,6 +204,8 @@ enum PreviewHarness {
             if let index = Int(environment["LC_PREVIEW_JUMP"] ?? "") { model.player.jump(to: index) }
             model.player.clock.elapsed = model.player.clock.duration * 0.38
             navigation.showsPlayer = environment["LC_PREVIEW_PLAYER"] != nil
+            // 量效能用，搭配 LC_PREVIEW_VULIVE=moving
+            if environment["LC_PREVIEW_SIMULATE"] != nil { model.simulateStreaming() }
         }
     }
 }
