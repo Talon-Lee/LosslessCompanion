@@ -1,0 +1,7 @@
+bin/
+obj/
+native/out/
+native/ffmpeg/
+dist/
+*.user
+out/

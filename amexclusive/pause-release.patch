@@ -1,0 +1,3356 @@
+diff --git a/mod/CMakeLists.txt b/mod/CMakeLists.txt
+index 686784a..439bb75 100644
+--- a/mod/CMakeLists.txt
++++ b/mod/CMakeLists.txt
+@@ -16,6 +16,18 @@ target_include_directories(am_exclusive_drain_probe PRIVATE src)
+ target_compile_definitions(am_exclusive_drain_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+ target_link_libraries(am_exclusive_drain_probe PRIVATE ole32 uuid avrt)
+ 
++# Explicit build/run only: takes about 15 seconds against a simulated device.
++add_executable(am_exclusive_pause_test EXCLUDE_FROM_ALL
++  tests/PauseReleaseTest.cpp
++  src/audio_v2/AudioCoreCoordinator.cpp
++  src/audio_v2/AudioCoreRuntime.cpp
++  src/audio_v2/NativeRenderGateProxy.cpp
++  src/audio_v2/ResampledPcmSource.cpp)
++target_include_directories(am_exclusive_pause_test PRIVATE
++  src "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/rigtorp-SPSCQueue/include")
++target_compile_definitions(am_exclusive_pause_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
++target_link_libraries(am_exclusive_pause_test PRIVATE ole32 uuid avrt)
++
+ include(FetchContent)
+ FetchContent_Declare(
+   minhook
+diff --git a/mod/config/am-exclusive.ini b/mod/config/am-exclusive.ini
+index 76970ca..aa59469 100644
+--- a/mod/config/am-exclusive.ini
++++ b/mod/config/am-exclusive.ini
+@@ -4,3 +4,4 @@ period_100ns=200000
+ allow_resampling=0
+ output_override_16=
+ output_override_24=
++pause_release_ms=2000
+diff --git a/mod/scripts/Register-Companion.ps1 b/mod/scripts/Register-Companion.ps1
+index 9832367..2b7bd58 100644
+--- a/mod/scripts/Register-Companion.ps1
++++ b/mod/scripts/Register-Companion.ps1
+@@ -27,9 +27,11 @@ $task.RegistrationInfo.Description = Get-InstallerText '随 Apple Music 启动 A
+ $task.Principal.UserId = $sid
+ $task.Principal.LogonType = 3
+ $task.Principal.RunLevel = 0
+-# TASK_INSTANCES_STOP_EXISTING: a new Apple Music launch replaces any stale companion
+-# instance instead of letting it adopt a different AppleMusic.exe lifetime.
+-$task.Settings.MultipleInstances = 3
++# TASK_INSTANCES_PARALLEL: opening a music:// link starts a second, short-lived
++# AppleMusic.exe. Stopping the running companion for it left Apple Music without
++# one for some seconds. The new instance waits briefly for the old one to end
++# and leaves when it stays, so a real relaunch still gets its companion.
++$task.Settings.MultipleInstances = 0
+ $task.Settings.Hidden = $true
+ $task.Settings.AllowHardTerminate = $true
+ $task.Settings.DisallowStartIfOnBatteries = $false
+@@ -81,7 +83,7 @@ if (-not $registered.Enabled -or $definition.Actions.Count -ne 1 -or
+     $definition.Actions.Item(1).Path -ne $broker -or
+     $definition.Actions.Item(1).WorkingDirectory -ne $install -or
+     -not [string]::IsNullOrEmpty($definition.Actions.Item(1).Arguments) -or
+-    $definition.Settings.MultipleInstances -ne 3 -or
++    $definition.Settings.MultipleInstances -ne 0 -or
+     $definition.Settings.ExecutionTimeLimit -ne 'PT0S' -or
+     $registeredPrincipal -ne $sid -or
+     $definition.Principal.LogonType -ne 3 -or $definition.Principal.RunLevel -ne 0 -or
+@@ -106,6 +108,6 @@ if (Test-Path -LiteralPath $runKey) {
+     Command = $broker
+     Trigger = 'AppModel-Runtime/Admin 201'
+     Lifetime = Get-InstallerText '严格绑定 AppleMusic.exe 进程' 'Strict AppleMusic.exe PID-bound'
+-    MultipleInstances = Get-InstallerText '停止现有实例' 'StopExisting'
++    MultipleInstances = Get-InstallerText '并行，由伴生程序自行保持唯一' 'Parallel, the companion keeps itself single'
+     LoginAutostartRemoved = $true
+ }
+diff --git a/mod/src/Broker.cpp b/mod/src/Broker.cpp
+index f8aea6a..633b151 100644
+--- a/mod/src/Broker.cpp
++++ b/mod/src/Broker.cpp
+@@ -692,6 +692,7 @@ DWORD WINAPI ProcessWatcher(void*) {
+ 
+         bool agentPresent = false;
+         bool agentHookReady = false;
++        DWORD readyAgentPid{};
+         const auto agentProcesses = FindProcesses(L"AMPLibraryAgent.exe");
+         const bool anyAgentPresent = !agentProcesses.empty();
+         for (DWORD pid : agentProcesses) {
+@@ -700,6 +701,7 @@ DWORD WINAPI ProcessWatcher(void*) {
+                 continue;
+             }
+             agentPresent = true;
++            readyAgentPid = pid;
+             agentHookReady = IsModuleLoaded(pid, L"am-exclusive-hook.dll");
+             if (boundHostProcess && !agentHookReady && std::filesystem::exists(hookDll)) {
+                 const bool ok = InjectModule(pid, hookDll, L"AMPLibraryAgent.exe");
+@@ -746,7 +748,19 @@ DWORD WINAPI ProcessWatcher(void*) {
+         else if (agentPresent) watcherDelayMs = 500;
+ 
+         if (boundHostProcess) {
+-            const DWORD wait = WaitForSingleObject(boundHostProcess, watcherDelayMs);
++            // Listing every process and module twice a second costs a steady
++            // few percent of a core. With both modules in place only the end of
++            // one of the two processes can change that, and their handles tell;
++            // the slow scan is left for a second Agent beside the first.
++            HANDLE agent = agentProcesses.size() == 1 && agentHookReady &&
++                    IsModuleLoaded(boundHostPid, L"am-exclusive-ui.dll")
++                ? OpenProcess(SYNCHRONIZE, FALSE, readyAgentPid) : nullptr;
++            const HANDLE watched[]{boundHostProcess, agent};
++            DWORD wait = WAIT_TIMEOUT;
++            for (unsigned slice = 0; slice < (agent ? 20u : 1u) && wait == WAIT_TIMEOUT &&
++                                     !g_shutdown.load(); ++slice)
++                wait = WaitForMultipleObjects(agent ? 2u : 1u, watched, FALSE, watcherDelayMs);
++            if (agent) CloseHandle(agent);
+             if (wait == WAIT_OBJECT_0) {
+                 if (!hostLost(L"terminated")) break;
+             } else if (wait == WAIT_FAILED) {
+@@ -804,6 +818,7 @@ void RemoveClient(HANDLE pipe) {
+                     ? ErrorCategory::PipeUnavailable : ErrorCategory::None;
+                 g_status.hresult = failedWhileRunning
+                     ? HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE) : S_OK;
++                g_status.agentPid = 0;
+                 g_status.senderPid = GetCurrentProcessId();
+                 GetSystemTimeAsFileTime(&g_status.timestampUtc);
+                 status = g_status;
+@@ -1084,7 +1099,7 @@ void HandleMessage(const Message& incoming, HANDLE source) {
+ 
+ // Caller holds g_mutex. A connection is an authority boundary even when its
+ // process ID is unchanged; status broadcasts can arrive out of order.
+-std::vector<HANDLE> BeginAgentConnectionLocked(HANDLE pipe) {
++std::vector<HANDLE> BeginAgentConnectionLocked(HANDLE pipe, DWORD agentPid) {
+     std::vector<HANDLE> superseded;
+     for (const auto& client : g_clients)
+         if (client.role == Role::Agent && client.pipe != pipe) superseded.push_back(client.pipe);
+@@ -1094,6 +1109,8 @@ std::vector<HANDLE> BeginAgentConnectionLocked(HANDLE pipe) {
+     g_status.state = g_status.enabledIntent ? RuntimeState::WaitingForStream : RuntimeState::Off;
+     g_status.error = ErrorCategory::None;
+     g_status.hresult = S_OK;
++    // Tells a Controller that a song started from now on is ours.
++    g_status.agentPid = agentPid;
+     g_status.senderPid = GetCurrentProcessId();
+     GetSystemTimeAsFileTime(&g_status.timestampUtc);
+     return superseded;
+@@ -1135,7 +1152,7 @@ void ClientThread(HANDLE pipe) {
+     {
+         std::lock_guard lock(g_mutex);
+         if (hello.role == Role::Agent) {
+-            supersededAgents = BeginAgentConnectionLocked(pipe);
++            supersededAgents = BeginAgentConnectionLocked(pipe, hello.senderPid);
+             publishAgentBoundary = true;
+         }
+         g_clients.push_back({pipe, hello.role, hello.senderPid});
+@@ -1180,8 +1197,13 @@ int wmain() {
+     HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, mutexName.c_str());
+     if (!instanceMutex) return 5;
+     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+-        CloseHandle(instanceMutex);
+-        return 0;
++        // The other companion may be leaving with its Apple Music right now.
++        // When it goes, this one takes over; otherwise there is nothing to do.
++        const DWORD turn = WaitForSingleObject(instanceMutex, 3000);
++        if (turn != WAIT_OBJECT_0 && turn != WAIT_ABANDONED) {
++            CloseHandle(instanceMutex);
++            return 0;
++        }
+     }
+     wchar_t savedMode[32]{};
+     GetPrivateProfileStringW(L"mod", L"mode", L"probe", savedMode,
+@@ -1213,8 +1235,20 @@ int wmain() {
+         HANDLE pipe = CreateNamedPipeW(
+             pipeName.c_str(), PIPE_ACCESS_DUPLEX,
+             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT,
+-            8, 64 * 1024, 64 * 1024, 0, security.Attributes());
+-        if (pipe == INVALID_HANDLE_VALUE) return 3;
++            PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, security.Attributes());
++        if (pipe == INVALID_HANDLE_VALUE) {
++            const DWORD error = GetLastError();
++            // Too many clients at once must not end the companion: Apple Music
++            // would lose exclusive mode until it is started again.
++            if (error == ERROR_PIPE_BUSY || error == ERROR_NO_SYSTEM_RESOURCES ||
++                error == ERROR_NOT_ENOUGH_MEMORY) {
++                Sleep(50);
++                continue;
++            }
++            Log(L"companion exit: control pipe could not be created error=" +
++                std::to_wstring(error));
++            return 3;
++        }
+         bool connected = false;
+         while (!g_shutdown.load()) {
+             if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
+diff --git a/mod/src/HookDll.cpp b/mod/src/HookDll.cpp
+index 16b5c62..d296456 100644
+--- a/mod/src/HookDll.cpp
++++ b/mod/src/HookDll.cpp
+@@ -277,6 +277,9 @@ thread_local GraphFormatCandidate g_threadGraphFormat;
+ std::atomic<void*> g_v2PendingLocalConverter{};
+ struct LocalPcmQueue {
+     std::mutex mutex;
++    // Held over a whole drain: the producer and the worker both empty the
++    // queue, and its blocks have to reach the runtime in their order.
++    std::mutex drainMutex;
+     std::condition_variable spaceAvailable;
+     std::vector<BYTE> storage;
+     std::size_t readOffset{};
+@@ -296,6 +299,11 @@ struct LocalPcmQueue {
+     std::uint64_t consumedFrames{};
+     std::uint64_t droppedFrames{};
+     std::uint64_t underrunFrames{};
++    // The answer to Apple's last question for more PCM. No packets and no error
++    // is the end of the song; a decoder that has to wait returns an error.
++    std::atomic<bool> sourceEnded{};
++    std::atomic<std::int32_t> sourceResult{};
++    std::atomic<std::uint32_t> sourcePackets{};
+ 
+     void Push(const void* data, std::size_t byteCount) {
+         if (!data || !byteCount || !bytesPerFrame || byteCount % bytesPerFrame != 0) return;
+@@ -2124,6 +2132,13 @@ void AudioCoreRuntimeEventCallback(void*, const ammod::audio_v2::AudioCoreRuntim
+                                         : L"audio_core_v2_faulted", {}, snapshot.contextToken, snapshot.epoch);
+         break;
+     }
++    case ammod::audio_v2::AudioCoreRuntimeEvent::Released:
++        Log(L"audio core v2 paused; exclusive device given back until playback resumes qpc=" +
++            std::to_wstring(CurrentQpc()));
++        SendAgentEvent(ammod::ipc::MessageType::StatusChanged,
++                       ammod::ipc::RuntimeState::WaitingForStream, true, {}, nullptr, S_OK,
++                       ammod::ipc::ErrorCategory::None, {}, {}, snapshot.contextToken, snapshot.epoch);
++        break;
+     case ammod::audio_v2::AudioCoreRuntimeEvent::Disabled:
+         SendAgentEvent(ammod::ipc::MessageType::StatusChanged,
+                        ammod::ipc::RuntimeState::Off, false, {}, nullptr, S_OK,
+@@ -2378,6 +2393,7 @@ bool DrainV2LocalQueue(void* converter, const std::shared_ptr<LocalPcmQueue>& qu
+     if (!converter || !queue || !queue->active || !g_audioCoreRuntime.IsConverterBound(converter)) {
+         return false;
+     }
++    std::lock_guard drain(queue->drainMutex);
+     thread_local std::array<BYTE, ammod::audio_v2::kMaxBlockFrames * 8u> raw{};
+     thread_local std::array<float, ammod::audio_v2::kMaxBlockFrames * 2u> canonical{};
+     bool forwarded{};
+@@ -2418,6 +2434,22 @@ bool DrainV2LocalQueue(void* converter, const std::shared_ptr<LocalPcmQueue>& qu
+     return forwarded;
+ }
+ 
++// A new graph is about to replace a song whose source has already come to its
++// end. Its last blocks go to the runtime before that.
++void AnnounceEndedLocalSong(void* successor) {
++    void* bound = g_audioCoreRuntime.BoundConverter();
++    if (!successor || !bound || bound == successor) return;
++    const auto queue = FindV2LocalQueue(bound);
++    if (!queue || !queue->sourceEnded.load(std::memory_order_acquire)) return;
++    (void)DrainV2LocalQueue(bound, queue);
++    g_audioCoreRuntime.OnLocalSourceEnded(bound);
++    Log(L"v2 pre-SRC PCM graph replaced after its source ended old=" +
++        std::to_wstring(reinterpret_cast<std::uintptr_t>(bound)) + L" new=" +
++        std::to_wstring(reinterpret_cast<std::uintptr_t>(successor)) + L" staging=" +
++        std::to_wstring(V2LocalQueueAvailableFrames(queue)) + L" acv2Available=" +
++        std::to_wstring(g_audioCoreRuntime.Coordinator().PendingSourceFrames()));
++}
++
+ bool PromoteV2LocalQueue(void* converter) {
+     auto queue = FindV2LocalQueue(converter);
+     if (!queue) return false;
+@@ -2772,6 +2804,12 @@ AppleOSStatus __cdecl HookV2AudioConverterFillComplexBuffer(
+         trace->lastReturnQpc = exit;
+         trace->lastBuffers = InspectNativeTraceBuffers(data);
+         trace->lastPackets = InspectNativeTraceInputPackets(descriptions, returned);
++        if (trace->localQueue) {
++            trace->localQueue->sourceResult.store(result, std::memory_order_relaxed);
++            trace->localQueue->sourcePackets.store(returned, std::memory_order_relaxed);
++            trace->localQueue->sourceEnded.store(result == 0 && returned == 0,
++                                                 std::memory_order_release);
++        }
+         if (result == 0 && trace->localQueue && data) {
+             const auto* list = static_cast<const AppleAudioBufferList*>(data);
+             if (list->mNumberBuffers == 1 && list->mBuffers[0].mData &&
+@@ -2951,7 +2989,8 @@ AppleOSStatus __cdecl HookV2AudioConverterReset(void* converter) {
+             stagingAfter = V2LocalQueueAvailableFrames(localQueue);
+             // Direct-selection arm/skip confirmation is handled inside
+             // OnLocalEndOfStream; exact-period EOF simply returns false.
+-            localEndSealed = g_audioCoreRuntime.OnLocalEndOfStream(converter);
++            localEndSealed = g_audioCoreRuntime.OnLocalEndOfStream(
++                converter, localQueue->sourceEnded.load(std::memory_order_acquire));
+         }
+         if (localQueue) {
+             Log(L"v2 pre-SRC PCM reset converter=" +
+@@ -2962,7 +3001,10 @@ AppleOSStatus __cdecl HookV2AudioConverterReset(void* converter) {
+                 L" stagingAfter=" + std::to_wstring(stagingAfter) +
+                 L" acv2Available=" + std::to_wstring(
+                     g_audioCoreRuntime.Coordinator().PendingSourceFrames()) +
+-                L" eosSealed=" + std::to_wstring(localEndSealed));
++                L" eosSealed=" + std::to_wstring(localEndSealed) +
++                L" sourceEnded=" + std::to_wstring(localQueue->sourceEnded.load()) +
++                L" lastInput=" + std::to_wstring(localQueue->sourcePackets.load()) + L"/" +
++                std::to_wstring(localQueue->sourceResult.load()));
+         }
+     }
+     return result;
+@@ -2984,11 +3026,15 @@ AppleOSStatus __cdecl HookV2AudioConverterDispose(void* converter) {
+         (void)DrainV2LocalQueue(converter, localQueue);
+     }
+     const bool localEndSealed = uiEnabled && localQueue &&
+-        g_audioCoreRuntime.OnLocalEndOfStream(converter);
++        g_audioCoreRuntime.OnLocalEndOfStream(
++            converter, localQueue->sourceEnded.load(std::memory_order_acquire));
+     if (localEndSealed) {
+         Log(L"v2 pre-SRC PCM end-of-stream sealed before dispose converter=" +
+             std::to_wstring(reinterpret_cast<std::uintptr_t>(converter)) +
+-            L" queuedFrames=" + std::to_wstring(V2LocalQueueAvailableFrames(localQueue)));
++            L" queuedFrames=" + std::to_wstring(V2LocalQueueAvailableFrames(localQueue)) +
++            L" sourceEnded=" + std::to_wstring(localQueue->sourceEnded.load()) +
++            L" lastInput=" + std::to_wstring(localQueue->sourcePackets.load()) + L"/" +
++            std::to_wstring(localQueue->sourceResult.load()));
+     }
+ 
+     const bool trackedP0 = g_nativeP0Puller.BeginDispose(converter);
+@@ -3303,6 +3349,7 @@ AppleOSStatus __cdecl HookV2AudioUnitInitialize(void* unit) {
+             std::to_wstring(observationId) + L" crossThread=" +
+             std::to_wstring(hasRemembered && !sameObservedCandidate) + L" qpc=" +
+             std::to_wstring(CurrentQpc()));
++        AnnounceEndedLocalSong(candidateConverter);
+         g_audioCoreRuntime.OnAudioUnitInitialized(
+             unit, candidateConverter, rate, channels, sourceBitDepth, observationId,
+             advisorySourcePrecision);
+@@ -3332,6 +3379,7 @@ AppleOSStatus __cdecl HookV2AudioOutputUnitStart(void* unit) {
+             now - g_threadGraphFormat.observedTick <= 500 &&
+             g_audioCoreRuntime.IsConverterRegistered(g_threadGraphFormat.converter);
+         if (freshLocalGraph) {
++            AnnounceEndedLocalSong(g_threadGraphFormat.converter);
+             g_audioCoreRuntime.OnAudioUnitInitialized(
+                 unit, g_threadGraphFormat.converter, g_threadGraphFormat.sampleRate,
+                 g_threadGraphFormat.channels, g_threadGraphFormat.sourceBitDepth,
+@@ -4019,8 +4067,31 @@ bool InstallAudioCoreV2Hooks() {
+     return ready;
+ }
+ 
++// Apple may already own its device enumerator when this module arrives. The
++// hooks on it would then wait for the next one, and the first song would open
++// its audio client unseen and play without exclusive mode to its end. All
++// enumerators and devices share one implementation, so ours will do.
++void HookV2DeviceClasses() {
++    const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++    IMMDeviceEnumerator* enumerator{};
++    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
++                                   __uuidof(IMMDeviceEnumerator),
++                                   reinterpret_cast<void**>(&enumerator))) && enumerator) {
++        HookV2Enumerator(enumerator);
++        IMMDevice* device{};
++        if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && device) {
++            HookV2Device(device);
++            device->Release();
++        }
++        enumerator->Release();
++    }
++    if (SUCCEEDED(apartment)) CoUninitialize();
++}
++
+ DWORD WINAPI AudioCoreV2HookLoop(void*) {
+-    while (!InstallAudioCoreV2Hooks()) Sleep(250);
++    // Often enough that a song which starts right after Apple Music is seen.
++    while (!InstallAudioCoreV2Hooks()) Sleep(25);
++    HookV2DeviceClasses();
+     return 0;
+ }
+ 
+@@ -4152,6 +4223,9 @@ DWORD WINAPI PipeClientLoop(void*) {
+                     g_audioCoreRuntime.OnTransportSeekCommit(incoming.generation);
+                     Log(L"transport intent seek_commit epoch=" +
+                         std::to_wstring(incoming.generation));
++                } else if (wcscmp(incoming.detail, L"release_endpoint") == 0) {
++                    g_audioCoreRuntime.OnTransportReleaseEndpoint();
++                    Log(L"transport intent release_endpoint");
+                 }
+             } else if (incoming.type == MessageType::Goodbye) {
+                 break;
+@@ -4198,6 +4272,8 @@ DWORD WINAPI InitializeHooks(void*) {
+         g_nativeTraceEnabled.load(std::memory_order_acquire),
+         &AudioCoreRuntimeEventCallback, &CaptureRuntimeEventContext, &PublishRuntimeEventBoundary,
+         &TryAcquirePcmProducer, &ReleasePcmProducer, &PromoteBoundLocalConverter};
++    g_audioCoreRuntime.SetPauseReleaseMilliseconds(
++        GetPrivateProfileIntW(L"mod", L"pause_release_ms", 2000, g_iniPath.c_str()));
+     if (!g_audioCoreRuntime.Start(runtimeCallbacks)) {
+         Log(L"audio core v2 runtime worker failed to start; core remains fail-closed");
+     }
+diff --git a/mod/src/audio_v2/AudioCoreCoordinator.cpp b/mod/src/audio_v2/AudioCoreCoordinator.cpp
+index 4f01106..5d578aa 100644
+--- a/mod/src/audio_v2/AudioCoreCoordinator.cpp
++++ b/mod/src/audio_v2/AudioCoreCoordinator.cpp
+@@ -143,6 +143,9 @@ HRESULT AudioCoreCoordinator::OpenEndpoint() noexcept {
+     if (FAILED(hr)) {
+         sink_.Close();
+         resampledSource_.Reset();
++        // Another program holding the device is a reason to wait, not to give
++        // up what has been captured. The caller decides for how long.
++        if (hr == AUDCLNT_E_DEVICE_IN_USE) return hr;
+         outputGate_.Reset();
+         gate_.Fail(token_);
+         return hr;
+@@ -184,6 +187,10 @@ void AudioCoreCoordinator::PauseEndpoint() noexcept {
+     }
+ }
+ 
++bool AudioCoreCoordinator::ReleaseEndpoint() noexcept {
++    return gate_.Phase() == AudioCoreGatePhase::Active && sink_.ReleaseWhilePaused();
++}
++
+ HRESULT AudioCoreCoordinator::ResumeEndpoint() noexcept {
+     if (!source_ || gate_.Phase() != AudioCoreGatePhase::Active) return E_UNEXPECTED;
+     if (sink_.State() == WasapiSinkState::Running) return S_OK;
+diff --git a/mod/src/audio_v2/AudioCoreCoordinator.h b/mod/src/audio_v2/AudioCoreCoordinator.h
+index d6a4651..b060440 100644
+--- a/mod/src/audio_v2/AudioCoreCoordinator.h
++++ b/mod/src/audio_v2/AudioCoreCoordinator.h
+@@ -64,6 +64,11 @@ public:
+     HRESULT OpenEndpoint() noexcept;
+     HRESULT Start() noexcept;
+     void PauseEndpoint() noexcept;
++    // While paused: gives the device back, keeps the generation and its queue.
++    // ResumeEndpoint opens it again where it stopped. If somebody else holds it
++    // by then, ResumeEndpoint returns AUDCLNT_E_DEVICE_IN_USE and changes nothing.
++    bool ReleaseEndpoint() noexcept;
++    bool EndpointReleased() const noexcept { return sink_.Released(); }
+     HRESULT ResumeEndpoint() noexcept;
+ 
+     bool ShouldSuppressNative() const noexcept;
+@@ -119,6 +124,11 @@ public:
+         if (sourceReadyEvent_) SetEvent(sourceReadyEvent_);
+         return true;
+     }
++    // shortcut: not while converting, whose filter cannot go on behind an end.
++    void StopAtBorder(bool stop) noexcept {
++        if (source_) source_->StopAtBorder(stop && !IsConverting());
++    }
++    bool HasBorder() const noexcept { return queue_ && !IsConverting() && queue_->HasBorder(); }
+     bool EndOfStreamSubmitted() const noexcept { return sink_.EndOfStreamSubmitted(); }
+     bool EndOfStreamComplete() const noexcept { return sink_.EndOfStreamComplete(); }
+ 
+diff --git a/mod/src/audio_v2/AudioCoreRuntime.cpp b/mod/src/audio_v2/AudioCoreRuntime.cpp
+index 5c6626f..183e6a7 100644
+--- a/mod/src/audio_v2/AudioCoreRuntime.cpp
++++ b/mod/src/audio_v2/AudioCoreRuntime.cpp
+@@ -20,8 +20,25 @@ constexpr std::uint32_t kReferenceTimePerSecond = 10000000u;
+ // the replacement endpoint. One P0 fill is commonly 19,200 frames at 96 kHz
+ // (ten queue blocks); 64 slots were therefore exhausted before OpenEndpoint
+ // could mark the generation prebuffered. Keep enough bounded storage for the
+-// observed cold-start burst without making the decoder callback wait.
+-constexpr std::size_t kProductionQueueCapacity = 256;
++// observed cold-start burst (up to five seconds of audio) and for the wait on
++// a busy device after it, without making the decoder callback wait.
++constexpr std::size_t kProductionQueueCapacity = 1024;
++// Another program can still hold the device when a song starts, typically a
++// player that is stopping because Apple Music starts.
++constexpr ULONGLONG kEndpointBusyWaitMs = 5000;
++constexpr ULONGLONG kEndpointBusyRetryMs = 50;
++// A release asked for just before the pause itself arrives.
++constexpr ULONGLONG kReleaseRequestMs = 1500;
++// A player that waits for a song it does not want repeats its request until it
++// can pause it. Answered in a pause, one still counts until the next can come.
++constexpr ULONGLONG kRequestRepeatMs = 400;
++constexpr std::uint64_t kLastTailMs = 600;
++// More than this is never left when a song simply ends.
++constexpr std::uint64_t kLeftSongMs = 1200;
++// After a jump the output can run this far behind Apple (1.9 s were measured).
++// With more than this left it was the listener who went on.
++constexpr std::uint64_t kLongestTailMs = 4000;
++constexpr ULONGLONG kItemReportMs = 1000;
+ 
+ constexpr std::uint64_t NativePumpLowWaterFrames(std::uint32_t sampleRate) noexcept {
+     return (static_cast<std::uint64_t>(sampleRate) * 3u) / 10u;
+@@ -244,6 +261,213 @@ void AudioCoreRuntime::SetOutputOverrides(audio::OutputOverrides overrides) noex
+     outputOverrides_.store(overrides, std::memory_order_release);
+ }
+ 
++void AudioCoreRuntime::SetPauseReleaseMilliseconds(std::uint32_t milliseconds) noexcept {
++    pauseReleaseMs_.store(milliseconds, std::memory_order_release);
++}
++
++void AudioCoreRuntime::OnTransportReleaseEndpoint() noexcept {
++    if (!UiEnabled()) return;
++    ControlScope lock(*this);
++    endpointReleaseRequestedTick_ = GetTickCount64();
++    endpointReleaseRequestedUntil_ = endpointReleaseRequestedTick_ + kReleaseRequestMs;
++    coordinator_.StopAtBorder(true);
++    SealFinishedSongLocked();
++    ReleasePausedEndpointLocked();
++    Wake();
++}
++
++// The device was asked for between two songs, with the end of the first still
++// buffered. Its decoder is done and Apple has moved on, so nothing follows it.
++void AudioCoreRuntime::SealFinishedSongLocked() noexcept {
++    const auto converter = boundConverter_.load(std::memory_order_acquire);
++    if (!ReleaseRequestedLocked() || !converter || endOfStreamDrainPending_ ||
++        finishedGeneration_ != boundMediaGeneration_.load(std::memory_order_acquire) ||
++        coordinator_.SinkState() != WasapiSinkState::Running ||
++        !BeginEndOfStreamDrainLocked(converter, false)) return;
++    streamingEofCandidateConverter_.store(nullptr, std::memory_order_release);
++    streamingProducerDrainPending_ = false;
++    streamingProducerDrainConverter_ = nullptr;
++}
++
++bool AudioCoreRuntime::MoreLeftThanLocked(std::uint64_t milliseconds) const noexcept {
++    return coordinator_.PendingSourceFrames() * 1000u >
++        std::uint64_t{nativePumpSampleRate_.load(std::memory_order_acquire)} * milliseconds;
++}
++
++void AudioCoreRuntime::AbandonEndOfStreamDrainLocked() noexcept {
++    AdvanceEventEpochLocked();
++    (void)FinalizeEndOfStreamDrainLocked(E_ABORT);
++    Wake();
++}
++
++// What is left of a sealed song is only wanted when the song has ended: not when
++// it was cut short, unless Apple has already gone on to another item.
++bool AudioCoreRuntime::RestUnwantedLocked() const noexcept {
++    return itemChangeGeneration_ != boundMediaGeneration_.load(std::memory_order_acquire) &&
++        (!sealedAtEnd_ || MoreLeftThanLocked(kLongestTailMs));
++}
++
++// Apple lets go of the decoder of a lossy song when it is paused, and loads the
++// song again from that place on resume. What is left of the first one would be
++// heard twice. The end of a song that Apple has already left stays.
++void AudioCoreRuntime::DropPausedRestLocked() noexcept {
++    if (!userPauseIntent_ || !playbackStateAvailable_ || !endOfStreamDrainPending_ ||
++        coordinator_.SinkState() == WasapiSinkState::Running ||
++        GetTickCount64() - sealedTick_ > kItemReportMs ||
++        IsP0Converter(endOfStreamDrainConverter_) || !RestUnwantedLocked()) return;
++    AbandonEndOfStreamDrainLocked();
++}
++
++// After a jump close to the end Apple can start the graph of the next song
++// before it lets go of the old converter. The end of the old one is still to be
++// heard then. A jump also starts a new graph, but no other item follows it.
++void AudioCoreRuntime::SealReplacedSongLocked(void* successor) noexcept {
++    const auto converter = boundConverter_.load(std::memory_order_acquire);
++    const bool ended = converter && (endedLocalConverter_ == converter ||
++        streamingEofCandidateConverter_.load(std::memory_order_acquire) == converter);
++    endedLocalConverter_ = nullptr;
++    if (!ended || !successor || successor == converter || !playbackStateAvailable_ ||
++        userPauseIntent_ || seekFence_ || endOfStreamDrainPending_ ||
++        streamingProducerDrainPending_ || DirectSelectionPending() ||
++        coordinator_.SinkState() != WasapiSinkState::Running ||
++        !coordinator_.HasPendingAudio() || MoreLeftThanLocked(kLongestTailMs) ||
++        !BeginEndOfStreamDrainLocked(converter, false)) return;
++    streamingEofCandidateConverter_.store(nullptr, std::memory_order_release);
++    sealAwaitsItem_ =
++        itemChangeGeneration_ != boundMediaGeneration_.load(std::memory_order_acquire) ||
++        GetTickCount64() - itemChangeTick_ > kItemReportMs;
++}
++
++void AudioCoreRuntime::OnLocalSourceEnded(void* converter) noexcept {
++    if (!UiEnabled() || !converter) return;
++    ControlScope lock(*this);
++    endedLocalConverter_ = converter;
++}
++
++// Only once Apple has stopped the output of the song it left: its decoder can
++// also go on into the next one.
++bool AudioCoreRuntime::DropLeftSongLocked() noexcept {
++    const auto generation = leftGeneration_.load(std::memory_order_acquire);
++    if (generation == 0 || !streamingProducerDrainPending_ || endOfStreamDrainPending_ ||
++        generation != boundMediaGeneration_.load(std::memory_order_acquire) ||
++        GetTickCount64() > leftSongUntil_) return false;
++    AdvanceEventEpochLocked();
++    RetireCompletedCaptureLocked(boundConverter_.load(std::memory_order_acquire));
++    return true;
++}
++
++bool AudioCoreRuntime::ReleaseRequestedLocked() const noexcept {
++    return GetTickCount64() <= endpointReleaseRequestedUntil_;
++}
++
++// True while a song that Apple is done with only has to be heard to its end:
++// the pause belongs to the song after it when another player has asked for the
++// device, and after the last song of all Apple reports a pause by itself. It is
++// a listener's pause when more is left than Apple lets its output run behind.
++bool AudioCoreRuntime::LetsEndPlayLocked() const noexcept {
++    if (!playbackStateAvailable_ || coordinator_.SinkState() != WasapiSinkState::Running) return false;
++    // The same decoder already goes on with the song after it: heard to the border.
++    if (!endOfStreamDrainPending_) {
++        return StopsAtBorderLocked() &&
++            itemChangeGeneration_ == boundMediaGeneration_.load(std::memory_order_acquire) &&
++            GetTickCount64() - itemChangeTick_ <= kItemReportMs;
++    }
++    if (ReleaseRequestedLocked()) return !RestUnwantedLocked();
++    const auto rate = nativePumpSampleRate_.load(std::memory_order_acquire);
++    return !pendingGraphBind_.converter &&
++        finishedGeneration_ != boundMediaGeneration_.load(std::memory_order_acquire) &&
++        coordinator_.PendingSourceFrames() * 1000u <= std::uint64_t{rate} * kLastTailMs;
++}
++
++void AudioCoreRuntime::PauseEndpointLocked() noexcept {
++    ForgetBusyEndpointLocked();
++    if (LetsEndPlayLocked()) return;
++    coordinator_.PauseEndpoint();
++    if (endpointReleaseRequestedUntil_ != 0) Wake();
++}
++
++bool AudioCoreRuntime::StopsAtBorderLocked() const noexcept {
++    return ReleaseRequestedLocked() && coordinator_.HasBorder();
++}
++
++// The song has been heard to its end for the player that asked for the device,
++// and the one after it waits in the queue as after a pause: it goes on when
++// Apple resumes, or when nobody has paused it by the end of the request.
++void AudioCoreRuntime::ReleaseAtBorderLocked() noexcept {
++    if (endOfStreamDrainPending_ || coordinator_.Phase() != AudioCoreGatePhase::Active ||
++        coordinator_.SinkState() != WasapiSinkState::Running ||
++        !coordinator_.EndOfStreamComplete()) return;
++    coordinator_.PauseEndpoint();
++    if (!coordinator_.ReleaseEndpoint()) {
++        RetireCaptureLocked(true);
++        return;
++    }
++    endpointPausedTick_ = 0;
++    if (userPauseIntent_) endpointReleaseRequestedUntil_ = 0;
++    else heldAtBorder_ = resumePrebufferPending_ = true;
++    Emit(AudioCoreRuntimeEvent::Released, S_OK);
++}
++
++// Keeping an exclusive device through a pause locks every other program out.
++// After a short pause, or at once when another player asks, the device is given
++// back; queue, position and the frames it had not played yet stay, and the
++// worker opens it again on resume.
++void AudioCoreRuntime::ReleasePausedEndpointLocked() noexcept {
++    const auto now = GetTickCount64();
++    if (!ReleaseRequestedLocked()) endpointReleaseRequestedUntil_ = 0;
++    const bool requested = endpointReleaseRequestedUntil_ != 0;
++    if (requested && userPauseIntent_ &&
++        (graphDown_ || coordinator_.SinkState() == WasapiSinkState::Closed)) {
++        // Nothing to give back. The other player still waits for an answer.
++        endpointReleaseRequestedUntil_ = 0;
++        Emit(AudioCoreRuntimeEvent::Released, S_OK);
++    }
++    if (coordinator_.Phase() != AudioCoreGatePhase::Active || resumePrebufferPending_ ||
++        coordinator_.EndpointReleased()) {
++        endpointPausedTick_ = 0;
++        return;
++    }
++    if (coordinator_.SinkState() == WasapiSinkState::Open) {
++        if (endpointPausedTick_ == 0) endpointPausedTick_ = now;
++        const auto keep = pauseReleaseMs_.load(std::memory_order_acquire);
++        if ((requested || (keep != 0 && now - endpointPausedTick_ >= keep)) &&
++            coordinator_.ReleaseEndpoint()) {
++            endpointReleaseRequestedUntil_ = 0;
++            endpointPausedTick_ = 0;
++            Emit(AudioCoreRuntimeEvent::Released, S_OK);
++        }
++        return;
++    }
++    endpointPausedTick_ = 0;
++    // Without the UI's playback state a pause can look like the end of a song,
++    // and its buffered seconds would play on. The request settles which it is.
++    if (requested && !playbackStateAvailable_ &&
++        (endOfStreamDrainPending_ || streamingProducerDrainPending_)) {
++        endpointReleaseRequestedUntil_ = 0;
++        RetireCaptureLocked(true);
++    }
++}
++
++// True while it is worth trying again: not for too long, and only as long as
++// the queue can take what Apple keeps decoding.
++bool AudioCoreRuntime::WaitForBusyEndpointLocked() noexcept {
++    const auto now = GetTickCount64();
++    if (endpointBusySince_ == 0) endpointBusySince_ = now;
++    if (now - endpointBusySince_ < kEndpointBusyWaitMs &&
++        coordinator_.BufferedBlocks() < kProductionQueueCapacity * 7u / 8u) {
++        endpointRetryTick_ = now + kEndpointBusyRetryMs;
++        return true;
++    }
++    ForgetBusyEndpointLocked();
++    return false;
++}
++
++// A wait ends with a pause and with its song. The next one gets its full time.
++void AudioCoreRuntime::ForgetBusyEndpointLocked() noexcept {
++    endpointBusySince_ = 0;
++    endpointRetryTick_ = 0;
++}
++
+ void AudioCoreRuntime::OnTransportPlayPause(std::uint64_t revision) noexcept {
+     if (!UiEnabled()) return;
+     ControlScope lock(*this);
+@@ -258,7 +482,7 @@ void AudioCoreRuntime::OnTransportPlayPause(std::uint64_t revision) noexcept {
+         resumePrebufferPending_ = false;
+         resumeProducerPending_ = false;
+         nativeStartedAfterUserPause_ = false;
+-        coordinator_.PauseEndpoint();
++        PauseEndpointLocked();
+         return;
+     }
+ 
+@@ -283,19 +507,61 @@ void AudioCoreRuntime::OnTransportPlaybackState(std::uint64_t revision, bool pla
+     if (revision <= latestPlaybackStateRevision_) return;
+     latestPlaybackStateRevision_ = revision;
+     playbackStateAvailable_ = true;
++    if (queueItem != 0 && observedPlaybackItem_ != 0 && queueItem != observedPlaybackItem_) {
++        // The decoder of the song that Apple leaves has reached its end.
++        const auto converter = boundConverter_.load(std::memory_order_acquire);
++        const auto generation = boundMediaGeneration_.load(std::memory_order_acquire);
++        const bool ended = converter &&
++            streamingEofCandidateConverter_.load(std::memory_order_acquire) == converter;
++        finishedGeneration_ = ended ? generation : 0;
++        // Someone went on to another song. The seconds that Apple had decoded
++        // ahead must not be heard first. The report can also come just after
++        // the new song itself, which is not the one that was left.
++        const auto now = GetTickCount64();
++        if (playing && converter && !endOfStreamDrainPending_ && !StopsAtBorderLocked() &&
++            MoreLeftThanLocked(ended ? kLongestTailMs : kLeftSongMs) &&
++            activatedTick_ != 0 && now - activatedTick_ > 300) {
++            leftSongUntil_ = now + 2000;
++            leftGeneration_.store(generation, std::memory_order_release);
++        } else {
++            leftGeneration_.store(0, std::memory_order_release);
++        }
++        itemChangeTick_ = now;
++        // Just after its start it is the report of the bound song itself.
++        itemChangeGeneration_ = activatedTick_ != 0 && now - activatedTick_ > 300 ? generation : 0;
++        sealAwaitsItem_ = false;
++        if (endOfStreamDrainPending_ && now - sealedTick_ <= kItemReportMs &&
++            MoreLeftThanLocked(sealedAtEnd_ ? kLongestTailMs : kLeftSongMs)) {
++            AbandonEndOfStreamDrainLocked();
++        }
++    }
+     observedPlaybackPlaying_ = playing;
+     observedPlaybackItem_ = queueItem;
++    const bool replacesPausedItem = !playing && userPauseIntent_ && queueItem != 0 &&
++        pausedPlaybackItem_ != 0 && queueItem != pausedPlaybackItem_ &&
++        pausedPlaybackGeneration_ != 0 &&
++        pausedPlaybackGeneration_ == boundMediaGeneration_.load(std::memory_order_acquire);
+     if (!playing) {
+         if (queueItem != 0 || !userPauseIntent_) pausedPlaybackItem_ = queueItem;
+         pausedPlaybackGeneration_ = boundMediaGeneration_.load(std::memory_order_acquire);
+     }
+     if (!UiEnabled()) return;
++    if (DropLeftSongLocked()) Wake();
+     if (!playing) {
+         if (!userPauseIntent_) nativeStartedAfterUserPause_ = false;
+         userPauseIntent_ = true;
+         resumePrebufferPending_ = false;
+         resumeProducerPending_ = false;
+-        coordinator_.PauseEndpoint();
++        if (replacesPausedItem && coordinator_.SinkState() != WasapiSinkState::Running) {
++            // Apple reports the item chosen during a pause as paused before it
++            // plays. What is left of the old one must not be resumed as if it
++            // were the new one. An end that still plays out stays.
++            AdvanceEventEpochLocked();
++            RetireCompletedCaptureLocked(boundConverter_.load(std::memory_order_acquire));
++        }
++        SealFinishedSongLocked();
++        PauseEndpointLocked();
++        DropPausedRestLocked();
+         return;
+     }
+     // Apple's logical state covers every playback entry point. Native graph
+@@ -323,12 +589,33 @@ void AudioCoreRuntime::OnTransportPlaybackState(std::uint64_t revision, bool pla
+         // The item notification can cross IPC after the old native Stop.
+         if (!nativeStarted_ && !graphControlPending_ && !graphPaused_)
+             (void)RetireDirectSelectionLocked();
++    } else if (changedPausedItem && userPauseIntent_ && endOfStreamDrainPending_ &&
++               coordinator_.Phase() == AudioCoreGatePhase::Active &&
++               coordinator_.SinkState() == WasapiSinkState::Open) {
++        // Paused within the last moments of a song, and another one is chosen
++        // now. No Stop or EOF will come for the old one any more, and its end
++        // would keep every later song waiting.
++        AdvanceEventEpochLocked();
++        RetireCompletedCaptureLocked(boundConverter_.load(std::memory_order_acquire));
++        // The song that followed the old one may still be loaded. The chosen
++        // one is recognised by its queue, which may already have started.
++        if (!graphConverter_ || !aqLedger_.IsConverterQueueStarted(graphConverter_)) {
++            seekFence_ = true;
++            seekFenceReleaseTick_ = GetTickCount64() + 500;
++        }
+     }
++    if (userPauseIntent_) endpointReleaseRequestedUntil_ = 0;
+     userPauseIntent_ = false;
+     // A short same-item pause retains Apple's running native graph and emits
+     // no new Start on Play. Request its resume here. Other item transitions
+     // still need the owning native Start; TryResume checks graph/client state
+     // and rejects the old paused generation after a queue-item change.
++    if (resumeExisting && sameItem && endOfStreamDrainPending_ &&
++        coordinator_.SinkState() != WasapiSinkState::Running &&
++        itemChangeGeneration_ != generation) {
++        tailResumedTick_ = GetTickCount64();
++        if (pendingGraphBind_.converter || pendingLocalSuccessor_) AbandonEndOfStreamDrainLocked();
++    }
+     if (resumeExisting) TryResumePausedSinkLocked(true);
+     if (freshNativeStart && sameItem &&
+         coordinator_.SinkState() == WasapiSinkState::Running)
+@@ -643,7 +930,7 @@ void AudioCoreRuntime::OnConverterReset(void* converter, bool forceTimelineRetir
+     registry_.Reset(converter);
+     ControlScope lock(*this);
+     const bool bound = boundConverter_.load(std::memory_order_acquire) == converter;
+-    if (forceTimelineRetire) {
++    if (forceTimelineRetire || (bound && handoffDue_)) {
+         // Ordinary local-file seeking has a version-locked Reset fingerprint.
+         // Unlike the streaming natural-repeat Reset, its eager-decoded staging
+         // and already-captured ACv2 frames belong to the old media position and
+@@ -683,10 +970,12 @@ bool AudioCoreRuntime::BeginEndOfStreamDrainLocked(void* converter,
+     endOfStreamDrainPending_ = true;
+     endOfStreamDrainConverter_ = converter;
+     endOfStreamDrainUnit_ = graphUnit_;
++    sealedTick_ = GetTickCount64();
++    sealedAtEnd_ = true;
+     return true;
+ }
+ 
+-bool AudioCoreRuntime::OnLocalEndOfStream(void* converter) noexcept {
++bool AudioCoreRuntime::OnLocalEndOfStream(void* converter, bool sourceEnded) noexcept {
+     if (!UiEnabled() || !converter) return false;
+ 
+     // Direct playlist activation is a double-press gesture. The first press
+@@ -740,8 +1029,23 @@ bool AudioCoreRuntime::OnLocalEndOfStream(void* converter) noexcept {
+     // carries EOS without acquiring another silence period, so both native
+     // and converted output can finish their hardware-clock drain here.
+     if (!coordinator_.HasPendingAudio()) return false;
++    const auto generation = boundMediaGeneration_.load(std::memory_order_acquire);
++    if (leftGeneration_.load(std::memory_order_acquire) == generation && generation != 0 &&
++        (!sourceEnded || MoreLeftThanLocked(kLongestTailMs)) &&
++        boundConverter_.load(std::memory_order_acquire) == converter &&
++        GetTickCount64() <= leftSongUntil_) {
++        // Apple has already told that it went on to another song.
++        AdvanceEventEpochLocked();
++        RetireCompletedCaptureLocked(converter);
++        Wake();
++        return false;
++    }
+     const bool sealed = BeginEndOfStreamDrainLocked(converter, false);
+-    if (sealed) Wake();
++    if (sealed) {
++        sealedAtEnd_ = sourceEnded;
++        DropPausedRestLocked();
++        Wake();
++    }
+     return sealed;
+ }
+ 
+@@ -1021,6 +1325,7 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
+         // successor's reservoir, even while the old endpoint still drains.
+         ClearPendingCaptureLocked();
+     }
++    if (graphIdentityChanged) SealReplacedSongLocked(candidateConverter);
+     if (graphIdentityChanged && !endOfStreamDrainPending_ &&
+         !streamingProducerDrainPending_) {
+         if (graphBound_) RetireCaptureLocked(true);
+@@ -1032,6 +1337,7 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
+     }
+     endOfStreamDrainUnit_ = nullptr;
+     seekRebuild_ = {};
++    graphDown_ = false;
+     graphUnit_ = unit;
+     graphConverter_ = candidateConverter;
+     graphRate_ = sampleRate;
+@@ -1097,6 +1403,7 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
+         // HookDll flushes the still-live P0 converter to producedPackets==0.
+         streamingProducerDrainPending_ = true;
+         streamingProducerDrainConverter_ = converter;
++        (void)DropLeftSongLocked();
+     } else if (!endOfStreamDrainPending_ && !streamingProducerDrainPending_ &&
+                !seekFence_) {
+         // Local EOF normally seals from Reset/Dispose. Keep the historical
+@@ -1119,6 +1426,24 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
+     Wake();
+ }
+ 
++// Some seconds into a pause Apple takes its graph down, keeps the decoder, and
++// on resume goes on where it had decoded to. What waits in the queue is still
++// due then. Another song or a jump comes with another decoder, item or Reset.
++bool AudioCoreRuntime::KeepPausedSongLocked() noexcept {
++    const auto converter = boundConverter_.load(std::memory_order_acquire);
++    if (!userPauseIntent_ || !playbackStateAvailable_ || seekFence_ || !converter ||
++        graphConverter_ != converter || !IsP0Converter(converter) ||
++        endOfStreamDrainPending_ || streamingProducerDrainPending_ ||
++        coordinator_.Phase() != AudioCoreGatePhase::Active ||
++        coordinator_.SinkState() != WasapiSinkState::Open ||
++        (!coordinator_.EndpointReleased() && !coordinator_.ReleaseEndpoint())) return false;
++    graphOutputUnit_ = nullptr;
++    graphStarted_ = false;
++    graphDown_ = handoffDue_ = true;
++    resumeProducerFrames_ = tap_.Stats().acceptedFrames;
++    return true;
++}
++
+ void AudioCoreRuntime::OnAudioUnitUninitialized(void* unit, std::uint64_t lastObservation) noexcept {
+     if (!UiEnabled()) return;
+     ControlScope lock(*this);
+@@ -1133,6 +1458,10 @@ void AudioCoreRuntime::OnAudioUnitUninitialized(void* unit, std::uint64_t lastOb
+     ClearPendingCaptureLocked();
+     graphPaused_ = false;
+     graphControlPending_ = false;
++    if (KeepPausedSongLocked()) {
++        Wake();
++        return;
++    }
+     if (!endOfStreamDrainPending_ && !streamingProducerDrainPending_) {
+         RetireCaptureLocked(false);
+     }
+@@ -1208,6 +1537,7 @@ bool AudioCoreRuntime::BeforeNativeClientStop(void* client) noexcept {
+     while (GetTickCount64() < deadline) {
+         if (!UiEnabled() ||
+             boundConverter_.load(std::memory_order_acquire) != converter ||
++            leftGeneration_.load(std::memory_order_acquire) != 0 ||
+             DirectSelectionPending()) {
+             return false;
+         }
+@@ -1272,8 +1602,9 @@ void* AudioCoreRuntime::OnNativeClientStopped(void* client, HRESULT result) noex
+         // EOF arrives, OnStreamingProducerEndOfStream will seal at that point.
+         streamingProducerDrainPending_ = true;
+         streamingProducerDrainConverter_ = converter;
++        const bool dropped = DropLeftSongLocked();
+         Wake();
+-        return converter;
++        return dropped ? nullptr : converter;
+     }
+ 
+     // Non-streaming/local generations retain the bounded fallback. Explicit
+@@ -1560,6 +1891,7 @@ DWORD WINAPI AudioCoreRuntime::WorkerThunk(void* context) noexcept {
+ }
+ 
+ DWORD AudioCoreRuntime::WorkerMain() noexcept {
++    workerThreadId_.store(GetCurrentThreadId(), std::memory_order_release);
+     while (!workerStop_.load(std::memory_order_acquire)) {
+         if (wakeEvent_) WaitForSingleObject(wakeEvent_, 50);
+         if (workerStop_.load(std::memory_order_acquire)) break;
+@@ -1604,9 +1936,14 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
+                     registry_.RetireAll();
+                     continue;
+                 }
++            } else if (sealAwaitsItem_ && GetTickCount64() - sealedTick_ > kItemReportMs) {
++                AbandonEndOfStreamDrainLocked();
+             } else {
+                 (void)FinalizeEndOfStreamDrainLocked();
+             }
++            ReleaseAtBorderLocked();
++            coordinator_.StopAtBorder(ReleaseRequestedLocked());
++            if (!ReleaseRequestedLocked()) heldAtBorder_ = false;
+             TryBindPendingGraphLocked();
+             if (!graphBound_) {
+                 if (void* pendingLocal =
+@@ -1628,8 +1965,9 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
+                     }
+                 }
+             }
+-            if (resumePrebufferPending_) TryResumePausedSinkLocked();
++            if (resumePrebufferPending_ && !heldAtBorder_) TryResumePausedSinkLocked();
+             TryActivateLocked();
++            ReleasePausedEndpointLocked();
+             nativePumpBufferedFrames_.store(
+                 graphBound_ ? static_cast<std::uint64_t>(coordinator_.BufferedFrames()) : 0,
+                 std::memory_order_release);
+@@ -1672,11 +2010,14 @@ void AudioCoreRuntime::AdvanceEventEpochLocked() noexcept {
+ 
+ bool AudioCoreRuntime::EventCurrentLocked(const AudioCoreRuntimeEventSnapshot& event) const noexcept {
+     if (event.epoch != eventEpoch_) return false;
++    if (event.event == AudioCoreRuntimeEvent::Released && !coordinator_.EndpointReleased() &&
++        coordinator_.SinkState() != WasapiSinkState::Closed) return false;
+     if (event.event == AudioCoreRuntimeEvent::Bound || event.event == AudioCoreRuntimeEvent::Active) {
+         if (!UiEnabled() || !graphBound_ || event.converter != BoundConverter() ||
+             event.mediaGeneration != boundMediaGeneration_.load(std::memory_order_acquire)) return false;
+         if (event.event == AudioCoreRuntimeEvent::Active &&
+-            coordinator_.Phase() != AudioCoreGatePhase::Active) return false;
++            (coordinator_.Phase() != AudioCoreGatePhase::Active ||
++             coordinator_.EndpointReleased())) return false;
+     }
+     return event.event != AudioCoreRuntimeEvent::Disabled || !UiEnabled();
+ }
+@@ -1841,6 +2182,11 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
+             pendingGraphBind_ = {graphUnit_, graphConverter_, snapshot.registration.observationId,
+                                  snapshot.registrationId};
+             ArmPendingCaptureLocked(snapshot);
++            // Resumed in its last seconds, and here it is again.
++            if (tailResumedTick_ != 0 && endOfStreamDrainPending_ &&
++                GetTickCount64() - tailResumedTick_ <= kItemReportMs &&
++                itemChangeGeneration_ != boundMediaGeneration_.load(std::memory_order_acquire))
++                AbandonEndOfStreamDrainLocked();
+         }
+         return;
+     }
+@@ -1947,6 +2293,7 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
+     boundMediaGeneration_.store(generation, std::memory_order_release);
+     aqLedger_.SetConverterMediaGeneration(graphConverter_, generation);
+     graphBound_ = true;
++    ForgetBusyEndpointLocked();
+     if (!PromotePendingPcmLocked(graphConverter_)) {
+         const HRESULT error = E_OUTOFMEMORY;
+         Emit(AudioCoreRuntimeEvent::Faulted, error);
+@@ -2010,18 +2357,42 @@ void AudioCoreRuntime::TryResumePausedSinkLocked(bool requireFreshProducer) noex
+     if (!terminal &&
+         streamingEofCandidateConverter_.load(std::memory_order_acquire) !=
+             boundConverter_.load(std::memory_order_acquire) &&
+-        ((resumeProducerPending_ && tap_.Stats().acceptedFrames == resumeProducerFrames_) ||
++        (((resumeProducerPending_ || handoffDue_) &&
++          tap_.Stats().acceptedFrames == resumeProducerFrames_) ||
+          coordinator_.PendingSourceFrames() < reserve)) {
+         resumePrebufferPending_ = true;
+         return;
+     }
++    endpointReleaseRequestedUntil_ = 0;
++    if (coordinator_.EndpointReleased() &&
++        (GetCurrentThreadId() != workerThreadId_.load(std::memory_order_acquire) ||
++         GetTickCount64() < endpointRetryTick_)) {
++        // Opening a device takes tens of milliseconds, and it may be busy.
++        // Apple's own thread must not wait for either.
++        resumePrebufferPending_ = true;
++        if (endpointRetryTick_ == 0) Wake();
++        return;
++    }
++    const bool reopening = coordinator_.EndpointReleased();
++    if (handoffDue_) {
++        // Apple's rebuilt graph has a client of its own on the device.
++        if (!PrepareNativeHandoffLocked(nativeClient_.load(std::memory_order_acquire),
++                                        graphOutputUnit_)) return;
++        handoffDue_ = false;
++    }
++    const HRESULT resume = coordinator_.ResumeEndpoint();
++    if (resume == AUDCLNT_E_DEVICE_IN_USE && WaitForBusyEndpointLocked()) {
++        resumePrebufferPending_ = true;
++        return;
++    }
+     resumePrebufferPending_ = false;
+     resumeProducerPending_ = false;
+-    const HRESULT resume = coordinator_.ResumeEndpoint();
++    ForgetBusyEndpointLocked();
+     if (FAILED(resume)) {
+         Emit(AudioCoreRuntimeEvent::Faulted, resume);
+         RetireCaptureLocked(false);
+     } else {
++        if (reopening) Emit(AudioCoreRuntimeEvent::Active, S_OK);
+         if (nativeStartedAfterUserPause_ && playbackStateAvailable_ &&
+             observedPlaybackItem_ != 0 && observedPlaybackItem_ == pausedPlaybackItem_)
+             pausedPlaybackGeneration_ = 0;
+@@ -2029,24 +2400,11 @@ void AudioCoreRuntime::TryResumePausedSinkLocked(bool requireFreshProducer) noex
+     }
+ }
+ 
+-void AudioCoreRuntime::TryActivateLocked() noexcept {
+-    if (userPauseIntent_) return;
+-    if (seekFence_) {
+-        if (seekFenceReleaseTick_ == 0 || GetTickCount64() < seekFenceReleaseTick_) return;
+-        seekFence_ = false;
+-        seekFenceReleaseTick_ = 0;
+-        seekRebuild_ = {};
+-    }
+-    if (!UiEnabled() || !graphBound_ || !graphStarted_ || !nativeInitialized_ ||
+-        !nativeStarted_ || coordinator_.Phase() != AudioCoreGatePhase::Capturing ||
+-        coordinator_.BufferedFrames() < requiredPrebufferFrames_) {
+-        return;
+-    }
+-
+-    void* nativeClient = nativeClient_.load(std::memory_order_acquire);
+-    if (!nativeClient || !callbacks_.prepareNativeHandoff) return;
+-    void* nativeOutputUnit = graphOutputUnit_;
+-
++// The device-independent half of an activation: Apple keeps its scheduler and
++// loses the endpoint. Needed once per activation, however often the device has
++// to be tried.
++bool AudioCoreRuntime::PrepareNativeHandoffLocked(void* nativeClient,
++                                                  void* nativeOutputUnit) noexcept {
+     // Apple has already initialized and started its scheduler by the time the
+     // P0 queue reaches a complete device period. Historical handoffs could
+     // stop/reset that scheduler before v2 opened the endpoint; the current
+@@ -2077,7 +2435,7 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
+         Emit(AudioCoreRuntimeEvent::Faulted, graphHandoff);
+         RetireCaptureLocked(false);
+         registry_.RetireAll();
+-        return;
++        return false;
+     }
+     const HRESULT handoff = callbacks_.prepareNativeHandoff(callbacks_.context,
+                                                               nativeClient);
+@@ -2095,11 +2453,44 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
+         Emit(AudioCoreRuntimeEvent::Faulted, handoff);
+         RetireCaptureLocked(false);
+         registry_.RetireAll();
+-        return;
++        return false;
+     }
+     if (!callbacks_.nativeHandoffPreservesScheduling) nativeStarted_ = false;
++    return true;
++}
++
++void AudioCoreRuntime::TryActivateLocked() noexcept {
++    // Another player asked for the device: the pause is still on its way.
++    if (userPauseIntent_ || ReleaseRequestedLocked() ||
++        GetTickCount64() - endpointReleaseRequestedTick_ < kRequestRepeatMs) return;
++    if (seekFence_) {
++        if (seekFenceReleaseTick_ == 0 || GetTickCount64() < seekFenceReleaseTick_) return;
++        seekFence_ = false;
++        seekFenceReleaseTick_ = 0;
++        seekRebuild_ = {};
++    }
++    if (!UiEnabled() || !graphBound_ || !graphStarted_ || !nativeInitialized_ ||
++        !nativeStarted_ || coordinator_.Phase() != AudioCoreGatePhase::Capturing ||
++        coordinator_.BufferedFrames() < requiredPrebufferFrames_) {
++        return;
++    }
++
++    void* nativeClient = nativeClient_.load(std::memory_order_acquire);
++    if (!nativeClient || !callbacks_.prepareNativeHandoff) return;
++    void* nativeOutputUnit = graphOutputUnit_;
++
++    if (endpointBusySince_ != 0) {
++        if (GetTickCount64() < endpointRetryTick_) return;
++    } else if (!PrepareNativeHandoffLocked(nativeClient, nativeOutputUnit)) {
++        return;
++    }
+ 
+     const HRESULT open = coordinator_.OpenEndpoint();
++    if (open == AUDCLNT_E_DEVICE_IN_USE && callbacks_.nativeHandoffPreservesScheduling &&
++        WaitForBusyEndpointLocked()) {
++        return;
++    }
++    ForgetBusyEndpointLocked();
+     if (FAILED(open)) {
+         if (!callbacks_.nativeHandoffPreservesScheduling &&
+             callbacks_.resumeNativeAfterFailedHandoff) {
+@@ -2151,6 +2542,7 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
+     if (callbacks_.finalizeNativeHandoff) {
+         callbacks_.finalizeNativeHandoff(callbacks_.context, nativeClient);
+     }
++    activatedTick_ = GetTickCount64();
+     Emit(AudioCoreRuntimeEvent::Active, S_OK);
+ }
+ 
+@@ -2167,6 +2559,8 @@ HRESULT AudioCoreRuntime::FinalizeEndOfStreamDrainLocked(HRESULT drainResult) no
+     // A watchdog timeout ends this stream with its original error still logged
+     // by CloseExit. It leaves the selected successor eligible for handoff.
+     RetireCompletedCaptureLocked(drainedConverter);
++    // Binding a successor below replaces this report.
++    Emit(AudioCoreRuntimeEvent::Released, S_OK);
+ 
+     if (FAILED(drainResult)) {
+         // Close preserves the original sink error unless teardown itself fails.
+@@ -2235,6 +2629,8 @@ void AudioCoreRuntime::TryBindPendingGraphLocked() noexcept {
+ }
+ 
+ void AudioCoreRuntime::RetireCaptureLocked(bool keepGraph, bool keepPendingCapture) noexcept {
++    endpointPausedTick_ = 0;
++    ForgetBusyEndpointLocked();
+     resumePrebufferPending_ = false;
+     resumeProducerPending_ = false;
+     resumeProducerFrames_ = 0;
+@@ -2249,6 +2645,15 @@ void AudioCoreRuntime::RetireCaptureLocked(bool keepGraph, bool keepPendingCaptu
+     endOfStreamDrainPending_ = false;
+     endOfStreamDrainConverter_ = nullptr;
+     endOfStreamDrainUnit_ = nullptr;
++    finishedGeneration_ = 0;
++    leftGeneration_.store(0, std::memory_order_release);
++    sealAwaitsItem_ = false;
++    heldAtBorder_ = false;
++    tailResumedTick_ = 0;
++    endedLocalConverter_ = nullptr;
++    if (graphDown_) keepGraph = false;
++    graphDown_ = handoffDue_ = false;
++    activatedTick_ = 0;
+     pendingLocalSuccessor_ = nullptr;
+     pendingLocalRebindConverter_.store(nullptr, std::memory_order_release);
+     const bool hasCapture = graphBound_ ||
+@@ -2430,10 +2835,12 @@ void AudioCoreRuntime::OnAudioQueuePaused(void* aq, std::int64_t nowQpc,
+         if (graphBound_ &&
+             boundConverter_.load(std::memory_order_acquire) == converter &&
+             coordinator_.Phase() == AudioCoreGatePhase::Active &&
+-            coordinator_.SinkState() == WasapiSinkState::Running) {
++            (coordinator_.SinkState() == WasapiSinkState::Running || resumePrebufferPending_)) {
+             resumePrebufferPending_ = false;
+             resumeProducerPending_ = false;
+-            coordinator_.PauseEndpoint();
++            PauseEndpointLocked();
++        } else if (boundConverter_.load(std::memory_order_acquire) == converter) {
++            ForgetBusyEndpointLocked();
+         }
+     }
+     aqClockSync_.OnQueuePaused(aq, nowQpc, qpcFreq);
+diff --git a/mod/src/audio_v2/AudioCoreRuntime.h b/mod/src/audio_v2/AudioCoreRuntime.h
+index 1eb9471..1637efd 100644
+--- a/mod/src/audio_v2/AudioCoreRuntime.h
++++ b/mod/src/audio_v2/AudioCoreRuntime.h
+@@ -29,6 +29,8 @@ enum class AudioCoreRuntimeEvent : std::uint8_t {
+     Faulted,
+     Disabled,
+     Telemetry,
++    // Paused, and the device given back. Active follows when it is open again.
++    Released,
+ };
+ 
+ struct AudioCoreRuntimeEventSnapshot;
+@@ -164,6 +166,8 @@ public:
+     void SetHardwareBufferMilliseconds(std::uint32_t milliseconds) noexcept;
+     void SetAllowResampling(bool enabled) noexcept;
+     void SetOutputOverrides(audio::OutputOverrides overrides) noexcept;
++    // How long a paused song keeps the device to itself; 0 keeps it throughout.
++    void SetPauseReleaseMilliseconds(std::uint32_t milliseconds) noexcept;
+     bool UiEnabled() const noexcept { return uiEnabled_.load(std::memory_order_acquire); }
+ 
+     // UI transport intents are control-plane only. They gate when the exact
+@@ -177,6 +181,10 @@ public:
+     void OnTransportSkip(std::uint64_t epoch = 0) noexcept;
+     void OnTransportSeekBegin(std::uint64_t epoch) noexcept;
+     void OnTransportSeekCommit(std::uint64_t epoch) noexcept;
++    // Another player wants the device while Apple Music is paused. It may ask
++    // just before or just after the pause arrives here. A playing song keeps
++    // the device.
++    void OnTransportReleaseEndpoint() noexcept;
+ 
+     void OnConverterCreated(void* converter, const ApplePcmFormatView& source,
+                             const ApplePcmFormatView& destination,
+@@ -186,7 +194,11 @@ public:
+                                     std::uint32_t sampleRate,
+                                     std::uint32_t channels) noexcept;
+     void OnConverterReset(void* converter, bool forceTimelineRetire = false) noexcept;
+-    bool OnLocalEndOfStream(void* converter) noexcept;
++    // sourceEnded: the input of the converter has reported its end. A song that
++    // is left earlier is reset in the same way.
++    bool OnLocalEndOfStream(void* converter, bool sourceEnded = true) noexcept;
++    // Said just before a new graph is announced.
++    void OnLocalSourceEnded(void* converter) noexcept;
+     void SetPendingLocalSuccessor(void* converter) noexcept;
+     void RequestLocalSuccessorBind(void* converter) noexcept;
+     void OnConverterDisposed(void* converter) noexcept;
+@@ -337,6 +349,23 @@ private:
+     };
+     void TryBindGraphLocked() noexcept;
+     void TryActivateLocked() noexcept;
++    bool KeepPausedSongLocked() noexcept;
++    bool PrepareNativeHandoffLocked(void* nativeClient, void* nativeOutputUnit) noexcept;
++    bool ReleaseRequestedLocked() const noexcept;
++    void SealFinishedSongLocked() noexcept;
++    bool StopsAtBorderLocked() const noexcept;
++    void ReleaseAtBorderLocked() noexcept;
++    bool LetsEndPlayLocked() const noexcept;
++    bool MoreLeftThanLocked(std::uint64_t milliseconds) const noexcept;
++    void AbandonEndOfStreamDrainLocked() noexcept;
++    bool RestUnwantedLocked() const noexcept;
++    void DropPausedRestLocked() noexcept;
++    void SealReplacedSongLocked(void* successor) noexcept;
++    bool DropLeftSongLocked() noexcept;
++    void PauseEndpointLocked() noexcept;
++    void ReleasePausedEndpointLocked() noexcept;
++    bool WaitForBusyEndpointLocked() noexcept;
++    void ForgetBusyEndpointLocked() noexcept;
+     void TryResumePausedSinkLocked(bool requireFreshProducer = false) noexcept;
+     void ExtendSeekQuietPeriodLocked() noexcept;
+     bool DirectSelectionPending() const noexcept;
+@@ -359,8 +388,10 @@ private:
+     std::atomic<std::uint32_t> hardwareBufferMs_{20};
+     std::atomic<bool> allowResampling_{};
+     std::atomic<audio::OutputOverrides> outputOverrides_{};
++    std::atomic<std::uint32_t> pauseReleaseMs_{2000};
+     HANDLE wakeEvent_{};
+     HANDLE workerThread_{};
++    std::atomic<DWORD> workerThreadId_{};
+ 
+     mutable std::mutex controlMutex_;
+     mutable std::mutex pendingEventMutex_;
+@@ -401,6 +432,8 @@ private:
+     std::uint32_t graphSourceBits_{};
+     std::uint64_t graphObservationId_{};
+     bool graphStarted_{};
++    bool graphDown_{};      // taken down in a pause, its song stays bound
++    bool handoffDue_{};     // the graph after that has not given up the device yet
+     bool graphPaused_{};
+     bool graphControlPending_{};
+     bool userPauseIntent_{};
+@@ -408,10 +441,33 @@ private:
+     bool resumeProducerPending_{};
+     std::uint64_t resumeProducerFrames_{};
+     bool nativeStartedAfterUserPause_{};
++    ULONGLONG endpointPausedTick_{};
++    ULONGLONG endpointReleaseRequestedUntil_{};
++    ULONGLONG endpointReleaseRequestedTick_{};
++    // Set while another program holds the device a song is about to use.
++    ULONGLONG endpointBusySince_{};
++    ULONGLONG endpointRetryTick_{};
+     std::uint64_t latestPlaybackStateRevision_{};
+     bool playbackStateAvailable_{};
+     bool observedPlaybackPlaying_{};
+     std::uint64_t observedPlaybackItem_{}, pausedPlaybackItem_{}, pausedPlaybackGeneration_{};
++    // The generation whose song was decoded to its end when Apple moved on.
++    std::uint64_t finishedGeneration_{};
++    bool heldAtBorder_{};
++    // The one Apple left with seconds still decoded ahead, and for how long
++    // the stop that belongs to it is waited for.
++    std::atomic<std::uint64_t> leftGeneration_{};
++    ULONGLONG leftSongUntil_{};
++    // When the current end was sealed, and whether its source had ended.
++    ULONGLONG sealedTick_{};
++    bool sealedAtEnd_{true};
++    // Sealed for a new graph: only another item makes that the next song.
++    bool sealAwaitsItem_{};
++    ULONGLONG tailResumedTick_{};
++    ULONGLONG itemChangeTick_{};
++    std::uint64_t itemChangeGeneration_{};
++    void* endedLocalConverter_{};
++    ULONGLONG activatedTick_{};
+     bool seekFence_{};
+     std::uint64_t latestSeekEpoch_{};
+     ULONGLONG seekFenceReleaseTick_{};
+diff --git a/mod/src/audio_v2/AudioQueueTimeline.h b/mod/src/audio_v2/AudioQueueTimeline.h
+index d7e74b9..c15db24 100644
+--- a/mod/src/audio_v2/AudioQueueTimeline.h
++++ b/mod/src/audio_v2/AudioQueueTimeline.h
+@@ -717,9 +717,11 @@ public:
+                 aqGen != 0 && snap.mediaGeneration == aqGen &&
+                 st.matchedGeneration == aqGen &&
+                 (snap.running || snap.paused);
+-            if (sinkRunningForAq || shortPausePreservedForAq) {
++            //   - A sink that gave its device back during the pause keeps the
++            //     timeline but opens again: the pending lag is a cold start's.
++            if ((sinkRunningForAq || shortPausePreservedForAq) && !snap.released) {
+                 targetQdtl = 0u;
+-            } else if (!st.resumedFromPause) {
++            } else if (!st.resumedFromPause || (shortPausePreservedForAq && snap.released)) {
+                 const double estSec = std::clamp(coldStartLatencyEmaSec_, 0.022, 0.200);
+                 targetQdtl = static_cast<std::uint32_t>(std::llround(estSec * st.deviceSampleRate));
+             }
+diff --git a/mod/src/audio_v2/PcmQueue.h b/mod/src/audio_v2/PcmQueue.h
+index 1ef5286..4d1f023 100644
+--- a/mod/src/audio_v2/PcmQueue.h
++++ b/mod/src/audio_v2/PcmQueue.h
+@@ -36,6 +36,7 @@ public:
+             const auto count = remaining > kMaxBlockFrames ? kMaxBlockFrames : remaining;
+             const bool first = offset == 0;
+             const bool last = count == remaining;
++            if (discontinuity && first) borders_.fetch_add(1, std::memory_order_release);
+             if (!queue_.try_emplace(format, mediaGeneration, sequence++, firstFrame + offset,
+                                     count, discontinuity && first, endOfStream && last,
+                                     interleaved + static_cast<std::size_t>(offset) * kSupportedChannels)) {
+@@ -71,6 +72,7 @@ public:
+             const auto count = remaining > kMaxBlockFrames ? kMaxBlockFrames : remaining;
+             const bool first = offset == 0;
+             const bool last = count == remaining;
++            if (discontinuity && first) borders_.fetch_add(1, std::memory_order_release);
+             if (!queue_.try_emplace(format, mediaGeneration, sequence++, firstFrame + offset,
+                                     count, discontinuity && first, endOfStream && last,
+                                     left + offset, right + offset)) {
+@@ -96,6 +98,10 @@ public:
+             queue_.pop();
+         }
+     }
++    // Where one song goes on into the next one without a new decoder. The
++    // consumer reports the first frame behind such a border when it reads it.
++    bool HasBorder() const noexcept { return borders_.load(std::memory_order_acquire) > 0; }
++    void PassBorder() noexcept { borders_.fetch_sub(1, std::memory_order_acq_rel); }
+     // Producer-side terminal seal. No sample is added or modified: this only
+     // declares that the frames already queued are the final frames of the
+     // current media item. The consumer may therefore legally submit a short
+@@ -111,6 +117,7 @@ public:
+     // the coordinator before calling this method.
+     void Clear() noexcept {
+         while (queue_.front()) Pop();
++        borders_.store(0, std::memory_order_release);
+         endOfStreamSealed_.store(false, std::memory_order_release);
+     }
+     std::size_t Size() const noexcept { return queue_.size(); }
+@@ -125,6 +132,7 @@ public:
+ private:
+     rigtorp::SPSCQueue<PcmBlock> queue_;
+     std::atomic<std::size_t> queuedFrames_{};
++    std::atomic<int> borders_{};
+     std::atomic<bool> endOfStreamSealed_{};
+ };
+ 
+diff --git a/mod/src/audio_v2/QueuedPcmSource.h b/mod/src/audio_v2/QueuedPcmSource.h
+index 9474746..94d333e 100644
+--- a/mod/src/audio_v2/QueuedPcmSource.h
++++ b/mod/src/audio_v2/QueuedPcmSource.h
+@@ -6,6 +6,7 @@
+ #include "LocalFloatIntegerizer.h"
+ #include "PcmQueue.h"
+ 
++#include <atomic>
+ #include <cstdint>
+ 
+ namespace ammod::audio_v2 {
+@@ -82,6 +83,12 @@ public:
+ 
+     const QueuedPcmSourceStats& Stats() const noexcept { return stats_; }
+ 
++    // While set, the stream ends where one song goes on into the next one. The
++    // next song stays in the queue and follows once it is cleared.
++    void StopAtBorder(bool stop) noexcept {
++        stopAtBorder_.store(stop, std::memory_order_release);
++    }
++
+ private:
+     HRESULT FillInternal(std::int32_t* destination, std::uint32_t capacityFrames,
+                          std::uint32_t& writtenFrames, bool& endOfStream,
+@@ -112,9 +119,15 @@ private:
+             if (!ValidateBlock(*block)) {
+                 return E_FAIL;
+             }
++            if (!firstBlock_ && blockOffsetFrames_ == 0 && block->discontinuity &&
++                stopAtBorder_.load(std::memory_order_acquire)) {
++                endOfStream = true;
++                return S_OK;
++            }
+             if (stopAtDiscontinuity && blockOffsetFrames_ == 0 && block->discontinuity) {
+                 return S_FALSE;
+             }
++            if (blockOffsetFrames_ == 0 && block->discontinuity) queue_.PassBorder();
+ 
+             const std::uint32_t available = block->frames - blockOffsetFrames_;
+             if (available == 0) {
+@@ -219,6 +232,7 @@ private:
+     std::uint32_t blockOffsetFrames_{};
+     bool firstBlock_{true};
+     bool ended_{};
++    std::atomic<bool> stopAtBorder_{};
+     QueuedPcmSourceStats stats_{};
+ };
+ 
+diff --git a/mod/src/audio_v2/WasapiClockSnapshot.h b/mod/src/audio_v2/WasapiClockSnapshot.h
+index f521c71..829b1e1 100644
+--- a/mod/src/audio_v2/WasapiClockSnapshot.h
++++ b/mod/src/audio_v2/WasapiClockSnapshot.h
+@@ -26,6 +26,8 @@ struct WasapiClockSnapshot final {
+     std::int64_t qpcFrequency{};
+     bool running{};
+     bool paused{};
++    // Paused with the endpoint given back; the next start has to open it again.
++    bool released{};
+     bool positionValid{};
+     bool opening{};
+ };
+diff --git a/mod/src/audio_v2/WasapiExclusiveSink.cpp b/mod/src/audio_v2/WasapiExclusiveSink.cpp
+index 3374bc0..b811f16 100644
+--- a/mod/src/audio_v2/WasapiExclusiveSink.cpp
++++ b/mod/src/audio_v2/WasapiExclusiveSink.cpp
+@@ -230,16 +230,35 @@ HRESULT WasapiExclusiveSink::InitializeClient() noexcept {
+     } catch (const std::bad_alloc&) {
+         return finish(E_OUTOFMEMORY);
+     }
++    hr = PrepareClient();
++    if (FAILED(hr)) return finish(hr);
++    try {
++        // Measured on a USB converter with 20 ms packets: three packets and a
++        // bit, that is both buffers, the reported latency and one millisecond.
++        keptPackets_ = 3u + (std::min<std::size_t>(streamLatencyFrames_, config_.format.sampleRate) +
++                             bufferFrames_ - 1u) / bufferFrames_;
++        submittedImage_.assign(keptPackets_ * bufferFrames_ * waveFormat_.Format.nBlockAlign, 0);
++        submittedImageSlot_ = 0;
++    } catch (const std::bad_alloc&) {
++        return finish(E_OUTOFMEMORY);
++    }
++    ResetClockTimeline();
++    return finish(S_OK);
++}
+ 
++// Events, services, clock and drain bounds of a freshly initialized client.
++// Shared by the first open and by the reopening after a release; the media
++// timeline is left to the caller.
++HRESULT WasapiExclusiveSink::PrepareClient() noexcept {
+     shutdownEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+-    if (!shutdownEvent_) return finish(HRESULT_FROM_WIN32(GetLastError()));
++    if (!shutdownEvent_) return HRESULT_FROM_WIN32(GetLastError());
+     audioEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+-    if (!audioEvent_) return finish(HRESULT_FROM_WIN32(GetLastError()));
+-    hr = client_->SetEventHandle(audioEvent_);
+-    if (FAILED(hr)) return finish(hr);
++    if (!audioEvent_) return HRESULT_FROM_WIN32(GetLastError());
++    HRESULT hr = client_->SetEventHandle(audioEvent_);
++    if (FAILED(hr)) return hr;
+     hr = client_->GetService(__uuidof(IAudioRenderClient),
+                             reinterpret_cast<void**>(&render_));
+-    if (FAILED(hr)) return finish(hr);
++    if (FAILED(hr)) return hr;
+     // Every output format uses the device-clock drain contract. Without the
+     // clock, native (bit-perfect) output declared end of stream complete the
+     // moment the terminal buffer was submitted, and the Stop/Reset that
+@@ -248,15 +267,14 @@ HRESULT WasapiExclusiveSink::InitializeClient() noexcept {
+     // The staging/conversion path proved the clock-based drain and the
+     // preserved-buffer pause; the native path now shares them.
+     hr = client_->GetService(__uuidof(IAudioClock), reinterpret_cast<void**>(&clock_));
+-    if (FAILED(hr)) return finish(hr);
++    if (FAILED(hr)) return hr;
+     UINT64 frequency{};
+     hr = clock_->GetFrequency(&frequency);
+-    if (FAILED(hr) || frequency == 0) return finish(FAILED(hr) ? hr : E_UNEXPECTED);
++    if (FAILED(hr) || frequency == 0) return FAILED(hr) ? hr : E_UNEXPECTED;
+     clockFrequency_.store(frequency, std::memory_order_relaxed);
+-    ResetClockTimeline();
+     REFERENCE_TIME latency{};
+     hr = client_->GetStreamLatency(&latency);
+-    if (FAILED(hr) || latency < 0) return finish(FAILED(hr) ? hr : E_UNEXPECTED);
++    if (FAILED(hr) || latency < 0) return FAILED(hr) ? hr : E_UNEXPECTED;
+     // Exclusive event-driven WASAPI has two equal ping-pong buffers.
+     // This bound is used only for the watchdog and a conservative timeline
+     // reanchor after an observed underrun. Normal EOS compares the device
+@@ -272,9 +290,9 @@ HRESULT WasapiExclusiveSink::InitializeClient() noexcept {
+     const auto frames = std::uint64_t{2} * bufferFrames_ + latencyFrames;
+     const auto limit = std::numeric_limits<std::uint64_t>::max();
+     if (frequency % rate != 0 && frames > (limit - rate + 1) / (frequency % rate))
+-        return finish(E_INVALIDARG);
++        return E_INVALIDARG;
+     const auto remainder = (frequency % rate * frames + rate - 1) / rate;
+-    if (frequency / rate > (limit - remainder) / frames) return finish(E_INVALIDARG);
++    if (frequency / rate > (limit - remainder) / frames) return E_INVALIDARG;
+     drainClockTicks_ = frequency / rate * frames + remainder;
+     drainMaxWaitMs_ = 2000u + frames / rate * 1000u +
+         (frames % rate * 1000u + rate - 1) / rate;
+@@ -285,7 +303,7 @@ HRESULT WasapiExclusiveSink::InitializeClient() noexcept {
+     // forever in the Running state.
+     const auto periodMs = (std::uint64_t{bufferFrames_} * 1000u + rate - 1) / rate;
+     renderWatchdogMs_ = static_cast<DWORD>(std::clamp<std::uint64_t>(periodMs * 4u, 100u, 1000u));
+-    return finish(S_OK);
++    return S_OK;
+ }
+ 
+ HRESULT WasapiExclusiveSink::Start(IIntegerPcmSource& source) noexcept {
+@@ -294,6 +312,10 @@ HRESULT WasapiExclusiveSink::Start(IIntegerPcmSource& source) noexcept {
+         NotifyLifecycle(WasapiSinkLifecycleEvent::StartExit, result);
+         return result;
+     };
++    if (state_.load(std::memory_order_acquire) == WasapiSinkState::Open && Released()) {
++        const HRESULT reopen = ReopenReleased();
++        if (FAILED(reopen)) return finish(reopen);
++    }
+     if (state_.load(std::memory_order_acquire) != WasapiSinkState::Open || !client_ || !render_) {
+         return finish(E_UNEXPECTED);
+     }
+@@ -307,7 +329,10 @@ HRESULT WasapiExclusiveSink::Start(IIntegerPcmSource& source) noexcept {
+     stopRequested_.store(false, std::memory_order_release);
+     drainWaitStartedTick_ = 0;
+     drainElapsedMs_.store(0, std::memory_order_relaxed);
++    drainSilencePackets_ = 0;
+     if (!pausedWithBuffer_) {
++        // After a release this primes with the replayed frames, and an end of
++        // stream that had been submitted is submitted again behind them.
+         waitingForSource_.store(false, std::memory_order_release);
+         endOfStreamSubmitted_.store(false, std::memory_order_release);
+         endOfStreamComplete_.store(false, std::memory_order_release);
+@@ -386,7 +411,8 @@ HRESULT WasapiExclusiveSink::Start(IIntegerPcmSource& source) noexcept {
+ 
+ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+     if (!source_) return E_UNEXPECTED;
+-    HRESULT prepared = source_->Prepare(bufferFrames_);
++    const bool replaying = replayOffset_ < replay_.size();
++    HRESULT prepared = replaying ? S_OK : source_->Prepare(bufferFrames_);
+     if (prepared == kAudioSourceWouldBlock) {
+         // Publish the waiting state before the second availability check. A
+         // producer that races the first check will either be observed here or
+@@ -465,21 +491,31 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+     bool endOfStream = false;
+     const bool silencePrime = silencePrimePending_;
+     DWORD flags = 0;
++    // The packet is built in memory that stays readable and copied to the
++    // device at the end; endpoint memory must not be read back.
++    const auto packetBytes = static_cast<std::size_t>(bufferFrames_) *
++                             waveFormat_.Format.nBlockAlign;
++    BYTE* const image = submittedImage_.data() + submittedImageSlot_ * packetBytes;
+     const bool directInteger32 = config_.format.containerBits == 32 &&
+         config_.format.encoding == PcmEncoding::SignedInteger;
+     auto* canonical = directInteger32
+-        ? reinterpret_cast<std::int32_t*>(data) : canonicalBuffer_.data();
++        ? reinterpret_cast<std::int32_t*>(image) : canonicalBuffer_.data();
+     if (silencePrime) {
+-        std::memset(data, 0, static_cast<std::size_t>(bufferFrames_) *
+-                             waveFormat_.Format.nBlockAlign);
++        std::memset(image, 0, packetBytes);
+         written = bufferFrames_;
+         flags = AUDCLNT_BUFFERFLAGS_SILENT;
++    } else if (replaying) {
++        std::memcpy(image, replay_.data() + replayOffset_, packetBytes);
++        replayOffset_ += packetBytes;
++        written = bufferFrames_;
++        endOfStream = replayOffset_ >= replay_.size() && replayEndsStream_;
+     } else {
+         hr = source_->Fill(canonical, bufferFrames_, written, endOfStream);
+     }
+-    if (!silencePrime && SUCCEEDED(hr) && written <= bufferFrames_ && !directInteger32) {
++    if (!silencePrime && !replaying && SUCCEEDED(hr) && written <= bufferFrames_ &&
++        !directInteger32) {
+         const auto sampleCount = static_cast<std::size_t>(written) * config_.format.channels;
+-        if (!PackEndpointPcm32(canonical, data, sampleCount, config_.format)) {
++        if (!PackEndpointPcm32(canonical, image, sampleCount, config_.format)) {
+             hr = E_INVALIDARG;
+         }
+     }
+@@ -491,7 +527,7 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+         if (SUCCEEDED(hr) && written <= bufferFrames_ && endOfStream && written < bufferFrames_) {
+             const auto remainder = static_cast<std::size_t>(bufferFrames_ - written) *
+                                    waveFormat_.Format.nBlockAlign;
+-            std::memset(data + static_cast<std::size_t>(written) * waveFormat_.Format.nBlockAlign,
++            std::memset(image + static_cast<std::size_t>(written) * waveFormat_.Format.nBlockAlign,
+                         0, remainder);
+             controlledSilenceFrames_.fetch_add(bufferFrames_ - written, std::memory_order_relaxed);
+             written = bufferFrames_;
+@@ -509,6 +545,8 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+         }
+     }
+ 
++    std::memcpy(data, image, packetBytes);
++    submittedImageSlot_ = (submittedImageSlot_ + 1u) % keptPackets_;
+     hr = render_->ReleaseBuffer(bufferFrames_, flags);
+     if (FAILED(hr)) {
+         releaseBufferFailures_.fetch_add(1, std::memory_order_relaxed);
+@@ -575,6 +613,20 @@ HRESULT WasapiExclusiveSink::CheckEndOfStreamDrain() noexcept {
+     return S_OK;
+ }
+ 
++// Some devices only play on while both endpoint buffers are filled: with a
++// single last packet, or after a pause during the drain, their clock stops
++// short of the end. A few silent packets carry the media out. They are neither
++// source frames nor part of the target.
++void WasapiExclusiveSink::SubmitDrainSilence() noexcept {
++    if (drainSilencePackets_ >= keptPackets_ + 1u || !render_) return;
++    BYTE* data{};
++    if (FAILED(render_->GetBuffer(bufferFrames_, &data)) || !data) return;
++    std::memset(data, 0, static_cast<std::size_t>(bufferFrames_) * waveFormat_.Format.nBlockAlign);
++    if (FAILED(render_->ReleaseBuffer(bufferFrames_, AUDCLNT_BUFFERFLAGS_SILENT))) return;
++    ++drainSilencePackets_;
++    controlledSilenceFrames_.fetch_add(bufferFrames_, std::memory_order_relaxed);
++}
++
+ HRESULT WasapiExclusiveSink::ReadClockPosition(std::uint64_t& position) noexcept {
+     if (!clock_) return E_UNEXPECTED;
+     // A driver may reset the device clock at IAudioClient::Start. Positions
+@@ -635,7 +687,7 @@ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool o
+     snap.bufferFrames = bufferFrames_;
+     snap.streamLatencyFrames = streamLatencyFrames_;
+     snap.clockFrequency = clockFrequency_.load(std::memory_order_relaxed);
+-    snap.positionTicks = clockPosition_.load(std::memory_order_relaxed);
++    snap.positionTicks = clockBaseTicks_ + clockPosition_.load(std::memory_order_relaxed);
+     snap.clockGapTicks = clockGapTicks_;
+     snap.silencePrimeFrames = leadingSilenceFrames_.load(std::memory_order_relaxed);
+     snap.submittedFrames = submittedFrames_.load(std::memory_order_relaxed);
+@@ -644,6 +696,7 @@ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool o
+     snap.qpcFrequency = qpcFrequency_;
+     snap.running = running;
+     snap.paused = paused;
++    snap.released = Released();
+     snap.positionValid = clockPositionValid_;
+     snap.opening = opening;
+     config_.clockFeed->Publish(snap);
+@@ -671,6 +724,7 @@ void WasapiExclusiveSink::ResetClockTimeline() noexcept {
+     leadingSilenceFrames_.store(0, std::memory_order_release);
+     clockSubmittedFrames_ = 0;
+     clockGapTicks_ = 0;
++    clockBaseTicks_ = 0;
+     clockStartQpc_ = 0;
+     clockPositionQpc_ = 0;
+     clockPositionValid_ = false;
+@@ -719,8 +773,9 @@ DWORD WasapiExclusiveSink::RenderThreadMain() noexcept {
+                 break;
+             }
+             if (draining) {
+-                // No more GetBuffer/Fill after the terminal buffer. The timeout
++                // No more source reads after the terminal buffer. The timeout
+                 // only schedules a clock read; wall time never proves drain.
++                if (wait == WAIT_OBJECT_0 + 1) SubmitDrainSilence();
+                 threadFailure = CheckEndOfStreamDrain();
+                 if (FAILED(threadFailure) || EndOfStreamComplete()) break;
+                 continue;
+@@ -849,6 +904,124 @@ void WasapiExclusiveSink::Pause() noexcept {
+     StopInternal(clock_ != nullptr);
+ }
+ 
++bool WasapiExclusiveSink::ReleaseWhilePaused() noexcept {
++    if (state_.load(std::memory_order_acquire) != WasapiSinkState::Open ||
++        !pausedWithBuffer_ || renderThread_ || !client_ || !clock_) return false;
++    const auto rate = config_.format.sampleRate;
++    const auto frequency = clockFrequency_.load(std::memory_order_relaxed);
++    const std::size_t block = waveFormat_.Format.nBlockAlign;
++    const auto packetBytes = static_cast<std::size_t>(bufferFrames_) * block;
++    if (!rate || !frequency || !packetBytes ||
++        submittedImage_.size() != keptPackets_ * packetBytes) return false;
++
++    // What the device had accepted and not yet played. A stream that was never
++    // started has played nothing.
++    std::uint64_t position{};
++    if (clockStartGeneration_.load(std::memory_order_acquire) != 0 &&
++        FAILED(ReadClockPosition(position))) return false;
++    const auto media = position > clockGapTicks_ ? position - clockGapTicks_ : 0u;
++    const auto played = std::min(clockSubmittedFrames_,
++        media / frequency * rate + (media % frequency * rate + frequency / 2u) / frequency);
++    const auto inside = submittedFrames_.load(std::memory_order_acquire) == 0
++        ? 0u : std::min<std::uint64_t>(clockSubmittedFrames_, keptPackets_ * bufferFrames_);
++    const auto unplayed = static_cast<std::size_t>(
++        std::min<std::uint64_t>(clockSubmittedFrames_ - played, inside));
++
++    // One silent packet lets the converter settle on the new stream, as after
++    // any other reopening. The padding makes the packets come out whole.
++    const auto packets = (unplayed + bufferFrames_ - 1u) / bufferFrames_ + 1u;
++    const auto silence = packets * bufferFrames_ - unplayed;
++    try {
++        // Frames of an earlier replay that never reached the device follow.
++        const auto rest = replay_.size() - std::min(replayOffset_, replay_.size());
++        std::vector<BYTE> replay(packets * packetBytes + rest, 0);
++        // The slot that would be written next holds the oldest packet.
++        std::vector<BYTE> accepted(submittedImage_.size());
++        const auto older = submittedImage_.size() - submittedImageSlot_ * packetBytes;
++        std::memcpy(accepted.data(), submittedImage_.data() + submittedImageSlot_ * packetBytes, older);
++        std::memcpy(accepted.data() + older, submittedImage_.data(), submittedImage_.size() - older);
++        std::memcpy(replay.data() + silence * block,
++                    accepted.data() + accepted.size() - unplayed * block, unplayed * block);
++        if (rest) std::memcpy(replay.data() + packets * packetBytes, replay_.data() + replayOffset_, rest);
++        replay_ = std::move(replay);
++    } catch (const std::bad_alloc&) {
++        return false;
++    }
++    replayOffset_ = 0;
++    // An end that has been heard is behind the listener.
++    replayEndsStream_ = replayEndsStream_ ||
++        (endOfStreamSubmitted_.load(std::memory_order_acquire) &&
++         !endOfStreamComplete_.load(std::memory_order_acquire));
++
++    // The media timeline goes on where the listener is: the unplayed frames
++    // count again when they are submitted again, the silence never counts as
++    // media. The next client starts its own count, exactly like a new stream:
++    // its clock need not match this one to the last frame, and a clock that
++    // stops with the last packet would never reach an end carried over.
++    std::uint64_t heard{};
++    if (!FramesToClockTicks(clockSubmittedFrames_ - unplayed, heard)) return false;
++    clockBaseTicks_ += heard;
++    clockSubmittedFrames_ = 0;
++    clockGapTicks_ = 0;
++    clockTarget_.store(0, std::memory_order_release);
++    clockPosition_.store(0, std::memory_order_relaxed);
++    clockStartGeneration_.store(0, std::memory_order_release);
++    clockSeenStartGeneration_ = 0;
++    drainPositionValid_ = false;
++    replaySilenceFrames_ = silence;
++
++    NotifyLifecycle(WasapiSinkLifecycleEvent::CloseEnter, S_OK);
++    ReleaseClient();
++    pausedWithBuffer_ = false;
++    released_.store(true, std::memory_order_release);
++    PublishClockSnapshot(false, true, false);
++    NotifyLifecycle(WasapiSinkLifecycleEvent::CloseExit, S_OK);
++    return true;
++}
++
++HRESULT WasapiExclusiveSink::ReopenReleased() noexcept {
++    NotifyLifecycle(WasapiSinkLifecycleEvent::OpenEnter, S_OK);
++    // The same declaration and packet size as before: the source, a running
++    // conversion and the replayed frames are laid out for them.
++    const auto frames = bufferFrames_;
++    const auto frequency = clockFrequency_.load(std::memory_order_relaxed);
++    const auto period = PeriodForFrames(frames, config_.format.sampleRate);
++    HRESULT hr = ActivateClient();
++    if (SUCCEEDED(hr)) {
++        NotifyLifecycle(WasapiSinkLifecycleEvent::InitializeEnter, S_OK);
++        hr = client_->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,
++            AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST,
++            period, period, &waveFormat_.Format, nullptr);
++        UINT32 actual{};
++        if (SUCCEEDED(hr)) hr = client_->GetBufferSize(&actual);
++        if (SUCCEEDED(hr) && actual != frames) hr = AUDCLNT_E_BUFFER_SIZE_ERROR;
++        if (SUCCEEDED(hr)) hr = PrepareClient();
++        if (SUCCEEDED(hr) && clockFrequency_.load(std::memory_order_relaxed) != frequency)
++            hr = E_UNEXPECTED;
++        NotifyLifecycle(WasapiSinkLifecycleEvent::InitializeExit, hr);
++    }
++    if (FAILED(hr)) {
++        ReleaseClient();
++        clockFrequency_.store(frequency, std::memory_order_relaxed);
++        // Someone else playing is not an error of this stream.
++        if (hr != AUDCLNT_E_DEVICE_IN_USE) {
++            RecordError(hr);
++            state_.store(WasapiSinkState::Faulted, std::memory_order_release);
++        }
++        NotifyLifecycle(WasapiSinkLifecycleEvent::OpenExit, hr);
++        return hr;
++    }
++    leadingSilenceFrames_.fetch_add(replaySilenceFrames_, std::memory_order_relaxed);
++    controlledSilenceFrames_.fetch_add(replaySilenceFrames_, std::memory_order_relaxed);
++    replaySilenceFrames_ = 0;
++    LARGE_INTEGER reopened{};
++    QueryPerformanceCounter(&reopened);
++    clockPositionQpc_ = reopened.QuadPart;
++    released_.store(false, std::memory_order_release);
++    NotifyLifecycle(WasapiSinkLifecycleEvent::OpenExit, S_OK);
++    return S_OK;
++}
++
+ void WasapiExclusiveSink::Stop() noexcept {
+     StopInternal(false);
+ }
+@@ -937,16 +1110,8 @@ void WasapiExclusiveSink::SetResumeBlocked(bool blocked) noexcept {
+     if (!blocked && config_.sourceReadyEvent) SetEvent(config_.sourceReadyEvent);
+ }
+ 
+-void WasapiExclusiveSink::ReleaseInterfaces() noexcept {
++void WasapiExclusiveSink::ReleaseClient() noexcept {
+     Release(clock_);
+-    ResetClockTimeline();
+-    clockFrequency_.store(0, std::memory_order_relaxed);
+-    drainClockTicks_ = 0;
+-    drainMaxWaitMs_ = 0;
+-    drainStartPosition_ = 0;
+-    drainWaitStartedTick_ = 0;
+-    drainPositionValid_ = false;
+-    pausedWithBuffer_ = false;
+     Release(render_);
+     Release(client_);
+     if (shutdownEvent_) {
+@@ -957,10 +1122,28 @@ void WasapiExclusiveSink::ReleaseInterfaces() noexcept {
+         CloseHandle(audioEvent_);
+         audioEvent_ = nullptr;
+     }
++}
++
++void WasapiExclusiveSink::ReleaseInterfaces() noexcept {
++    ReleaseClient();
++    ResetClockTimeline();
++    clockFrequency_.store(0, std::memory_order_relaxed);
++    drainClockTicks_ = 0;
++    drainMaxWaitMs_ = 0;
++    drainStartPosition_ = 0;
++    drainWaitStartedTick_ = 0;
++    drainPositionValid_ = false;
++    pausedWithBuffer_ = false;
++    released_.store(false, std::memory_order_release);
++    replay_.clear();
++    replayOffset_ = 0;
++    replayEndsStream_ = false;
++    replaySilenceFrames_ = 0;
+     Release(device_);
+     Release(enumerator_);
+     std::fill(canonicalBuffer_.begin(), canonicalBuffer_.end(), 0);
+     canonicalBuffer_.clear();
++    submittedImage_.clear();
+     bufferFrames_ = 0;
+ }
+ 
+diff --git a/mod/src/audio_v2/WasapiExclusiveSink.h b/mod/src/audio_v2/WasapiExclusiveSink.h
+index dcefcd2..77eeac3 100644
+--- a/mod/src/audio_v2/WasapiExclusiveSink.h
++++ b/mod/src/audio_v2/WasapiExclusiveSink.h
+@@ -99,6 +99,14 @@ public:
+     HRESULT Open(const WasapiSinkConfig& config) noexcept;
+     HRESULT Start(IIntegerPcmSource& source) noexcept;
+     void Pause() noexcept;
++    // Gives the physical endpoint back while paused, without ending the
++    // stream: source, format and media timeline stay, and the frames the
++    // device had accepted but not yet played are kept. State() remains Open;
++    // the next Start opens the endpoint again, plays exactly those frames and
++    // then goes on with the source. A Start that finds the endpoint taken
++    // returns its error and can simply be repeated.
++    bool ReleaseWhilePaused() noexcept;
++    bool Released() const noexcept { return released_.load(std::memory_order_acquire); }
+     void Stop() noexcept;
+     void Close() noexcept;
+ 
+@@ -127,8 +135,11 @@ private:
+ 
+     HRESULT ActivateClient() noexcept;
+     HRESULT InitializeClient() noexcept;
++    HRESULT PrepareClient() noexcept;
++    HRESULT ReopenReleased() noexcept;
+     HRESULT RenderOneBuffer() noexcept;
+     HRESULT CheckEndOfStreamDrain() noexcept;
++    void SubmitDrainSilence() noexcept;
+     HRESULT ReadClockPosition(std::uint64_t& position) noexcept;
+     bool FramesToClockTicks(std::uint64_t frames, std::uint64_t& ticks) const noexcept;
+     void NoteClientStarted() noexcept;
+@@ -137,12 +148,30 @@ private:
+     void StopInternal(bool preserveBuffer) noexcept;
+     void RecordError(HRESULT error) noexcept;
+     void NotifyLifecycle(WasapiSinkLifecycleEvent event, HRESULT result) noexcept;
++    void ReleaseClient() noexcept;
+     void ReleaseInterfaces() noexcept;
+     void ReleaseComInitialization() noexcept;
+ 
+     WasapiSinkConfig config_{};
+     WAVEFORMATEXTENSIBLE waveFormat_{};
+     std::vector<std::int32_t> canonicalBuffer_;
++    // Endpoint image of the last packets, so a released endpoint can still
++    // play what it had accepted: two in the endpoint buffers and what the
++    // hardware behind them holds back.
++    std::size_t keptPackets_{};
++    std::size_t drainSilencePackets_{};
++    std::vector<BYTE> submittedImage_;
++    std::size_t submittedImageSlot_{};
++    // What a reopened endpoint plays before the source: silence, then the
++    // unplayed frames, padded in front to whole packets.
++    std::vector<BYTE> replay_;
++    std::size_t replayOffset_{};
++    bool replayEndsStream_{};
++    std::size_t replaySilenceFrames_{};
++    std::atomic<bool> released_{};
++    // What had been heard, in clock ticks, when the endpoint was last given
++    // back. The timeline below belongs to the present client alone.
++    std::uint64_t clockBaseTicks_{};
+ 
+     IMMDeviceEnumerator* enumerator_{};
+     IMMDevice* device_{};
+diff --git a/mod/tests/PauseReleaseTest.cpp b/mod/tests/PauseReleaseTest.cpp
+new file mode 100644
+index 0000000..705d904
+--- /dev/null
++++ b/mod/tests/PauseReleaseTest.cpp
+@@ -0,0 +1,1355 @@
++// Pause, release and resume of the exclusive endpoint against a simulated DAC.
++// The simulated device plays whatever the sink hands it, in real time, and
++// keeps every frame it played, so a lost, repeated or invented frame shows.
++// No audio hardware is touched.
++
++#include "audio_v2/AudioCoreRuntime.h"
++#include "audio_v2/NativeRenderGateProxy.h"
++
++#include <audioclient.h>
++#include <mmdeviceapi.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++namespace {
++
++struct Dac {
++    std::mutex mutex;
++    const void* owner{};
++    bool blocked{};             // held by another program
++    unsigned opens{};
++    std::vector<int> played;    // left channel, 24-bit
++    unsigned underruns{};
++    std::size_t fifo{};         // frames between the endpoint buffers and the converter
++    bool tickClock{};           // the clock counts in 100 ns instead of bytes
++    bool needsBoth{};           // stops as soon as only one endpoint buffer is filled
++} g_dac;
++
++int Read24(const BYTE* p) {
++    return static_cast<int>(static_cast<unsigned>(p[0]) << 8 | static_cast<unsigned>(p[1]) << 16 |
++                            static_cast<unsigned>(p[2]) << 24) >> 8;
++}
++
++class FakeClient final : public IAudioClient, public IAudioRenderClient, public IAudioClock {
++public:
++    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
++    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
++    STDMETHODIMP_(ULONG) Release() override {
++        const ULONG left = --references_;
++        if (left == 0) delete this;
++        return left;
++    }
++    // IAudioClient
++    STDMETHODIMP Initialize(AUDCLNT_SHAREMODE, DWORD, REFERENCE_TIME period, REFERENCE_TIME,
++                            const WAVEFORMATEX* format, LPCGUID) override {
++        std::lock_guard lock(g_dac.mutex);
++        if (g_dac.blocked || g_dac.owner) return AUDCLNT_E_DEVICE_IN_USE;
++        g_dac.owner = this;
++        ++g_dac.opens;
++        rate_ = format->nSamplesPerSec;
++        block_ = format->nBlockAlign;
++        frames_ = static_cast<UINT32>((period * rate_ + 5000000) / 10000000);
++        fifo_ = g_dac.fifo;
++        tickClock_ = g_dac.tickClock;
++        packet_.resize(static_cast<std::size_t>(frames_) * block_);
++        thread_ = std::thread([this] { Run(); });
++        return S_OK;
++    }
++    STDMETHODIMP GetBufferSize(UINT32* frames) override { *frames = frames_; return S_OK; }
++    STDMETHODIMP GetStreamLatency(REFERENCE_TIME* latency) override {
++        *latency = static_cast<REFERENCE_TIME>(fifo_ * 10000000u / rate_);
++        return S_OK;
++    }
++    STDMETHODIMP GetCurrentPadding(UINT32* padding) override { *padding = frames_; return S_OK; }
++    STDMETHODIMP IsFormatSupported(AUDCLNT_SHAREMODE, const WAVEFORMATEX* format, WAVEFORMATEX**) override {
++        return format->wBitsPerSample == 24 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    }
++    STDMETHODIMP GetMixFormat(WAVEFORMATEX**) override { return E_NOTIMPL; }
++    STDMETHODIMP GetDevicePeriod(REFERENCE_TIME*, REFERENCE_TIME*) override { return E_NOTIMPL; }
++    STDMETHODIMP Start() override {
++        std::lock_guard lock(g_dac.mutex);
++        running_ = true;
++        last_ = Now();
++        return S_OK;
++    }
++    STDMETHODIMP Stop() override {
++        std::lock_guard lock(g_dac.mutex);
++        running_ = false;
++        return S_OK;
++    }
++    STDMETHODIMP Reset() override {
++        std::lock_guard lock(g_dac.mutex);
++        queue_.clear();
++        position_ = 0;
++        return S_OK;
++    }
++    STDMETHODIMP SetEventHandle(HANDLE event) override { event_ = event; return S_OK; }
++    STDMETHODIMP GetService(REFIID iid, void** object) override {
++        if (iid == __uuidof(IAudioRenderClient)) *object = static_cast<IAudioRenderClient*>(this);
++        else if (iid == __uuidof(IAudioClock)) *object = static_cast<IAudioClock*>(this);
++        else return E_NOINTERFACE;
++        AddRef();
++        return S_OK;
++    }
++    // IAudioRenderClient
++    STDMETHODIMP GetBuffer(UINT32 frames, BYTE** data) override {
++        std::lock_guard lock(g_dac.mutex);
++        if (frames != frames_ || queue_.size() > packet_.size() + fifo_ * block_)
++            return AUDCLNT_E_BUFFER_TOO_LARGE;
++        *data = packet_.data();
++        return S_OK;
++    }
++    STDMETHODIMP ReleaseBuffer(UINT32, DWORD) override {
++        std::lock_guard lock(g_dac.mutex);
++        queue_.insert(queue_.end(), packet_.begin(), packet_.end());
++        return S_OK;
++    }
++    // IAudioClock
++    STDMETHODIMP GetFrequency(UINT64* frequency) override {
++        *frequency = tickClock_ ? 10000000u : UINT64{rate_} * block_;
++        return S_OK;
++    }
++    STDMETHODIMP GetPosition(UINT64* position, UINT64*) override {
++        std::lock_guard lock(g_dac.mutex);
++        *position = tickClock_ ? (position_ * 10000000u + rate_ - 1) / rate_ : position_ * block_;
++        return S_OK;
++    }
++    STDMETHODIMP GetCharacteristics(DWORD*) override { return E_NOTIMPL; }
++
++private:
++    ~FakeClient() {
++        quit_ = true;
++        if (thread_.joinable()) thread_.join();
++        std::lock_guard lock(g_dac.mutex);
++        if (g_dac.owner == this) g_dac.owner = nullptr;
++    }
++    static double Now() {
++        LARGE_INTEGER count{}, frequency{};
++        QueryPerformanceCounter(&count);
++        QueryPerformanceFrequency(&frequency);
++        return static_cast<double>(count.QuadPart) / static_cast<double>(frequency.QuadPart);
++    }
++    void Run() {
++        double carry{};
++        bool signalled = true; // nothing asked for before the first start
++        while (!quit_) {
++            Sleep(1);
++            bool wanted{};
++            {
++                std::lock_guard lock(g_dac.mutex);
++                if (!running_) continue;
++                const double now = Now();
++                carry += (now - last_) * rate_;
++                last_ = now;
++                const auto frames = static_cast<std::size_t>(carry);
++                carry -= static_cast<double>(frames);
++                const auto kept = g_dac.needsBoth ? fifo_ + frames_ / 2u : 0u;
++                const auto queued = queue_.size() / block_;
++                const auto ready = std::min(frames, queued - std::min(queued, kept));
++                for (std::size_t i = 0; i < ready; ++i)
++                    g_dac.played.push_back(Read24(&queue_[i * block_]));
++                queue_.erase(queue_.begin(),
++                             queue_.begin() + static_cast<std::ptrdiff_t>(ready * block_));
++                if (frames > ready && position_) ++g_dac.underruns;
++                position_ += ready;
++                // One event whenever a packet's worth of room opens up, and
++                // again after every period that passes without one.
++                const bool room = queue_.size() <= packet_.size() + fifo_ * block_;
++                sinceEvent_ += frames;
++                wanted = room && (!signalled || sinceEvent_ >= frames_ || first_);
++                if (wanted) sinceEvent_ = 0;
++                signalled = room;
++                first_ = false;
++            }
++            if (wanted && event_) SetEvent(event_);
++        }
++    }
++    std::atomic<ULONG> references_{1};
++    std::atomic<bool> quit_{};
++    std::thread thread_;
++    HANDLE event_{};
++    UINT32 rate_{}, block_{}, frames_{};
++    std::vector<BYTE> packet_, queue_;
++    UINT64 position_{};
++    std::size_t fifo_{}, sinceEvent_{};
++    bool tickClock_{};
++    double last_{};
++    bool running_{}, first_{true};
++};
++
++class FakeDevice final : public IMMDevice {
++public:
++    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
++    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
++    STDMETHODIMP_(ULONG) Release() override {
++        const ULONG left = --references_;
++        if (left == 0) delete this;
++        return left;
++    }
++    STDMETHODIMP Activate(REFIID, DWORD, PROPVARIANT*, void** object) override {
++        *object = static_cast<IAudioClient*>(new FakeClient);
++        return S_OK;
++    }
++    STDMETHODIMP OpenPropertyStore(DWORD, IPropertyStore**) override { return E_NOTIMPL; }
++    STDMETHODIMP GetId(LPWSTR*) override { return E_NOTIMPL; }
++    STDMETHODIMP GetState(DWORD*) override { return E_NOTIMPL; }
++
++private:
++    ~FakeDevice() = default;
++    std::atomic<ULONG> references_{1};
++};
++
++class FakeEnumerator final : public IMMDeviceEnumerator {
++public:
++    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
++    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
++    STDMETHODIMP_(ULONG) Release() override {
++        const ULONG left = --references_;
++        if (left == 0) delete this;
++        return left;
++    }
++    STDMETHODIMP EnumAudioEndpoints(EDataFlow, DWORD, IMMDeviceCollection**) override { return E_NOTIMPL; }
++    STDMETHODIMP GetDefaultAudioEndpoint(EDataFlow, ERole, IMMDevice** device) override {
++        *device = new FakeDevice;
++        return S_OK;
++    }
++    STDMETHODIMP GetDevice(LPCWSTR, IMMDevice** device) override {
++        *device = new FakeDevice;
++        return S_OK;
++    }
++    STDMETHODIMP RegisterEndpointNotificationCallback(IMMNotificationClient*) override { return E_NOTIMPL; }
++    STDMETHODIMP UnregisterEndpointNotificationCallback(IMMNotificationClient*) override { return E_NOTIMPL; }
++
++private:
++    ~FakeEnumerator() = default;
++    std::atomic<ULONG> references_{1};
++};
++
++HRESULT CreateFakeInstance(REFCLSID, IUnknown*, DWORD, REFIID, void** object) {
++    *object = static_cast<IMMDeviceEnumerator*>(new FakeEnumerator);
++    return S_OK;
++}
++
++} // namespace
++
++#define CoCreateInstance CreateFakeInstance
++#include "audio_v2/WasapiExclusiveSink.cpp"
++#undef CoCreateInstance
++
++namespace {
++
++using namespace ammod::audio_v2;
++
++int g_failures{};
++
++void Check(bool ok, const char* what) {
++    std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
++    std::fflush(stdout);
++    if (!ok) ++g_failures;
++}
++
++// Everything heard, without silence, must be the frames 1, 2, 3 ... in order.
++void CheckPlayed(const char* what) {
++    std::lock_guard lock(g_dac.mutex);
++    int expected = 1;
++    std::size_t wrong{}, silence{};
++    for (const int frame : g_dac.played) {
++        if (frame == 0) {
++            ++silence;
++            continue;
++        }
++        if (frame != expected) ++wrong;
++        expected = frame + 1;
++    }
++    std::printf("      %d frames, %zu breaks, %zu silent, %u opens, %u underruns\n",
++                expected - 1, wrong, silence, g_dac.opens, g_dac.underruns);
++    Check(expected > 1 && wrong == 0, what);
++    g_dac.played.clear();
++    g_dac.opens = 0;
++    g_dac.underruns = 0;
++}
++
++bool DacFree() {
++    std::lock_guard lock(g_dac.mutex);
++    return !g_dac.owner;
++}
++
++void Block(bool blocked) {
++    std::lock_guard lock(g_dac.mutex);
++    g_dac.blocked = blocked;
++}
++
++std::size_t Played() {
++    std::lock_guard lock(g_dac.mutex);
++    return g_dac.played.size();
++}
++
++bool Playing() {
++    Sleep(60);
++    const auto before = Played();
++    Sleep(120);
++    return Played() > before + 1000;
++}
++
++template <typename T>
++int Until(T condition, int limitMs) {
++    const auto start = GetTickCount64();
++    while (!condition()) {
++        if (GetTickCount64() - start > static_cast<ULONGLONG>(limitMs)) return -1;
++        Sleep(2);
++    }
++    return static_cast<int>(GetTickCount64() - start);
++}
++
++class Counter final : public IIntegerPcmSource {
++public:
++    explicit Counter(int end) : end_(end) {}
++    HRESULT Prepare(std::uint32_t) noexcept override { return next_ > end_ ? S_FALSE : S_OK; }
++    HRESULT Fill(std::int32_t* out, std::uint32_t frames, std::uint32_t& written,
++                 bool& end) noexcept override {
++        for (written = 0; written < frames && next_ <= end_; ++written, ++next_)
++            out[written * 2] = out[written * 2 + 1] =
++                static_cast<std::int32_t>(static_cast<std::uint32_t>(next_) << 8);
++        end = next_ > end_;
++        return S_OK;
++    }
++
++private:
++    int next_{1}, end_;
++};
++
++// The last packet has to come out, also after a pause while it drains and when
++// it is the only one.
++void TestEnd(int frames, bool pause) {
++    g_dac.needsBoth = true;
++    g_dac.played.clear();
++    WasapiExclusiveSink sink;
++    WasapiSinkConfig config{};
++    config.format = {44100, 2, 24, 24, PcmEncoding::SignedInteger, true};
++    config.periodFrames = 882;
++    Counter source(frames);
++    Check(sink.Open(config) == S_OK && sink.Start(source) == S_OK, "sink starts");
++    if (pause) {
++        Until([&] { return sink.EndOfStreamSubmitted(); }, 2000);
++        sink.Pause();
++        Sleep(60);
++        Check(sink.Start(source) == S_OK, "sink starts again");
++    }
++    Until([&] { return sink.EndOfStreamComplete() || sink.State() != WasapiSinkState::Running; }, 4000);
++    Check(sink.EndOfStreamComplete() && sink.Stats().drainElapsedMs < 200,
++          "a device that wants both buffers reaches the end");
++    sink.Close();
++    CheckPlayed("with every frame");
++    g_dac.needsBoth = false;
++}
++
++void TestSink(std::size_t fifo, bool tickClock) {
++    std::printf("device with %zu frames of latency, clock in %s\n", fifo,
++                tickClock ? "100 ns" : "bytes");
++    g_dac.fifo = fifo;
++    g_dac.tickClock = tickClock;
++    WasapiExclusiveSink sink;
++    WasapiSinkConfig config{};
++    config.format = {44100, 2, 24, 24, PcmEncoding::SignedInteger, true};
++    config.periodFrames = 882;
++    constexpr int kFrames = 150000;
++    Counter source(kFrames);
++    Check(sink.Open(config) == S_OK && sink.Start(source) == S_OK, "sink starts");
++    unsigned seed = 7, released = 0, refused = 0;
++    while (!sink.EndOfStreamComplete() && sink.State() == WasapiSinkState::Running) {
++        seed = seed * 1103515245u + 12345u;
++        Sleep(5 + (seed >> 16) % 90);
++        sink.Pause();
++        if (sink.EndOfStreamComplete()) break;
++        if ((seed >> 8) % 4 != 0) {
++            if (sink.ReleaseWhilePaused()) ++released;
++            if (!DacFree()) Check(false, "device is free after a release");
++            if ((seed >> 10) % 2) {
++                Block(true);
++                if (sink.Start(source) == AUDCLNT_E_DEVICE_IN_USE &&
++                    sink.State() == WasapiSinkState::Open) ++refused;
++                Block(false);
++            }
++        }
++        if (sink.Start(source) != S_OK) {
++            Check(false, "sink starts again");
++            break;
++        }
++    }
++    std::printf("      %u releases, %u refused starts\n", released, refused);
++    Check(released > 10 && refused > 3, "released and refused often enough");
++    Check(sink.EndOfStreamComplete(), "the end was played out");
++    std::printf("      the end took %llu ms\n", sink.Stats().drainElapsedMs);
++    Check(sink.Stats().drainElapsedMs < 200, "and was noticed at once");
++    sink.Close();
++    Check(!g_dac.played.empty() &&
++              *std::max_element(g_dac.played.begin(), g_dac.played.end()) == kFrames,
++          "the last frame was heard");
++    CheckPlayed("no frame lost or repeated over the pauses");
++}
++
++struct Player {
++    AudioCoreRuntime runtime;
++    std::atomic<bool> producing{}, quit{}, reported{};
++    std::atomic<unsigned> faults{}, handoffs{};
++    std::thread producer;
++    struct Song {
++        int unit{}, converter{}, queue{};
++    } songs[3];
++    int client{};
++    std::atomic<int> song{};        // the one that is decoded
++    std::uint64_t revision{}, item{100};
++    std::atomic<int> next{1};
++    std::atomic<int> first{};
++    int last{};
++    int ahead{22050}, packet{4096}; // how much is decoded at once, and in what portions
++    bool lossy{};                   // decoded before the converter, as AAC is
++    std::mutex decoding;
++
++    static void Event(void* context, AudioCoreRuntimeEvent event, HRESULT) noexcept {
++        auto* player = static_cast<Player*>(context);
++        if (event == AudioCoreRuntimeEvent::Faulted) ++player->faults;
++        if (event == AudioCoreRuntimeEvent::Released) player->reported = false;
++        if (event == AudioCoreRuntimeEvent::Active) player->reported = true;
++    }
++    static HRESULT Prepare(void* context, void*) noexcept {
++        ++static_cast<Player*>(context)->handoffs;
++        return S_OK;
++    }
++    static ApplePcmFormatView Output() {
++        return {kAppleLinearPcm, kAppleFormatFlagIsFloat, 8, 1, 8, 2, 32, 44100};
++    }
++
++    // Decoder, queue and graph of a song, as Apple makes them.
++    void Load(int index) {
++        auto& s = songs[index];
++        const auto id = static_cast<std::uint64_t>(index) + 1;
++        const auto source = lossy
++            ? ApplePcmFormatView{kAppleLinearPcm, 0x0C, 6, 1, 6, 2, 24, 44100}
++            : ApplePcmFormatView{0x716C6163u, 0, 0, 4096, 0, 2, 24, 44100};
++        runtime.OnAudioQueueCreated(&s.queue, 44100, 0x716C6163u, 4096);
++        runtime.OnConverterCreated(&s.converter, source, Output(), id);
++        runtime.QueueLedger().BindConverterToAq(&s.queue, &s.converter);
++        runtime.OnAudioUnitInitialized(&s.unit, &s.converter, 44100, 2, 24, id);
++    }
++    // The current song is decoded to its end, and Apple moves on: with the
++    // output stopped the next song is loaded behind it. Its frames begin with
++    // the given number, or go on from the last one.
++    void Finish(int index, int number, bool stop) {
++        {
++            std::lock_guard lock(decoding);
++            producing = false;
++        }
++        const int before = song;
++        last = next - 1;
++        runtime.OnStreamingProducerEndOfStream(&songs[before].converter);
++        if (!stop) {
++            Tell(true, ++item);
++            return;
++        }
++        runtime.OnNativeClientStopped(&client, S_OK);
++        runtime.OnAudioUnitStopped(&songs[before].unit);
++        Load(index);
++        song = index;
++        first = number ? number : last + 1;
++        next = first.load();
++        runtime.OnNativeClientStarted(&client, S_OK);
++        runtime.OnAudioUnitStarted(&songs[index].unit);
++        Play();
++        Tell(true, ++item);
++    }
++    void Tell(bool playing, std::uint64_t which) { runtime.OnTransportPlaybackState(++revision, playing, which); }
++    // A pause in Apple Music, native side and state.
++    void PauseAll() {
++        Pause();
++        runtime.OnNativeClientStopped(&client, S_OK);
++        Tell(false, item);
++    }
++
++    // Five seconds after the report of a pause Apple stops its client and takes
++    // the graph down. The decoder stays.
++    void TakeDown() {
++        runtime.OnNativeClientStopped(&client, S_OK);
++        runtime.OnAudioUnitStopped(&songs[song].unit);
++        runtime.OnAudioUnitUninitialized(&songs[song].unit, 0);
++    }
++
++    void Begin(std::uint32_t pauseReleaseMs) {
++        AudioCoreRuntimeCallbacks callbacks{};
++        callbacks.context = this;
++        callbacks.onEvent = &Event;
++        callbacks.prepareNativeHandoff = &Prepare;
++        callbacks.nativeHandoffPreservesScheduling = true;
++        runtime.SetPauseReleaseMilliseconds(pauseReleaseMs);
++        runtime.Start(callbacks);
++        runtime.SetUiEnabled(true);
++        Load(0);
++        runtime.OnNativeClientInitialized(&client, L"dac", AUDCLNT_SHAREMODE_SHARED, 0, nullptr, S_OK);
++        runtime.OnNativeClientStarted(&client, S_OK);
++        runtime.OnAudioUnitStarted(&songs[0].unit);
++        producer = std::thread([this, output = Output()] {
++            const int kPacket = packet;
++            std::vector<float> pcm(static_cast<std::size_t>(kPacket) * 2);
++            double due{};
++            while (!quit) {
++                if (next >= first + ahead) Sleep(5);
++                if (!producing) {
++                    due = 0;
++                    continue;
++                }
++                // Some time ahead, then in real time, as Apple does.
++                const auto now = static_cast<double>(GetTickCount64());
++                if (due == 0) due = now;
++                if (now < due) continue;
++                due += kPacket / 44.1;
++                std::lock_guard lock(decoding);
++                if (!producing) continue;
++                for (int i = 0; i < kPacket; ++i, ++next)
++                    pcm[static_cast<std::size_t>(i) * 2] = pcm[static_cast<std::size_t>(i) * 2 + 1] =
++                        static_cast<float>(next) / 8388608.0f;
++                const ApplePcmBufferView buffer{2, static_cast<std::uint32_t>(kPacket) * 8, pcm.data()};
++                const ApplePcmBufferListView list{1, &buffer};
++                const bool taken = runtime.OnPcmOutput(&songs[song].converter, output, list,
++                                                       static_cast<std::uint32_t>(kPacket));
++                // What is refused stays in the queue before it.
++                if (!taken && lossy) {
++                    next -= kPacket;
++                    due = now + 5;
++                    continue;
++                }
++                if (next < first + ahead) due = now;
++            }
++        });
++    }
++    static std::int64_t Qpc() {
++        LARGE_INTEGER t{};
++        QueryPerformanceCounter(&t);
++        return t.QuadPart;
++    }
++    static std::int64_t Frequency() {
++        LARGE_INTEGER t{};
++        QueryPerformanceFrequency(&t);
++        return t.QuadPart;
++    }
++    void Play() {
++        runtime.OnAudioQueueStarting(&songs[song].queue, Qpc());
++        runtime.OnAudioQueueStarted(&songs[song].queue, Qpc());
++        producing = true;
++    }
++    void Pause() {
++        producing = false;
++        runtime.OnAudioQueuePaused(&songs[song].queue, Qpc(), Frequency());
++    }
++    ~Player() {
++        quit = true;
++        if (producer.joinable()) producer.join();
++        runtime.Stop();
++    }
++};
++
++void TestRuntime() {
++    {
++        Player player;
++        player.Begin(400);
++        player.Play();
++        Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++
++        player.Pause();
++        Sleep(200);
++        Check(!DacFree() && !Playing(), "a short pause stops at once and keeps the device");
++        player.Play();
++        Check(Playing(), "and goes on");
++
++        player.Pause();
++        const int kept = Until([] { return DacFree(); }, 2000);
++        std::printf("      device free %d ms after the pause\n", kept);
++        Check(kept >= 300 && kept < 700, "a longer pause gives the device back");
++        Sleep(60);
++        Check(!player.reported, "and says so");
++        player.Play();
++        const int back = Until([] { return !DacFree(); }, 2000);
++        std::printf("      open again after %d ms\n", back);
++        Check(back >= 0 && Playing(), "the song goes on after the release");
++        Check(player.reported, "and says so");
++
++        player.Pause();
++        player.runtime.OnTransportReleaseEndpoint();
++        const int asked = Until([] { return DacFree(); }, 2000);
++        std::printf("      device free %d ms after the request\n", asked);
++        Check(asked >= 0 && asked < 60, "another player gets the device at once");
++        Block(true);
++        player.Play();
++        Sleep(700);
++        Check(!Playing(), "nothing plays while the device is taken");
++        Block(false);
++        const int waited = Until([] { return !DacFree(); }, 2000);
++        std::printf("      open again %d ms after it was free\n", waited);
++        Check(waited >= 0 && waited < 200 && Playing(), "and it plays when the device is free");
++
++        player.runtime.OnTransportReleaseEndpoint();
++        Sleep(150);
++        Check(Playing(), "a request during playback changes nothing");
++        player.Pause();
++        Check(Until([] { return DacFree(); }, 150) >= 0, "a pause right after the request releases");
++
++        Block(true);
++        player.Play();
++        Sleep(200);
++        player.Pause();
++        Block(false);
++        Sleep(300);
++        Check(DacFree() && !Playing(), "a pause while waiting for the device stays a pause");
++        player.Play();
++        Check(Playing(), "until it is resumed");
++        Sleep(1000);
++        Check(player.faults == 0, "no fault");
++    }
++    Check(DacFree(), "the device is free at the end");
++    CheckPlayed("no frame lost or repeated in the song");
++
++    {
++        // Seen in Apple Music: 2.8 s of audio in blocks of 645 frames at once.
++        Block(true);
++        Player player;
++        player.ahead = 220500;
++        player.packet = 645;
++        player.Begin(400);
++        player.Play();
++        Sleep(900);
++        Check(Played() == 0 && player.faults == 0, "a start waits for a taken device");
++        Block(false);
++        Check(Until([] { return Played() > 20000; }, 2000) >= 0, "and starts when it is free");
++    }
++    CheckPlayed("from the first frame");
++
++    {
++        Block(true);
++        Player player;
++        player.Begin(400);
++        player.Play();
++        const int gaveUp = Until([&] { return player.faults != 0; }, 8000);
++        std::printf("      gave up after %d ms\n", gaveUp);
++        Check(gaveUp > 2000 && gaveUp < 6000, "a device that stays taken is reported");
++        Block(false);
++    }
++
++    // Paused while the device is taken, before it was ever open and later.
++    for (const bool played : {false, true}) {
++        Player player;
++        Block(!played);
++        player.Begin(100);
++        player.Tell(true, player.item);
++        player.Play();
++        if (played) {
++            Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++            player.PauseAll();
++            Sleep(250);
++            Block(true);
++            player.runtime.OnNativeClientStarted(&player.client, S_OK);
++            player.Play();
++            player.Tell(true, player.item);
++        }
++        Sleep(400);
++        player.PauseAll();
++        Sleep(5500);
++        player.runtime.OnNativeClientStarted(&player.client, S_OK);
++        player.Play();
++        player.Tell(true, player.item);
++        Sleep(500);
++        Check(player.faults == 0, "a wait after a pause has its full time");
++        Block(false);
++        Check(Until([] { return !DacFree(); }, 1000) >= 0 && Playing(), "and ends well");
++    }
++    {
++        std::lock_guard lock(g_dac.mutex);
++        g_dac.played.clear();
++    }
++}
++
++// A song ends, another player asks for the device, and Apple Music, which has
++// gone on to its next song, is paused. The end is heard, the next song is not,
++// and the one chosen later gets the device.
++void TestLastSong(bool stopped, bool request, bool late) {
++    std::printf("the last song ends%s%s%s\n", stopped ? "" : ", its output still running",
++                request ? ", the device is asked for" : "", late ? " late" : "");
++    constexpr int kUnheard = 4000000;
++    Player player;
++    player.Begin(400);
++    player.Tell(true, player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    player.Finish(1, kUnheard, stopped);
++    const int end = player.last;
++    if (request && !late) player.runtime.OnTransportReleaseEndpoint();
++    player.PauseAll();
++    if (request && late) player.runtime.OnTransportReleaseEndpoint();
++    const int free = Until([] { return DacFree(); }, 2000);
++    std::size_t heard{};
++    {
++        std::lock_guard lock(g_dac.mutex);
++        heard = static_cast<std::size_t>(*std::max_element(g_dac.played.begin(), g_dac.played.end()));
++    }
++    std::printf("      device free after %d ms, %zu of %d frames heard\n", free, heard, end);
++    Check(free >= 0, "the device becomes free");
++    if (request && !late) Check(heard == static_cast<std::size_t>(end), "after the last frame");
++    Sleep(60);
++    Check(!player.reported, "and says so");
++    Sleep(300);
++    Check(DacFree(), "and stays free");
++
++    // Another song, chosen in Apple Music.
++    if (stopped) player.runtime.OnConverterDisposed(&player.songs[1].converter);
++    const int from = static_cast<int>(heard) + 1;
++    player.Tell(true, ++player.item);
++    player.Load(2);
++    player.song = 2;
++    player.first = from;
++    player.next = from;
++    player.runtime.OnNativeClientStarted(&player.client, S_OK);
++    player.runtime.OnAudioUnitStarted(&player.songs[2].unit);
++    player.Play();
++    Check(Until([] { return !DacFree(); }, 2000) >= 0 && Playing(), "the next song gets it");
++    Check(player.reported && player.faults == 0, "and says so");
++}
++
++// An album goes on by itself: every frame of both songs, and the device stays.
++void TestNextSong() {
++    std::printf("the next song follows by itself\n");
++    Player player;
++    player.Begin(400);
++    player.Tell(true, player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    player.Finish(1, 0, true);
++    const auto end = static_cast<std::size_t>(player.last);
++    Check(Until([&] { return Played() > end + 30000; }, 4000) >= 0, "and the next one");
++    Check(player.reported && player.faults == 0, "without a fault");
++}
++
++// The last song of all: Apple stops and reports a pause while the end is still
++// buffered. A pause with more than that left is the listener's.
++void TestQueueEnd(bool listener) {
++    std::printf(listener ? "a pause shortly before the end\n" : "the last song of all ends\n");
++    Player player;
++    player.ahead = 66150;
++    player.Begin(400);
++    player.Tell(true, player.item);
++    player.Play();
++    Check(Until([] { return Played() > 1000; }, 3000) >= 0, "a song plays");
++    {
++        std::lock_guard lock(player.decoding);
++        player.producing = false;
++    }
++    const auto end = static_cast<std::size_t>(player.next - 1);
++    if (!listener) Until([&] { return Played() + 15000 > end; }, 3000);
++    player.runtime.OnStreamingProducerEndOfStream(&player.songs[0].converter);
++    player.runtime.OnNativeClientStopped(&player.client, S_OK);
++    player.Tell(false, player.item);
++    if (listener) {
++        Check(!Playing(), "it stops at once");
++        player.runtime.OnNativeClientStarted(&player.client, S_OK);
++        player.Tell(true, player.item);
++    }
++    const int free = Until([] { return DacFree(); }, 3000);
++    std::printf("      device free after %d ms, %zu of %zu frames heard\n", free, Played(), end);
++    Check(free >= 0 && Played() >= end, "the end is heard and the device becomes free");
++    Sleep(60);
++    Check(!player.reported && player.faults == 0, "and says so");
++}
++
++// "Next" while a song plays, with three seconds of it decoded ahead.
++void TestSkip(bool reportFirst) {
++    std::printf("the next song is asked for, the report comes %s the stop\n",
++                reportFirst ? "before" : "after");
++    constexpr int kSecond = 4000000;
++    std::size_t before{};
++    int after{};
++    {
++        Player player;
++        player.ahead = 154350;
++        player.Begin(400);
++        player.Tell(true, player.item);
++        player.Play();
++        Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++        {
++            std::lock_guard lock(player.decoding);
++            player.producing = false;
++        }
++        before = Played();
++        const auto stop = [&] {
++            player.runtime.BeforeNativeClientStop(&player.client);
++            player.runtime.OnNativeClientStopped(&player.client, S_OK);
++            player.runtime.OnAudioUnitStopped(&player.songs[0].unit);
++        };
++        if (reportFirst) player.Tell(true, ++player.item);
++        std::thread stopping(stop);
++        if (!reportFirst) {
++            Sleep(30);
++            player.Tell(true, ++player.item);
++        }
++        stopping.join();
++        player.Load(1);
++        player.song = 1;
++        player.first = kSecond;
++        player.next = kSecond;
++        player.runtime.OnNativeClientStarted(&player.client, S_OK);
++        player.runtime.OnAudioUnitStarted(&player.songs[1].unit);
++        player.Play();
++        const auto second = [] {
++            std::lock_guard lock(g_dac.mutex);
++            return g_dac.played.empty() ? 0 : g_dac.played.back();
++        };
++        after = Until([&] { return second() > kSecond + 5000; }, 5000);
++        Check(player.faults == 0, "without a fault");
++    }
++    std::lock_guard lock(g_dac.mutex);
++    const auto start = static_cast<std::size_t>(
++        std::find(g_dac.played.begin(), g_dac.played.end(), kSecond) - g_dac.played.begin());
++    std::printf("      after %d ms, %zu frames of the first one were still heard\n", after,
++                start - before);
++    Check(after >= 0 && start - before < 8000, "the first song stops at once");
++    // Only the second one is left for the check of the order.
++    g_dac.played.erase(g_dac.played.begin(),
++                       g_dac.played.begin() + static_cast<std::ptrdiff_t>(start));
++    for (auto& frame : g_dac.played) if (frame) frame -= kSecond - 1;
++}
++
++// The converter of a decoded song is reset, with three seconds of it left.
++void TestReset(bool ended, bool reportFirst, bool loadedFirst) {
++    std::printf("%s, the report comes %s the reset, the next graph %s the report\n",
++                ended ? "a decoded song ends" : "a decoded song is left",
++                reportFirst ? "before" : "after", loadedFirst ? "before" : "after");
++    constexpr int kSecond = 4000000;
++    std::size_t before{};
++    int after{}, last{};
++    {
++        Player player;
++        player.lossy = true;
++        player.ahead = 154350;
++        player.Begin(400);
++        player.Tell(true, player.item);
++        player.Play();
++        Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++        {
++            std::lock_guard lock(player.decoding);
++            player.producing = false;
++        }
++        before = Played();
++        last = player.next - 1;
++        auto& old = player.songs[0];
++        const auto reset = [&] {
++            player.runtime.OnConverterReset(&old.converter);
++            player.runtime.OnLocalEndOfStream(&old.converter, ended);
++        };
++        if (reportFirst) player.Tell(true, ++player.item);
++        reset();
++        const auto load = [&] {
++            player.runtime.OnNativeClientStopped(&player.client, S_OK);
++            player.runtime.OnAudioUnitStopped(&old.unit);
++            player.runtime.OnLocalEndOfStream(&old.converter, ended);
++            player.runtime.OnConverterDisposed(&old.converter);
++            player.Load(1);
++            player.song = 1;
++            player.first = kSecond;
++            player.next = kSecond;
++            player.runtime.OnNativeClientStarted(&player.client, S_OK);
++            player.runtime.OnAudioUnitStarted(&player.songs[1].unit);
++            player.Play();
++        };
++        if (loadedFirst) load();
++        if (!reportFirst) {
++            Sleep(120);
++            player.Tell(true, ++player.item);
++        }
++        if (!loadedFirst) load();
++        const auto second = [] {
++            std::lock_guard lock(g_dac.mutex);
++            return g_dac.played.empty() ? 0 : g_dac.played.back();
++        };
++        after = Until([&] { return second() > kSecond + 5000; }, 12000);
++        Check(player.faults == 0, "without a fault");
++    }
++    std::lock_guard lock(g_dac.mutex);
++    const auto start = static_cast<std::size_t>(
++        std::find(g_dac.played.begin(), g_dac.played.end(), kSecond) - g_dac.played.begin());
++    std::printf("      after %d ms, %zu frames of the first one were still heard\n", after,
++                start - before);
++    if (ended) {
++        Check(after >= 0 && std::find(g_dac.played.begin(), g_dac.played.end(), last) !=
++                                g_dac.played.end(), "its end is heard");
++    } else {
++        Check(after >= 0 && start - before < 14000, "it stops at once");
++    }
++    g_dac.played.erase(g_dac.played.begin(),
++                       g_dac.played.begin() + static_cast<std::ptrdiff_t>(start));
++    for (auto& frame : g_dac.played) if (frame) frame -= kSecond - 1;
++}
++
++// A decoded song comes to its end, and the next graph is there before the old
++// converter is reset. A jump looks the same, but no other item follows.
++void TestReplaced(bool jump, bool reportFirst) {
++    std::printf(jump ? "a new graph after a jump\n"
++                     : "a new graph before the old one is let go, the report comes %s\n",
++                reportFirst ? "first" : "later");
++    constexpr int kSecond = 4000000;
++    int after{}, last{};
++    {
++        Player player;
++        player.lossy = true;
++        player.ahead = 105000;
++        player.Begin(400);
++        player.Tell(true, player.item);
++        player.Play();
++        Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++        {
++            std::lock_guard lock(player.decoding);
++            player.producing = false;
++        }
++        last = player.next - 1;
++        auto& old = player.songs[0];
++        if (reportFirst) player.Tell(true, ++player.item);
++        player.runtime.OnLocalSourceEnded(&old.converter);
++        player.Load(1);
++        player.runtime.OnAudioUnitStarted(&player.songs[1].unit);
++        player.song = 1;
++        player.first = kSecond;
++        player.next = kSecond;
++        player.Play();
++        Sleep(15);
++        player.runtime.OnConverterReset(&old.converter);
++        player.runtime.OnLocalEndOfStream(&old.converter, true);
++        player.runtime.OnConverterDisposed(&old.converter);
++        if (!jump && !reportFirst) {
++            Sleep(120);
++            player.Tell(true, ++player.item);
++        }
++        const auto second = [] {
++            std::lock_guard lock(g_dac.mutex);
++            return g_dac.played.empty() ? 0 : g_dac.played.back();
++        };
++        after = Until([&] { return second() > kSecond + 5000; }, 9000);
++        Check(player.faults == 0, "without a fault");
++    }
++    std::lock_guard lock(g_dac.mutex);
++    const auto start = static_cast<std::size_t>(
++        std::find(g_dac.played.begin(), g_dac.played.end(), kSecond) - g_dac.played.begin());
++    std::printf("      the new one after %d ms\n", after);
++    if (jump) {
++        Check(after >= 0 && after < 1600, "the old place is left soon");
++    } else {
++        int expected = 1;
++        for (std::size_t i = 0; i < start; ++i)
++            if (g_dac.played[i] == expected) ++expected;
++        Check(after >= 0 && expected == last + 1, "the old one is heard to its last frame");
++    }
++    g_dac.played.erase(g_dac.played.begin(),
++                       g_dac.played.begin() + static_cast<std::ptrdiff_t>(start));
++    for (auto& frame : g_dac.played) if (frame) frame -= kSecond - 1;
++}
++
++// Apple disposes the decoder of a lossy song in a pause and starts a new one at
++// the same place on resume.
++void TestReloaded(bool ended, int left, bool toldFirst, bool graphFirst) {
++    std::printf("a paused song is loaded again, %s, %d ms left, the pause is told %s, the graph comes %s\n",
++                ended ? "decoded to its end" : "not decoded to its end", left,
++                toldFirst ? "first" : "later", graphFirst ? "first" : "later");
++    constexpr int kSecond = 4000000;
++    std::size_t before{}, silent{};
++    int after{};
++    {
++        Player player;
++        player.lossy = true;
++        player.ahead = left * 441 / 10 + 25000;
++        player.Begin(2000);
++        player.Tell(true, player.item);
++        // The report of the song itself comes just after its graph.
++        player.Tell(true, ++player.item);
++        player.Play();
++        Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++        {
++            std::lock_guard lock(player.decoding);
++            player.Pause();
++        }
++        auto& old = player.songs[0];
++        const auto dispose = [&] {
++            player.runtime.OnLocalEndOfStream(&old.converter, ended);
++            player.runtime.OnConverterDisposed(&old.converter);
++        };
++        if (!toldFirst) dispose();
++        Sleep(toldFirst ? 5 : 100);
++        player.runtime.OnNativeClientStopped(&player.client, S_OK);
++        player.runtime.OnAudioUnitStopped(&old.unit);
++        player.Tell(false, player.item);
++        if (toldFirst) dispose();
++        Sleep(700);
++        before = Played();
++        const auto load = [&] {
++            player.Load(1);
++            player.song = 1;
++            player.first = kSecond;
++            player.next = kSecond;
++            player.runtime.OnNativeClientStarted(&player.client, S_OK);
++            player.runtime.OnAudioUnitStarted(&player.songs[1].unit);
++            player.Play();
++        };
++        if (graphFirst) load();
++        player.Tell(true, player.item);
++        if (!graphFirst) {
++            Sleep(40);
++            load();
++        }
++        const auto second = [] {
++            std::lock_guard lock(g_dac.mutex);
++            return g_dac.played.empty() ? 0 : g_dac.played.back();
++        };
++        after = Until([&] { return second() > kSecond + 5000; }, 9000);
++        Check(player.faults == 0, "without a fault");
++    }
++    std::lock_guard lock(g_dac.mutex);
++    const auto start = static_cast<std::size_t>(
++        std::find(g_dac.played.begin(), g_dac.played.end(), kSecond) - g_dac.played.begin());
++    for (std::size_t i = before; i < start; ++i) silent += g_dac.played[i] == 0;
++    std::printf("      goes on after %d ms, %zu frames of the old rest\n", after, start - before - silent);
++    Check(after >= 0 && after < 700 && start - before - silent < 6000, "nothing is heard twice");
++    g_dac.played.erase(g_dac.played.begin(),
++                       g_dac.played.begin() + static_cast<std::ptrdiff_t>(start));
++    for (auto& frame : g_dac.played) if (frame) frame -= kSecond - 1;
++}
++
++// A pause in the end of a song that Apple has already left.
++void TestPausedTail() {
++    std::printf("a pause in the end of a song, the next one waits behind it\n");
++    Player player;
++    player.lossy = true;
++    player.ahead = 105000;
++    player.Begin(2000);
++    player.Tell(true, player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    {
++        std::lock_guard lock(player.decoding);
++        player.producing = false;
++    }
++    auto& old = player.songs[0];
++    player.runtime.OnConverterReset(&old.converter);
++    player.runtime.OnLocalEndOfStream(&old.converter, true);
++    player.first = player.next.load();
++    player.Load(1);
++    player.runtime.OnAudioUnitStarted(&player.songs[1].unit);
++    player.song = 1;
++    player.Play();
++    player.runtime.OnConverterDisposed(&old.converter);
++    Sleep(100);
++    player.Tell(true, ++player.item);
++    Sleep(200);
++    player.Tell(false, player.item);
++    Sleep(500);
++    Check(!Playing(), "it is paused");
++    player.runtime.OnNativeClientStarted(&player.client, S_OK);
++    player.Tell(true, player.item);
++    const auto end = static_cast<std::size_t>(player.first);
++    Check(Until([&] { return Played() > end + 10000; }, 5000) >= 0, "both go on");
++    Check(player.faults == 0, "without a fault");
++}
++
++// A pause so long that Apple takes its graph down. On resume the same decoder
++// goes on where it had decoded to, or from another place after a jump.
++void TestLongPause(bool jump) {
++    std::printf("a long pause%s\n", jump ? " with a jump in it" : "");
++    Player player;
++    player.ahead = 66150;
++    player.Begin(100);
++    player.Tell(true, player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    for (const int round : {1, 2}) {
++        player.Pause();
++        player.Tell(false, player.item);
++        Sleep(250);
++        player.TakeDown();
++        Check(DacFree() && !player.reported, "the device is free");
++        player.runtime.OnTransportReleaseEndpoint();
++        Sleep(60);
++        int heard{};
++        {
++            std::lock_guard lock(g_dac.mutex);
++            heard = *std::max_element(g_dac.played.begin(), g_dac.played.end());
++        }
++        auto& s = player.songs[0];
++        if (jump) {
++            player.runtime.OnConverterReset(&s.converter);
++            player.first = player.next = heard + 1;
++        }
++        player.runtime.OnAudioUnitInitialized(&s.unit, &s.converter, 44100, 2, 24, 1);
++        player.runtime.OnAudioUnitStarted(&s.unit);
++        player.runtime.OnNativeClientInitialized(&player.client, L"dac", AUDCLNT_SHAREMODE_SHARED, 0, nullptr, S_OK);
++        player.runtime.OnNativeClientStarted(&player.client, S_OK);
++        if (round == 2) player.Play();
++        player.Tell(true, player.item);
++        if (round == 1) player.Play();
++        Check(Until([&] { return Played() > static_cast<std::size_t>(heard) + 80000; }, 6000) >= 0 &&
++              player.faults == 0 && player.reported, "it goes on");
++        Check(player.handoffs == static_cast<unsigned>(round) + 1, "Apple's new client gives up the device once");
++    }
++}
++
++// While a song is paused, another one is chosen. Apple reports the new one as
++// paused first, before or after its graph is there.
++void TestChosenInPause(bool released, bool loadedFirst, bool down = false) {
++    std::printf("another song is chosen %s, its graph comes %s the report\n",
++                down ? "in a long pause" : released ? "after the device was given back" : "in a pause",
++                loadedFirst ? "before" : "after");
++    Player player;
++    player.Begin(released ? 100 : 0);
++    player.Tell(true, player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    if (down) {
++        player.Pause();
++        player.Tell(false, player.item);
++    } else {
++        player.PauseAll();
++    }
++    Sleep(released ? 250 : 60);
++    if (down) player.TakeDown();
++    Check(DacFree() == released, "it is paused");
++    int heard{};
++    {
++        std::lock_guard lock(g_dac.mutex);
++        heard = *std::max_element(g_dac.played.begin(), g_dac.played.end());
++    }
++    const auto load = [&] {
++        player.Load(1);
++        player.song = 1;
++        player.first = heard + 1;
++        player.next = heard + 1;
++        player.producing = true;
++        Sleep(60);
++    };
++    if (loadedFirst) load();
++    player.Tell(false, ++player.item);
++    if (!loadedFirst) load();
++    player.runtime.OnNativeClientStarted(&player.client, S_OK);
++    player.runtime.OnAudioUnitStarted(&player.songs[1].unit);
++    player.Play();
++    player.Tell(true, player.item);
++    const int start = Until([&] { return Played() > static_cast<std::size_t>(heard) + 5000; }, 2000);
++    std::printf("      %d ms for the first 5000 frames\n", start);
++    Check(start >= 0 && player.faults == 0 && player.reported, "the new song plays");
++}
++
++} // namespace
++
++// Another player asks for the device while a lossy song plays. The end of a song
++// is still heard; what is left of one that was cut short is not.
++void TestAskedFor(bool natural, bool ended, int left, bool requestFirst) {
++    std::printf("the device is asked for %s the decoder is gone, %s, %d ms left\n",
++                requestFirst ? "before" : "after",
++                natural ? "the song has ended" : ended ? "decoded to its end" : "not decoded to its end", left);
++    Player player;
++    player.lossy = true;
++    player.ahead = left * 441 / 10 + 25000;
++    player.Begin(2000);
++    player.Tell(true, player.item);
++    player.Tell(true, ++player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    {
++        std::lock_guard lock(player.decoding);
++        // The output still runs when the decoder goes; the pause is told later.
++        player.producing = false;
++    }
++    const auto end = static_cast<std::size_t>(player.next - 1);
++    auto& old = player.songs[0];
++    if (requestFirst) player.runtime.OnTransportReleaseEndpoint();
++    player.runtime.OnLocalEndOfStream(&old.converter, ended);
++    player.runtime.OnConverterDisposed(&old.converter);
++    Sleep(20);
++    if (!requestFirst) player.runtime.OnTransportReleaseEndpoint();
++    if (natural) player.Tell(true, ++player.item);
++    Sleep(30);
++    player.Tell(false, player.item);
++    // The simulated device can run slower than real time.
++    if (natural) Until([&] { return Played() >= end; }, left * 4);
++    const int free = Until([] { return DacFree(); }, 1000);
++    std::printf("      device free after %d ms, %zu of %zu frames heard\n", free, Played(), end);
++    if (natural) Check(free >= 0 && Played() >= end, "the end is heard and the device becomes free");
++    else Check(free >= 0 && free < 300, "the device is free at once");
++    Sleep(60);
++    Check(!player.reported && player.faults == 0, "and says so");
++}
++
++// An album in one format: the same decoder goes on into the next song. The
++// device is asked for before the end; Apple tells the change of song and the
++// pause around it, or never pauses.
++void TestBorder(int askedBefore, int toldAfter, bool pause) {
++    std::printf("the device is asked for %d ms before the border of two songs, change told %d ms after it%s\n",
++                askedBefore, toldAfter, pause ? "" : ", no pause");
++    Player player;
++    player.ahead = 66150;
++    player.packet = 1024;
++    player.Begin(2000);
++    player.Tell(true, player.item);
++    player.Tell(true, ++player.item);
++    player.Play();
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0, "a song plays");
++    std::size_t end{};
++    {
++        std::lock_guard lock(player.decoding);
++        end = static_cast<std::size_t>(player.next - 1);
++        player.runtime.OnStreamingProducerEndOfStream(&player.songs[0].converter);
++    }
++    const auto frames = [](int ms) { return static_cast<std::size_t>(ms * 441 / 10); };
++    Until([&] { return Played() + frames(askedBefore) >= end; }, 5000);
++    player.runtime.OnTransportReleaseEndpoint();
++    const auto change = [&] {
++        player.Tell(true, ++player.item);
++        player.runtime.OnTransportReleaseEndpoint();
++        if (!pause) return;
++        Sleep(10);
++        player.PauseAll();
++    };
++    if (toldAfter < 0) {
++        Until([&] { return Played() + frames(-toldAfter) >= end; }, 5000);
++        change();
++    }
++    const int free = Until([] { return DacFree(); }, 3000);
++    int heard{};
++    {
++        std::lock_guard lock(g_dac.mutex);
++        heard = *std::max_element(g_dac.played.begin(), g_dac.played.end());
++    }
++    std::printf("      device free after %d ms, %d of %zu frames heard\n", free, heard, end);
++    Check(free >= 0 && heard == static_cast<int>(end), "heard to the border and no further");
++    if (toldAfter >= 0) {
++        Sleep(toldAfter);
++        change();
++    }
++    Sleep(100);
++    Check(DacFree() && !player.reported && player.faults == 0, "the device stays free");
++    if (pause) {
++        Sleep(300);
++        player.runtime.OnNativeClientStarted(&player.client, S_OK);
++        player.Play();
++        player.Tell(true, player.item);
++    }
++    Check(Until([&] { return Played() > end + 30000; }, 4000) >= 0, "the next song goes on when it is wanted");
++    Check(player.reported && player.faults == 0, "without a fault");
++}
++
++// Songs chosen quickly one after another: the first one starts between two
++// requests of the player that does not want it any more.
++void TestUnwanted() {
++    std::printf("a song starts between two requests\n");
++    Player player;
++    player.Begin(2000);
++    player.Tell(false, player.item);
++    player.Play();
++    for (int i = 0; i < 4; ++i) {
++        player.runtime.OnTransportReleaseEndpoint();
++        Sleep(200);
++        if (i == 1) player.Tell(true, ++player.item);
++        Sleep(50);
++        Check(DacFree(), "it is not heard");
++    }
++    Check(Until([] { return Played() > 20000; }, 3000) >= 0 && player.faults == 0, "without one it plays");
++}
++
++void TestLongPauses() {
++    for (const bool jump : {false, true}) {
++        TestLongPause(jump);
++        CheckPlayed("no frame lost or repeated");
++    }
++    for (const bool loadedFirst : {false, true}) {
++        TestChosenInPause(true, loadedFirst, true);
++        CheckPlayed("from its first frame, and nothing of the old one");
++    }
++}
++
++int main(int count, char**) {
++    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++    if (count > 1) {
++        for (const int toldAfter : {150, -30}) {
++            TestBorder(500, toldAfter, true);
++            CheckPlayed("no frame of either lost");
++        }
++        TestBorder(400, 150, false);
++        CheckPlayed("no frame of either lost");
++        TestUnwanted();
++        CheckPlayed("from its first frame");
++        TestLongPauses();
++        return g_failures != 0;
++    }
++    for (const std::size_t fifo : {0u, 300u, 2000u})
++        for (const bool tickClock : {false, true}) TestSink(fifo, tickClock);
++    g_dac.fifo = 0;
++    g_dac.tickClock = false;
++    for (const int frames : {300, 882, 20000})
++        for (const bool pause : {false, true}) TestEnd(frames, pause);
++    TestRuntime();
++    TestNextSong();
++    CheckPlayed("no frame lost between them");
++    for (const bool listener : {false, true}) {
++        TestQueueEnd(listener);
++        CheckPlayed("no frame lost");
++    }
++    for (const bool reportFirst : {false, true}) {
++        TestSkip(reportFirst);
++        CheckPlayed("the second one from its first frame");
++    }
++    for (const int which : {0, 1, 2, 3, 4, 5, 6}) {
++        // From 4 on the song comes to its end, as it does early after a jump.
++        TestReset(which >= 4, which == 1 || which == 3 || which == 5, which & 2);
++        CheckPlayed("the next one from its first frame");
++    }
++    for (const int which : {0, 1, 2}) {
++        TestReplaced(which == 2, which == 1);
++        CheckPlayed("the next one from its first frame");
++    }
++    for (const bool toldFirst : {false, true})
++        for (const bool graphFirst : {false, true}) {
++            TestReloaded(false, 3000, toldFirst, graphFirst);
++            CheckPlayed("goes on at its place");
++            TestReloaded(true, 5000, toldFirst, graphFirst);
++            CheckPlayed("goes on at its place");
++            TestReloaded(true, 2000, toldFirst, graphFirst);
++            CheckPlayed("goes on at its place");
++        }
++    for (const bool requestFirst : {false, true}) {
++        TestAskedFor(false, false, 3000, requestFirst);
++        CheckPlayed("nothing out of order");
++        TestAskedFor(false, true, 6000, requestFirst);
++        CheckPlayed("nothing out of order");
++        TestAskedFor(true, true, 3000, requestFirst);
++        CheckPlayed("no frame lost");
++    }
++    for (const int toldAfter : {150, -30}) {
++        TestBorder(500, toldAfter, true);
++        CheckPlayed("no frame of either lost");
++    }
++    TestBorder(400, 150, false);
++    CheckPlayed("no frame of either lost");
++    TestUnwanted();
++    CheckPlayed("from its first frame");
++    TestLongPauses();
++    TestPausedTail();
++    CheckPlayed("no frame of either lost");
++    for (const bool released : {false, true})
++        for (const bool loadedFirst : {false, true}) {
++            TestChosenInPause(released, loadedFirst);
++            CheckPlayed("from its first frame, and nothing of the old one");
++        }
++    for (const bool stopped : {true, false})
++        for (const int how : {0, 1, 2}) {
++            TestLastSong(stopped, how != 0, how == 2);
++            CheckPlayed("nothing but the two songs");
++        }
++    if (g_failures) std::printf("%d failed\n", g_failures);
++    else std::printf("all passed\n");
++    return g_failures != 0;
++}
+diff --git a/mod/tests/README.md b/mod/tests/README.md
+index d12aaf9..ed1d19a 100644
+--- a/mod/tests/README.md
++++ b/mod/tests/README.md
+@@ -13,14 +13,14 @@ only silence. Stop other playback first. The device must support stereo packed
+ as failures, not skipped. It is deliberately not registered as an unattended
+ CTest.
+ 
+-The 36 cases cover empty, partial and full terminal packets, source starvation,
+-pause/resume during drain, initially empty sources, and producer notifications
+-as well as polling. The source rejects any request after its terminal packet.
+-Each case requires clock-certified completion without underruns or errors.
++The 66 cases cover empty, partial and full terminal packets, source starvation,
++pause/resume during drain, giving the endpoint back while paused, initially
++empty sources, and producer notifications as well as polling. The source
++rejects any request after its terminal packet. Each case requires clock-certified completion without underruns or errors.
+ 
+ Motivation: on a C-Media-based USB endpoint (Fosi Audio DA2120C), end-of-stream
+ drains that followed a source starvation wait timed out intermittently (3-4 of
+-the 36 cases per run, always `wait=1` cases). The device loses its event/clock
++the 36 cases of that time per run, always `wait=1` cases). The device loses its event/clock
+ cycle when a packet is released into a stopped, previously run exclusive
+ stream: IAudioClock parks below the committed end-of-stream position and the
+ drain can only fault. Restarting the preserved endpoint queue before releasing
+@@ -30,3 +30,16 @@ hardware.
+ 
+ These are transport/control tests. They do not establish audible correctness
+ or Apple Music lifecycle behavior.
++
++# Pause and release test
++
++```powershell
++cmake --build <build-directory> --config Release --target am_exclusive_pause_test
++<build-directory>\Release\am_exclusive_pause_test.exe
++```
++
++Runs the sink and the runtime against a simulated exclusive device that keeps
++every frame it plays. It covers short pauses, giving the device back after a
++longer one or on request, resuming while another program holds the device, and
++the first start of a song in that situation, and requires that no frame is lost
++or repeated. No audio hardware is used.
+diff --git a/mod/tests/WasapiDrainProbe.cpp b/mod/tests/WasapiDrainProbe.cpp
+index ed42f17..4ed9f95 100644
+--- a/mod/tests/WasapiDrainProbe.cpp
++++ b/mod/tests/WasapiDrainProbe.cpp
+@@ -39,7 +39,7 @@ struct Source final : IIntegerPcmSource {
+ 
+ bool Run(unsigned rate, unsigned bits, bool wait, unsigned tail, bool pause,
+          bool notified = false, bool initialWait = false, unsigned fills = 21,
+-         bool sealedEmpty = false) {
++         bool sealedEmpty = false, bool release = false) {
+     struct Event {
+         HANDLE handle{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+         ~Event() { if (handle) CloseHandle(handle); }
+@@ -57,19 +57,32 @@ bool Run(unsigned rate, unsigned bits, bool wait, unsigned tail, bool pause,
+     config.periodFrames = rate * 30 / 1000;
+     config.sourceReadyEvent = notified ? ready.handle : nullptr;
+     auto hr = sink.Open(config);
+-    std::printf("OPEN rate=%u bits=%u wait=%d tail=%u pause=%d notify=%d initialWait=%d fills=%u sealedEmpty=%d hr=%08lx frames=%u\n",
+-        rate, bits, wait, tail, pause, notified, initialWait, fills, sealedEmpty, hr, sink.BufferFrames());
++    std::printf("OPEN rate=%u bits=%u wait=%d tail=%u pause=%d notify=%d initialWait=%d fills=%u sealedEmpty=%d release=%d hr=%08lx frames=%u\n",
++        rate, bits, wait, tail, pause, notified, initialWait, fills, sealedEmpty, release, hr, sink.BufferFrames());
+     if (FAILED(hr)) return false;
+     hr = sink.Start(source);
+     const auto deadline = GetTickCount64() + 5000;
+     bool paused = false;
++    unsigned released = 0;
++    // Gives the endpoint back while paused, as after a long pause of the
++    // listener, and opens it again.
++    const auto interrupt = [&] {
++        sink.Pause();
++        Sleep(100);
++        if (release && sink.ReleaseWhilePaused()) {
++            ++released;
++            Sleep(100);
++        }
++        hr = sink.Start(source);
++    };
+     while (SUCCEEDED(hr) && !sink.EndOfStreamComplete() &&
+            sink.State() != WasapiSinkState::Faulted && GetTickCount64() < deadline) {
+         if (notified && sink.WaitingForSource()) SetEvent(ready.handle);
+-        if (pause && !paused && sink.EndOfStreamSubmitted()) {
+-            sink.Pause();
+-            Sleep(100);
+-            hr = sink.Start(source);
++        if (release && released == 0 && sink.Stats().submittedBuffers > fills / 2) {
++            interrupt();
++            if (released == 0) hr = E_FAIL;
++        } else if (pause && !paused && sink.EndOfStreamSubmitted()) {
++            interrupt();
+             paused = true;
+         }
+         Sleep(5);
+@@ -102,9 +115,10 @@ int main(int argc, char** argv) {
+     int cases = 0;
+     const auto run = [&](unsigned rate, unsigned bits, bool wait, unsigned tail,
+                          bool pause, bool notified = false, bool initialWait = false,
+-                         unsigned fills = 21, bool sealedEmpty = false) {
++                         unsigned fills = 21, bool sealedEmpty = false,
++                         bool release = false) {
+         ++cases;
+-        if (!Run(rate, bits, wait, tail, pause, notified, initialWait, fills, sealedEmpty))
++        if (!Run(rate, bits, wait, tail, pause, notified, initialWait, fills, sealedEmpty, release))
+             ++failures;
+     };
+     for (unsigned rate : {192000u, 96000u, 44100u}) {
+@@ -114,6 +128,10 @@ int main(int argc, char** argv) {
+             run(rate, 24, wait, 1, true);
+             run(rate, 16, wait, 1, false);
+             run(rate, 24, wait, 1, false, true, true);
++            // The endpoint is given back in the middle, and once more while
++            // the end is draining.
++            for (bool pause : {false, true})
++                run(rate, 24, wait, 1, pause, false, false, 21, false, true);
+         }
+         // The very first packet is terminal (empty, partial, full): the EOS
+         // drain must wait for the first Start; a stale pre-Start clock

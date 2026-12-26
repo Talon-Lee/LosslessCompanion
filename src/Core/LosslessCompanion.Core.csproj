@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>LosslessCompanion</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="hant-hans.txt" LogicalName="hant-hans.txt" />
+    <EmbeddedResource Include="en.json" LogicalName="en.json" />
+    <EmbeddedResource Include="en-windows.json" LogicalName="en-windows.json" />
+  </ItemGroup>
+</Project>

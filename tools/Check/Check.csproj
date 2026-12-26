@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Tries the parts that need a real Windows PC: the database, the DAC, AMExclusive and Apple Music. Prints numbers, never names of songs. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Check</AssemblyName>
+    <RootNamespace>LosslessCompanion</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Core/LosslessCompanion.Core.csproj" />
+    <Compile Include="../../src/App/Windows/Automation.cs;../../src/App/Windows/AppleMusicTransport.cs;../../src/App/Windows/AppleMusicWindow.cs" />
+    <None Include="../../native/out/lcaudio.dll" Link="lcaudio.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- net10.0 is for tests and screenshots on any system, the other one is what ships. -->
+    <TargetFrameworks>net10.0;net10.0-windows10.0.19041.0</TargetFrameworks>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LosslessCompanion</AssemblyName>
+    <RootNamespace>LosslessCompanion</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationIcon>Assets/app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.1.1</Version>
+    <Product>Lossless Companion</Product>
+    <Description>Lossless Companion</Description>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <TieredPGO>true</TieredPGO>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+  <!-- What people get: everything it needs is in the folder, compiled ahead so that it opens at once. -->
+  <PropertyGroup Condition="'$(TargetFramework)' != 'net10.0' and '$(Configuration)' == 'Release'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 25 MB of declarations, hardly any code. -->
+    <PublishReadyToRunExclude Include="Microsoft.Windows.SDK.NET.dll" />
+  </ItemGroup>
+  <Target Name="LeaveOutSymbols" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Headless" Version="12.2.2" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <ProjectReference Include="../Core/LosslessCompanion.Core.csproj" />
+    <AvaloniaResource Include="Assets/**" />
+    <None Include="../../native/out/lcaudio.dll" Link="lcaudio.dll" CopyToOutputDirectory="PreserveNewest" Condition="'$(TargetFramework)' != 'net10.0'" />
+    <None Include="../../native/out/liblcaudio.so" Link="liblcaudio.so" CopyToOutputDirectory="PreserveNewest" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <Compile Remove="Windows/**" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <Compile Remove="Preview.cs" Condition="'$(TargetFramework)' != 'net10.0'" />
+    <Using Include="Avalonia" />
+    <Using Include="Avalonia.Controls" />
+    <Using Include="Avalonia.Media" />
+    <Using Include="Avalonia.Layout" />
+  </ItemGroup>
+</Project>
