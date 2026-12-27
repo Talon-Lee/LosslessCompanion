@@ -205,6 +205,7 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 ## 實測發現的 Music 行為
 
 - `play` 的 `once` 參數對串流無效，腳本播放也不帶歌單順序。無論用 ID 或位置指定歌曲，播完都會進入自動播放，所以由本 App 在歌曲結束前主動換歌。
+- Music 照順序處理播放指令，換過去之前回報的都是舊歌。平常約 0.3 秒；剛接回一首暫停很久的歌又馬上換歌時，要先把舊歌載入完，2026-12-27 實測 3.4 秒。所以 `PlaybackCoordinator` 記下 Music 換歌前可能回報的歌（`outgoingTrackIDs`），新歌確實開始播之前看到它們都不算使用者換歌；舊歌一直往前播，或過了 10 秒還沒換，就重送播放指令，最多 4 次。等橋接開好時被新歌取代的指令由 `AppleMusicTransport` 丟掉。
 - 串流換歌因此不是無縫的。要無縫就要把歌單交給 Music 自己播，但腳本無法從中間某一首開始。
 - 自動播放的歌曲是 `URL track`，通知裡沒有 PersistentID，要靠輪詢才認得出來。
 - Music 冷啟動時會恢復上次的停止狀態，蓋掉剛收到的播放指令，所以會檢查並重送。

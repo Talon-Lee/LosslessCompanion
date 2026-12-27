@@ -574,6 +574,171 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(stream.played.count, 2)
     }
 
+    // MARK: Music 換歌慢
+
+    /// 2026-12-27 的現場：暫停很久的協奏曲剛按繼續播放，不到一秒又選了 Heimenkyo。
+    /// Music 先把舊的載入完才換歌，3.4 秒後才換到新歌，這段時間回報的都是舊的
+    private func startWhileMusicIsStillOnThePausedTrack() {
+        startStream([streamItem("concerto", trackID: "C0", seconds: 1_040)])
+        stream.onProgress?(355.45, "C0")
+        stream.onEvent?(.paused(trackID: "C0"))
+        clock.advance(1_200)
+        player.togglePause()
+        clock.advance(0.9)
+        player.play(items: [streamItem("before", trackID: "B0"), streamItem("heimenkyo", trackID: "4E", seconds: 194),
+                            streamItem("after", trackID: "A0")], startIndex: 1)
+        stream.finishPlay()
+        clock.advance(3)
+    }
+
+    func testSlowSwitchKeepsTheChosenTrack() {
+        startWhileMusicIsStillOnThePausedTrack()
+
+        stream.onEvent?(.playing(trackID: "C0"))
+        stream.onProgress?(355.45, "C0")
+
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.currentItem?.title, "heimenkyo")
+        XCTAssertEqual(player.queue.count, 3)
+        XCTAssertEqual(player.clock.elapsed, 0, "the old track's position is not this track's")
+
+        stream.onEvent?(.playing(trackID: "4E"))
+        stream.onProgress?(1.5, "4E")
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.clock.elapsed, 1.5)
+        XCTAssertEqual(stream.played.count, 2, "nothing was sent again")
+    }
+
+    func testSlowSwitchIsNotTakenForAStuckMusic() {
+        var stuck = 0
+        player.isMusicOutputStuck = { true }
+        player.onMusicStuck = { stuck += 1 }
+        startWhileMusicIsStillOnThePausedTrack()
+
+        stream.onProgress?(355.45, "C0")
+
+        XCTAssertEqual(stuck, 0)
+        XCTAssertEqual(player.currentItem?.title, "heimenkyo")
+    }
+
+    func testTracksSkippedOverQuicklyAreNotTakenForTheUsersChoice() {
+        startStream([streamItem("a", trackID: "A"), streamItem("b", trackID: "B"), streamItem("c", trackID: "C")])
+        stream.onProgress?(30, "A")
+        player.next()
+        player.next()
+        stream.finishPlay()
+        settle()
+
+        stream.onProgress?(30, "A")
+        stream.onProgress?(0, "B")
+
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.currentItem?.title, "c")
+    }
+
+    /// 指令送出後 Music 才播完上一首，自動播放搶先接上
+    func testAutoplayThatSlipsInBeforeTheNextTrackIsIgnored() {
+        startStream([streamItem("a", trackID: "A", seconds: 100), streamItem("b", trackID: "B")])
+        stream.onProgress?(98, "A")
+        fireLastTimer()
+        stream.finishPlay()
+        clock.advance(1)
+        stream.onProgress?(0.2, "AUTOPLAY")
+        settle()
+
+        stream.onProgress?(3, "AUTOPLAY")
+
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.currentItem?.title, "b")
+    }
+
+    /// App 剛開啟，還沒聽 Music 說過它停在哪一首
+    func testTrackMusicWasOnBeforeTheFirstCommandIsIgnored() {
+        player.play(items: [streamItem("a", trackID: "A")], startIndex: 0)
+        stream.finishPlay()
+        clock.advance(1)
+        stream.onProgress?(40, "OLD")
+        settle()
+
+        stream.onProgress?(40, "OLD")
+
+        XCTAssertEqual(player.currentItem?.title, "a")
+        XCTAssertEqual(player.status, .playing)
+    }
+
+    /// 舊的還一直往前播：指令沒有生效，重送一次
+    func testPlayIsResentWhenMusicKeepsPlayingTheOldTrack() {
+        startStream([streamItem("a", trackID: "A"), streamItem("b", trackID: "B")])
+        stream.onProgress?(30, "A")
+        player.next()
+        stream.finishPlay()
+        settle()
+        stream.onProgress?(33, "A")
+        stream.onProgress?(34, "A")
+
+        fireLastTimer()
+
+        XCTAssertEqual(stream.played.map(\.trackID), ["A", "B", "B"])
+        XCTAssertEqual(player.currentItem?.title, "b")
+    }
+
+    /// 舊的停在原地：可能只是在載入，太早重送會讓新歌開始兩次
+    func testPlayIsResentOnlyLateWhenTheOldTrackDoesNotMove() {
+        startWhileMusicIsStillOnThePausedTrack()
+        stream.onProgress?(355.45, "C0")
+        stream.onProgress?(355.45, "C0")
+        fireLastTimer()
+        XCTAssertEqual(stream.played.count, 2)
+
+        clock.advance(10)
+        stream.onProgress?(355.45, "C0")
+        fireLastTimer()
+
+        XCTAssertEqual(stream.played.map(\.trackID), ["C0", "4E", "4E"])
+    }
+
+    func testMusicThatNeverLeavesTheOldTrackEndsWithAMessage() {
+        startStream([streamItem("a", trackID: "A")])
+        stream.onProgress?(30, "A")
+        player.play(items: [streamItem("b", trackID: "B")], startIndex: 0)
+        for second in 0..<4 {
+            stream.finishPlay()
+            settle()
+            stream.onProgress?(33 + Double(second) * 4, "A")
+            stream.onProgress?(34 + Double(second) * 4, "A")
+            fireLastTimer()
+        }
+
+        XCTAssertEqual(stream.played.map(\.trackID), ["A", "B", "B", "B", "B"])
+        XCTAssertEqual(player.status, .idle)
+        XCTAssertNotNil(player.message)
+    }
+
+    /// 新歌確實開始播以後，回到舊的那首就是使用者自己換的
+    func testGoingBackToTheOldTrackInMusicStillReleasesTheQueue() {
+        startStream([streamItem("a", trackID: "A"), streamItem("b", trackID: "B")])
+        stream.onProgress?(30, "A")
+        player.next()
+        stream.finishPlay()
+        settle()
+        stream.onProgress?(5, "B")
+
+        stream.onEvent?(.playing(trackID: "A"))
+
+        XCTAssertEqual(player.status, .idle)
+        XCTAssertNotNil(player.message)
+    }
+
+    func testThirdTrackDuringASlowSwitchStillReleasesTheQueue() {
+        startWhileMusicIsStillOnThePausedTrack()
+        stream.onProgress?(355.45, "C0")
+
+        stream.onProgress?(2, "OTHER")
+
+        XCTAssertEqual(player.status, .idle)
+        XCTAssertNotNil(player.message)
+    }
+
     func testStopNearEndWithAutoplayOffAdvances() {
         startStream([streamItem("a", trackID: "A", seconds: 100), streamItem("b", trackID: "B")])
         stream.onProgress?(98, "A")

@@ -16,6 +16,10 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     var onSeek: (() -> Void)?
 
     private let runner: MusicScriptRunner
+    /// 送出播放指令；測試時換掉，才不會真的控制 Music
+    private let send: (String, @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) -> Void
+    /// 每要求播一首就加一，等橋接時被取代的指令就不送了
+    private var playRequest = 0
     private var playerState: String?
     private var pollTimer: Timer?
     private var isPolling = false
@@ -29,8 +33,10 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     private static let pauseTimeout: TimeInterval = 6
     private static let pollInterval: TimeInterval = 1
 
-    init(runner: MusicScriptRunner = .shared) {
+    init(runner: MusicScriptRunner = .shared,
+         send: ((String, @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) -> Void)? = nil) {
         self.runner = runner
+        self.send = send ?? { runner.run($0, completion: $1) }
         super.init()
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(playerInfoChanged(_:)),
@@ -47,14 +53,19 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     var prepare: ((@escaping () -> Void) -> Void)?
 
     func play(_ reference: StreamReference, completion: @escaping (Error?) -> Void) {
+        playRequest &+= 1
+        let request = playRequest
         guard let prepare else { return start(reference, completion: completion) }
-        prepare { [weak self] in self?.start(reference, completion: completion) }
+        prepare { [weak self] in
+            guard let self, self.playRequest == request else { return }
+            self.start(reference, completion: completion)
+        }
     }
 
     private func start(_ reference: StreamReference, completion: @escaping (Error?) -> Void) {
         do {
             let script = try MusicScripts.play(playlistID: reference.playlistID, trackID: reference.trackID)
-            runner.run(script) { result in
+            send(script) { result in
                 if case .failure(let error) = result { completion(error) }
                 else { completion(nil) }
             }
@@ -64,9 +75,15 @@ final class AppleMusicTransport: NSObject, StreamTransport {
         }
     }
 
+    /// 開橋接要一秒左右，這段時間使用者可能已經選了別首。接回舊歌的指令若還是送出，
+    /// Music 會先把舊歌載入完才換，新歌要多等好幾秒
     func resume() {
-        guard let prepare else { return runner.run(MusicScripts.resume) { _ in } }
-        prepare { [weak self] in self?.runner.run(MusicScripts.resume) { _ in } }
+        let request = playRequest
+        guard let prepare else { return send(MusicScripts.resume) { _ in } }
+        prepare { [weak self] in
+            guard let self, self.playRequest == request else { return }
+            self.send(MusicScripts.resume) { _ in }
+        }
     }
 
     /// 換取樣率的橋接重設完成後接回播放；橋接已經就緒，不需要再 prepare

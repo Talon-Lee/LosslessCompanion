@@ -335,11 +335,22 @@ struct NowPlayingDisplay: View {
                 LCDVUSlot(isWideEnough: width >= Self.minimumWidthForVU)
             }
             else {
-                Image(systemName: "music.note")
-                    .font(.system(size: 18))
-                    .accessibilityHidden(true)
-                    .foregroundStyle(Theme.tertiaryInk)
-                    .frame(maxWidth: .infinity)
+                VStack(spacing: 6) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 18))
+                        .accessibilityHidden(true)
+                        .foregroundStyle(Theme.tertiaryInk)
+                    // 不是使用者自己停的，要說為什麼停，不能只剩一塊空白
+                    if let message = player.message {
+                        Text(message)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.secondaryInk)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity)
             }
         }
         .modifier(MeterGlide())

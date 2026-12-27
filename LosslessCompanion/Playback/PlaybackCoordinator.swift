@@ -70,6 +70,16 @@ final class PlaybackCoordinator: ObservableObject {
     /// Music 確實開始播這首之前，它的停止與暫停通知都只是啟動過程
     private var musicConfirmed = false
     private var streamStartedAt = Date.distantPast
+    /// Music 最後回報的歌，不管有沒有採用
+    private var reportedTrackID: String?
+    /// 最後一次請 Music 播的歌
+    private var requestedTrackID: String?
+    /// Music 換到這首之前還可能回報的歌：它原本停著的那首、被更新的指令取代的那幾首，
+    /// 和指令剛送出時搶先接上的自動播放。見 isOutgoing
+    private var outgoingTrackIDs = Set<String>()
+    private var outgoingPosition: TimeInterval?
+    /// 舊歌還在往前播，代表播放指令沒有生效，不是還在載入
+    private var isOutgoingAdvancing = false
     private var isRestartingMusic = false
     /// 剛重開的 Music 還在載入，回報的是上次的歌，輸出也還沒啟動，這段時間不能再判定卡住
     private var musicColdStartUntil = Date.distantPast
@@ -439,6 +449,11 @@ final class PlaybackCoordinator: ObservableObject {
             return
         }
         ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
+        // 上一次請它播的歌已經開始播，更早的就不會再出現了
+        if musicConfirmed { outgoingTrackIDs = [] }
+        outgoingTrackIDs.formUnion([reportedTrackID, requestedTrackID].compactMap { $0 })
+        outgoingTrackIDs.remove(reference.trackID)
+        requestedTrackID = reference.trackID
         musicConfirmed = false
         streamStartedAt = now()
         playAttempts = 0
@@ -462,6 +477,8 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func sendPlay(_ reference: StreamReference, token: Int) {
         playAttempts += 1
+        outgoingPosition = nil
+        isOutgoingAdvancing = false
         stream.play(reference) { [weak self] error in
             guard let self, self.generation == token else { return }
             if let error {
@@ -470,6 +487,8 @@ final class PlaybackCoordinator: ObservableObject {
             else {
                 self.streamFailures = 0
                 self.status = .playing
+                // 開橋接、等 DAC 放開可能就花掉一兩秒，從指令真的送出時重新算
+                self.ignoreMusicUntil = self.now().addingTimeInterval(Self.musicSettleTime)
                 self.stream.setPositionPolling(true)
                 self.armStartCheck(reference, token: token)
             }
@@ -480,7 +499,7 @@ final class PlaybackCoordinator: ObservableObject {
         let check = DispatchWorkItem { [weak self] in
             guard let self, self.generation == token, self.musicActive, !self.musicConfirmed else { return }
             // 還沒停止代表 Music 只是在緩衝，繼續等
-            guard self.stream.isStopped else { return self.armStartCheck(reference, token: token) }
+            guard self.stream.isStopped || self.isPlayIgnored else { return self.armStartCheck(reference, token: token) }
             guard self.playAttempts < Self.maxPlayAttempts else {
                 return self.handleStreamFailure(MusicScriptError.failed(0, String(localized: "沒有開始播放")))
             }
@@ -677,6 +696,7 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private func handleStream(_ event: StreamEvent) {
+        noteReported(event.trackID)
         if handleAutoplayWatch(event) { return }
         guard now() >= ignoreMusicUntil, !isHoldingMusic else { return }
 
@@ -690,6 +710,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
 
         guard musicActive, let item = currentItem else { return }
+        if let trackID = event.trackID, isOutgoing(trackID) { return }
         switch event {
         case .playing(let trackID):
             if let trackID, let expected = item.stream?.trackID, trackID != expected {
@@ -738,7 +759,13 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private func handleProgress(_ position: TimeInterval, trackID: String?) {
+        noteReported(trackID)
         guard musicActive, status == .playing, let item = currentItem else { return }
+        if let trackID, isOutgoing(trackID) {
+            isOutgoingAdvancing = outgoingPosition.map { position > $0 } ?? false
+            outgoingPosition = position
+            return
+        }
         if let trackID, let expected = item.stream?.trackID, trackID != expected {
             // 剛送出播放指令時，Music 回報的可能還是上一首。自動播放不是我們送的指令，不必等
             if now() >= ignoreMusicUntil || (!isHoldingMusic && isAutoplayStart(after: item)) {
@@ -758,6 +785,27 @@ final class PlaybackCoordinator: ObservableObject {
         clock.elapsed = position
         // Music 沒有回報長度的歌沒有結尾可以等
         if item.listedDuration > 0 { armEndTimer(remaining: item.listedDuration - position) }
+    }
+
+    /// 我們自己的指令送出後那幾秒內出現的別首，是換歌過程的一部分，不是使用者選的
+    private func noteReported(_ trackID: String?) {
+        guard let trackID else { return }
+        reportedTrackID = trackID
+        if musicActive, !musicConfirmed, now() < ignoreMusicUntil, trackID != requestedTrackID {
+            outgoingTrackIDs.insert(trackID)
+        }
+    }
+
+    /// Music 還沒換到這首，回報的仍是舊歌。它照順序做事：剛被要求接回一首暫停很久的歌時，要先把那首載入完
+    /// 才會換歌，實測 3.4 秒，網路慢就更久。所以看的是哪一首，不是過了幾秒；當成使用者換歌就會把整份狀態清空
+    private func isOutgoing(_ trackID: String) -> Bool {
+        !musicConfirmed && outgoingTrackIDs.contains(trackID)
+    }
+
+    /// Music 還留在舊歌，而且不像是在載入：舊歌一直往前播，或是等了很久都沒有換
+    private var isPlayIgnored: Bool {
+        guard let reportedTrackID, isOutgoing(reportedTrackID) else { return false }
+        return isOutgoingAdvancing || isMusicStarted
     }
 
     private var isMusicStarted: Bool {

@@ -252,6 +252,13 @@ enum StreamEvent: Equatable {
     case playing(trackID: String?)
     case paused(trackID: String?)
     case stopped
+
+    var trackID: String? {
+        switch self {
+        case .playing(let trackID), .paused(let trackID): return trackID
+        case .stopped: return nil
+        }
+    }
 }
 
 protocol StreamTransport: AnyObject {
