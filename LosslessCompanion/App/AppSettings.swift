@@ -121,6 +121,7 @@ final class AppSettings: ObservableObject {
         static let outputOptions = "outputOptions"
         static let verifiesStreamSamples = "verifiesStreamSamples"
         static let followsMusicAutoplay = "followsMusicAutoplay"
+        static let showsMusicPlayback = "showsMusicPlayback"
         static let notifiesTrackChanges = "notifiesTrackChanges"
         static let usesHogBridge = "usesHogBridge"
         static let processesInbox = "processesInbox"
@@ -195,6 +196,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(followsMusicAutoplay, forKey: Key.followsMusicAutoplay) }
     }
 
+    /// 使用者直接在 Music 播的歌要不要顯示在播放列。只管顯示：不論開或關，聲音都一樣經過橋接
+    @Published var showsMusicPlayback: Bool {
+        didSet { defaults.set(showsMusicPlayback, forKey: Key.showsMusicPlayback) }
+    }
+
     /// 需要系統音訊錄音權限，所以預設關閉
     @Published var verifiesStreamSamples: Bool {
         didSet { defaults.set(verifiesStreamSamples, forKey: Key.verifiesStreamSamples) }
@@ -255,6 +261,7 @@ final class AppSettings: ObservableObject {
         keepsRunningInBackground = defaults.object(forKey: Key.keepsRunningInBackground) as? Bool ?? true
         verifiesStreamSamples = defaults.bool(forKey: Key.verifiesStreamSamples)
         followsMusicAutoplay = defaults.object(forKey: Key.followsMusicAutoplay) as? Bool ?? true
+        showsMusicPlayback = defaults.object(forKey: Key.showsMusicPlayback) as? Bool ?? true
         notifiesTrackChanges = defaults.object(forKey: Key.notifiesTrackChanges) as? Bool ?? true
         usesHogBridge = defaults.object(forKey: Key.usesHogBridge) as? Bool ?? true
         processesInbox = defaults.object(forKey: Key.processesInbox) as? Bool ?? true

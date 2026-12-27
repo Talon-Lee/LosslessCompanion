@@ -467,6 +467,11 @@ struct SettingsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
             }
+            Toggle(SettingsItem.musicPlayback.title, isOn: $settings.showsMusicPlayback)
+                .settingsAnchor(.musicPlayback)
+            Text(SettingsItem.musicPlayback.detail ?? "")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
             Toggle(SettingsItem.autoplay.title, isOn: $settings.followsMusicAutoplay)
                 .settingsAnchor(.autoplay)
             Text(SettingsItem.autoplay.detail ?? "")
@@ -577,7 +582,7 @@ enum SettingsItem: String, CaseIterable {
     case theme, colorScheme, language
     case outputDevice, defaultSource, keepsRunning, trackNotifications, lockIn, dacVolume, forcesMaxVolume
     case waveform, vuMeter, vuReference
-    case sync, autoplay, hogMode, verifiesStream
+    case sync, musicPlayback, autoplay, hogMode, verifiesStream
     case review, organizeHistory
     case about
 
@@ -588,7 +593,7 @@ enum SettingsItem: String, CaseIterable {
         case .outputDevice, .defaultSource, .keepsRunning, .trackNotifications, .lockIn, .dacVolume, .forcesMaxVolume:
             return .playback
         case .waveform, .vuMeter, .vuReference: return .meters
-        case .sync, .autoplay, .hogMode, .verifiesStream: return .appleMusic
+        case .sync, .musicPlayback, .autoplay, .hogMode, .verifiesStream: return .appleMusic
         case .review, .organizeHistory: return .review
         case .about: return .about
         }
@@ -612,6 +617,7 @@ enum SettingsItem: String, CaseIterable {
         case .vuMeter: return String(localized: "顯示 VU 錶")
         case .vuReference: return String(localized: "VU 錶 0 VU 基準")
         case .sync: return String(localized: "立即同步播放列表")
+        case .musicPlayback: return String(localized: "顯示直接在 Apple Music 播放的歌")
         case .autoplay: return String(localized: "跟隨 Apple Music 自動播放")
         case .hogMode: return String(localized: "Hog 模式")
         case .verifiesStream: return String(localized: "驗證串流樣本")
@@ -642,6 +648,8 @@ enum SettingsItem: String, CaseIterable {
             return String(localized: "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。")
         case .vuReference:
             return String(localized: "依歌曲校準：0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準：指針代表實際電平，可以比較不同歌曲哪首比較大聲；母帶很大聲的歌在 −18 dBFS 會常頂到 +3。")
+        case .musicPlayback:
+            return String(localized: "開啟時，你在 Apple Music 選的歌會顯示在播放列、播放視窗與 Dock 選單，換歌、暫停與進度都會同步。只影響顯示，不影響音質：開或關，聲音走的路徑都一樣。")
         case .autoplay:
             return String(localized: "開啟時，佇列的最後一首播完後，Apple Music 自動接著播的歌會顯示在播放列，DAC 取樣率照樣跟著每首歌切換。關閉時，最後一首播完就暫停 Apple Music。")
         case .hogMode:
@@ -675,7 +683,7 @@ enum SettingsItem: String, CaseIterable {
         case .about: return ["LosslessCompanion"]
         case .autoplay: return ["Autoplay"]
         case .trackNotifications: return [String(localized: "macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")]
-        case .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume, .waveform, .vuMeter, .sync, .verifiesStream:
+        case .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume, .waveform, .vuMeter, .sync, .musicPlayback, .verifiesStream:
             return []
         }
     }

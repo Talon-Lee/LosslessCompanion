@@ -2,7 +2,7 @@
 //  NowPlayingPublisher.swift
 //  LosslessCompanion
 //
-//  媒體鍵、控制中心與鎖定畫面。閒置時不宣告自己在播放，媒體鍵才會回到 Apple Music。
+//  媒體鍵、控制中心與鎖定畫面。閒置與跟隨 Music 時不宣告自己在播放，媒體鍵才會回到 Apple Music。
 //
 
 import AppKit
@@ -11,6 +11,12 @@ import MediaPlayer
 
 /// 歌曲資訊與播放狀態對應到系統欄位，沒有副作用，可以直接測試
 enum NowPlayingSnapshot {
+    /// 要向系統宣告的歌。使用者在 Music 播的歌由 Music 自己宣告，媒體鍵直接控制它
+    static func announcedItem(_ player: PlaybackCoordinator) -> QueueItem? {
+        guard player.status != .idle, let item = player.currentItem, !item.isFollowed else { return nil }
+        return item
+    }
+
     static func info(item: QueueItem, status: PlaybackCoordinator.Status, elapsed: TimeInterval) -> [String: Any] {
         [
             MPMediaItemPropertyTitle: item.title,
@@ -52,6 +58,12 @@ final class NowPlayingPublisher {
             .sink { [weak self] _, _ in self?.publish() }
             .store(in: &cancellables)
 
+        // 跟上 Music 自己播的歌時，位置與狀態可能都沒變，只有歌換了
+        player.$queue.map { $0.map(\.id) }.removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.publish() }
+            .store(in: &cancellables)
+
         player.clock.$elapsed
             .throttle(for: .seconds(Self.elapsedSyncInterval), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in self?.publish() }
@@ -82,7 +94,7 @@ final class NowPlayingPublisher {
     }
 
     private func publish() {
-        guard player.status != .idle, let item = player.currentItem else {
+        guard let item = NowPlayingSnapshot.announcedItem(player) else {
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
             return

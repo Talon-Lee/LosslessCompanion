@@ -156,7 +156,7 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 - **Appearance & Language**: light/dark, four themes (Default, Moon Haze, Harbor Dawn, Snow Country), Traditional Chinese/English (applies after relaunching).
 - **Playback and Output**: exclusive output device, default playback source, keep running in the background after closing the window, song notifications in the background. Each DAC also has its own wait after a sample rate change (raise it if song starts get cut off) and a switch to fix its volume at 100% during playback.
 - **Waveform and VU Meter**: show or hide each one, and set the VU meter's reference level.
-- **Apple Music**: sync playlists now, follow Apple Music Autoplay (when off, Music pauses after the last song in the queue), Hog mode on/off, verify stream samples.
+- **Apple Music**: sync playlists now, show songs played directly in Apple Music (on by default; affects the display only, not sound quality), follow Apple Music Autoplay (when off, Music pauses after the last song in the queue), Hog mode on/off, verify stream samples.
 - **Review and Organize**: reviewed matches and Organize History.
 - **Keyboard Shortcuts** and **About**.
 

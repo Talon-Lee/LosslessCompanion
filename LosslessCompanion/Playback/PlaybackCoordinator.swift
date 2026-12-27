@@ -36,7 +36,9 @@ final class PlaybackCoordinator: ObservableObject {
     var onLocalPlayCounted: ((LibraryTrack) -> Void)?
     /// 佇列最後一首串流播完後，Music 接上的自動播放要跟著顯示（true），還是暫停 Music（false）
     var followsAutoplay: () -> Bool = { false }
-    /// 跟上了一首自動播放的歌。它是 Music 先開始播的，規格可能在這之前就到了
+    /// 使用者直接在 Music 播的歌，要不要跟著顯示。只影響這裡的畫面，不影響 Music 與聲音
+    var followsMusic: () -> Bool = { false }
+    /// 跟上了一首 Music 自己播的歌。它是 Music 先開始播的，規格可能在這之前就到了
     var onAutoplayFollowed: (() -> Void)?
     /// 這首歌照目前的配對該怎麼播。加入佇列之後才配對的歌，輪到時要用新的檔案
     var currentSource: (QueueItem) -> QueueItem = { $0 }
@@ -44,6 +46,9 @@ final class PlaybackCoordinator: ObservableObject {
     var currentItem: QueueItem? {
         currentIndex.flatMap { queue.indices.contains($0) ? queue[$0] : nil }
     }
+
+    /// 正在顯示使用者直接在 Music 播的歌
+    var isFollowingMusic: Bool { currentItem?.isFollowed == true }
 
     var activeRoute: PlaybackRoute? {
         status == .idle ? nil : currentItem?.route
@@ -66,6 +71,7 @@ final class PlaybackCoordinator: ObservableObject {
     private var streamFailures = 0
     private var endTimer: DispatchWorkItem?
     private var startCheck: DispatchWorkItem?
+    private var followCheck: DispatchWorkItem?
     private var playAttempts = 0
     /// Music 確實開始播這首之前，它的停止與暫停通知都只是啟動過程
     private var musicConfirmed = false
@@ -92,6 +98,8 @@ final class PlaybackCoordinator: ObservableObject {
     /// 換取樣率時橋接暫停了 Music：這段時間它的暫停與播放通知都是我們自己造成的
     private var isHoldingMusic = false
     private var holdWasOurs = false
+    /// 在這裡按了暫停，不是跟著 Music 變成暫停的
+    private var isPausedHere = false
 
     /// 佇列剛播完的這幾秒內，Music 開始播別首就是它接上的自動播放
     private struct AutoplayWatch {
@@ -103,6 +111,8 @@ final class PlaybackCoordinator: ObservableObject {
     private var autoplayWatch: AutoplayWatch?
     /// 正在讀自動播放的歌，值是當時的 generation；讀回來之前不重複讀
     private var autoplayReadToken: Int?
+    /// 正在讀的是使用者直接在 Music 播的歌，不是自動播放
+    private var followReadToken: Int?
     /// 在自動播放的歌上按了下一首，Music 換的歌要接著顯示
     private var skipsAutoplay = false
 
@@ -238,6 +248,9 @@ final class PlaybackCoordinator: ObservableObject {
         if currentIndex + 1 < queue.count {
             jump(to: currentIndex + 1)
         }
+        else if isFollowingMusic {
+            stream.skipToNextTrack()
+        }
         else if repeatMode == .all, !queue.isEmpty {
             jump(to: 0)
         }
@@ -251,7 +264,10 @@ final class PlaybackCoordinator: ObservableObject {
 
     func previous() {
         guard let currentIndex else { return }
-        if clock.elapsed > Self.restartThreshold || currentIndex == 0 {
+        if isFollowingMusic, clock.elapsed <= Self.restartThreshold {
+            stream.skipToPreviousTrack()
+        }
+        else if clock.elapsed > Self.restartThreshold || currentIndex == 0 {
             seek(to: 0)
         }
         else {
@@ -291,6 +307,11 @@ final class PlaybackCoordinator: ObservableObject {
     /// 回傳 false 代表目前不是由這裡在播串流，沒有東西要接回
     func musicWillRestart() -> Bool {
         guard musicActive, status != .idle, currentItem?.route == .appleMusic else { return false }
+        // Music 自己的播放順序不在這裡，重開之後接不回去
+        if isFollowingMusic {
+            release(message: nil)
+            return false
+        }
         generation &+= 1
         cancelTimers()
         musicActive = false
@@ -319,7 +340,8 @@ final class PlaybackCoordinator: ObservableObject {
     func setRateSwitchHold(_ active: Bool) {
         isHoldingMusic = active
         if active {
-            holdWasOurs = musicActive
+            // 使用者在 Music 播的歌（包括剛換過去、還在讀是哪一首）和沒有在跟隨時一樣，一律接回
+            holdWasOurs = musicActive && !isFollowingMusic && followReadToken != generation
         }
         else {
             ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
@@ -330,7 +352,7 @@ final class PlaybackCoordinator: ObservableObject {
     var canResumeAfterRateSwitch: Bool {
         // 不跟隨自動播放時，佇列播完後才開始的歌不能被接回去播
         if isBlockingAutoplay { return false }
-        guard holdWasOurs else { return true }
+        guard holdWasOurs else { return !(isFollowingMusic && status == .paused && isPausedHere) }
         return musicActive && status != .paused && status != .idle
     }
 
@@ -348,6 +370,17 @@ final class PlaybackCoordinator: ObservableObject {
             stream.pauseIfPlaying {}
         }
         reset(message: nil)
+    }
+
+    /// App 剛開啟或剛打開設定時，Music 可能已經在播
+    func followMusicIfPlaying() {
+        guard status == .idle else { return }
+        followMusic(after: .stopped)
+    }
+
+    /// 關掉設定：只收起顯示，Music 照樣播
+    func stopFollowingMusic() {
+        if isFollowingMusic { release(message: status == .playing ? Self.otherSongMessage : nil) }
     }
 
     /// App 結束時呼叫，DAC 要先還原
@@ -389,6 +422,7 @@ final class PlaybackCoordinator: ObservableObject {
         clock.duration = queue[index].duration
         sourceFormat = queue[index].route == .local ? queue[index].local?.format : nil
         message = nil
+        isPausedHere = false
         listenedTime = 0
         lastPosition = nil
         hasCountedPlay = false
@@ -540,6 +574,7 @@ final class PlaybackCoordinator: ObservableObject {
     private func setPaused(_ paused: Bool) {
         guard let item = currentItem else { return }
         status = paused ? .paused : .playing
+        isPausedHere = paused
         cancelTimers()
         ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
         switch item.route {
@@ -562,7 +597,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func advance() {
         guard let index = currentIndex else { return }
-        if repeatMode == .one {
+        if repeatMode == .one, !isFollowingMusic {
             start(at: index)
         }
         else if index + 1 < queue.count {
@@ -610,6 +645,8 @@ final class PlaybackCoordinator: ObservableObject {
         clock.duration = 0
         autoplayWatch = nil
         skipsAutoplay = false
+        // 使用者在 Music 播的歌不能從這裡播，不留在清單裡
+        if queue.contains(where: \.isFollowed) { queue.removeAll(where: \.isFollowed) }
         self.message = message
     }
 
@@ -698,19 +735,36 @@ final class PlaybackCoordinator: ObservableObject {
     private func handleStream(_ event: StreamEvent) {
         noteReported(event.trackID)
         if handleAutoplayWatch(event) { return }
-        guard now() >= ignoreMusicUntil, !isHoldingMusic else { return }
+        guard now() >= ignoreMusicUntil, !isHoldingMusic else {
+            if isFollowingMusic || (status == .idle && event.isPlaying) { armFollowCheck(after: event) }
+            return
+        }
 
         // 本地播放期間使用者回到 Music 按播放，就把 DAC 交還給它
         if engineActive {
             if case .playing = event {
                 stop()
                 message = String(localized: "已交還給 Apple Music")
+                if followsMusic() { followMusic() }
             }
             return
         }
 
-        guard musicActive, let item = currentItem else { return }
-        if let trackID = event.trackID, isOutgoing(trackID) { return }
+        guard musicActive, let item = currentItem else {
+            if status == .idle { handleIdleStream(event) }
+            return
+        }
+        if let trackID = event.trackID {
+            if isOutgoing(trackID) { return }
+            // 暫停中也可能換歌
+            if item.isFollowed, trackID != item.stream?.trackID {
+                return handleForeignTrack(item, after: event)
+            }
+        }
+        else if item.isFollowed, case .paused = event {
+            // 暫停中不輪詢，通知又沒帶歌曲：在 Music 或這裡按了下一首時要自己確認
+            armFollowCheck(after: event)
+        }
         switch event {
         case .playing(let trackID):
             if let trackID, let expected = item.stream?.trackID, trackID != expected {
@@ -725,8 +779,13 @@ final class PlaybackCoordinator: ObservableObject {
                 status = .paused
             }
         case .stopped:
-            if isNearEnd(of: item) {
+            if isNearEnd(of: item), !item.isFollowed || hasNext {
                 finishStream()
+            }
+            else if item.isFollowed {
+                // 在 Music 點別首時會先收到停止，緊接著才開始播，不要閃一下空白
+                status = .paused
+                armFollowCheck(after: event)
             }
             else if status != .preparing, isMusicStarted {
                 musicActive = false
@@ -737,10 +796,15 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     /// 接近結尾時換歌是 Music 自己接上的自動播放，不是使用者的操作
-    private func handleForeignTrack(_ item: QueueItem) {
+    private func handleForeignTrack(_ item: QueueItem, after event: StreamEvent = .playing(trackID: nil)) {
         // 已經在讀換上的歌
         if autoplayReadToken == generation { return }
-        if isAutoplayStart(after: item) {
+        if item.isFollowed {
+            // 在這裡加了接下來要播的歌，這首播完就接回來；否則 Music 播什麼就顯示什麼
+            if hasNext, isNearEnd(of: item) { finishStream() }
+            else { followMusic(after: event) }
+        }
+        else if isAutoplayStart(after: item) {
             followAutoplay(replacing: item.stream?.trackID, base: nil)
         }
         else if isNearEnd(of: item) {
@@ -750,12 +814,22 @@ final class PlaybackCoordinator: ObservableObject {
             // 還沒真的開始就跳走，輸出也沒在跑：不是使用者換歌，是 Music 卡住了
             if now() >= musicColdStartUntil { onMusicStuck() }
         }
+        else if followsMusic() {
+            followMusic()
+        }
         else {
             // 使用者在 Music 點了別的歌，這份佇列就不再由我們控制
-            musicActive = false
-            stream.setPositionPolling(false)
-            reset(message: String(localized: "Apple Music 正在播放其他歌曲"))
+            release(message: Self.otherSongMessage)
         }
+    }
+
+    private static var otherSongMessage: String { String(localized: "Apple Music 正在播放其他歌曲") }
+
+    /// 不再控制 Music，也不去動它
+    private func release(message: String?) {
+        musicActive = false
+        stream.setPositionPolling(false)
+        reset(message: message)
     }
 
     private func handleProgress(_ position: TimeInterval, trackID: String?) {
@@ -815,27 +889,30 @@ final class PlaybackCoordinator: ObservableObject {
     private func armEndTimer(remaining: TimeInterval) {
         endTimer?.cancel()
         endTimer = nil
-        guard remaining <= Self.endTimerWindow, let index = currentIndex else { return }
-        // 跟隨自動播放：最後一首不暫停，讓 Music 自己接下去，換歌時由 handleForeignTrack 跟上
-        if !hasNext(after: index), followsAutoplay() { return }
+        guard remaining <= Self.endTimerWindow, currentIndex != nil else { return }
+        // 跟隨自動播放：最後一首不暫停，讓 Music 自己接下去，換歌時由 handleForeignTrack 跟上。
+        // 使用者在 Music 播的歌也一樣
+        if !hasNext, followsAutoplay() || isFollowingMusic { return }
         let token = generation
         let timer = DispatchWorkItem { [weak self] in
-            guard let self, self.generation == token, self.musicActive, let index = self.currentIndex else { return }
+            guard let self, self.generation == token, self.musicActive, self.currentIndex != nil else { return }
             self.endTimer = nil
             // 排定之後才加入的歌也要算進去；移除已播放的歌之後位置也會變，所以這裡重新取
-            if self.hasNext(after: index) {
+            if self.hasNext {
                 self.finishStream()
             }
-            else if !self.followsAutoplay() {
+            else if !self.followsAutoplay(), !self.isFollowingMusic {
                 self.endQueue()
             }
         }
         endTimer = timer
-        schedule(max(0, remaining - (hasNext(after: index) ? Self.playLead : Self.pauseLead)), timer)
+        schedule(max(0, remaining - (hasNext ? Self.playLead : Self.pauseLead)), timer)
     }
 
-    private func hasNext(after index: Int) -> Bool {
-        repeatMode != .off || index + 1 < queue.count
+    /// 目前這首播完後，這裡還有沒有歌要播。使用者在 Music 播的歌不套用這裡的重複播放
+    private var hasNext: Bool {
+        guard let currentIndex else { return false }
+        return currentIndex + 1 < queue.count || (repeatMode != .off && !isFollowingMusic)
     }
 
     private func cancelTimers() {
@@ -843,6 +920,8 @@ final class PlaybackCoordinator: ObservableObject {
         endTimer = nil
         startCheck?.cancel()
         startCheck = nil
+        followCheck?.cancel()
+        followCheck = nil
     }
 
     private func isNearEnd(of item: QueueItem) -> Bool {
@@ -859,9 +938,9 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// Music 自己接上的歌：佇列最後一首確實播到結尾時換歌，或是在自動播放的歌上按了下一首
     private func isAutoplayStart(after item: QueueItem) -> Bool {
-        guard item.route == .appleMusic, let index = currentIndex else { return false }
+        guard item.route == .appleMusic, currentIndex != nil else { return false }
         if skipsAutoplay { return true }
-        return followsAutoplay() && musicConfirmed && !hasNext(after: index) && isNearEnd(of: item)
+        return followsAutoplay() && musicConfirmed && !hasNext && isNearEnd(of: item)
     }
 
     /// 不跟隨自動播放，而且佇列剛播完：這時 Music 開始播的歌都要擋下
@@ -914,9 +993,14 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func adoptAutoplay(_ track: MusicCurrentTrack, base: [QueueItem]) {
         queue = base.filter { !$0.isAutoplay } + [QueueItem(autoplay: track)]
+        showMusicTrack(at: queue.count - 1, track)
+    }
+
+    /// Music 自己已經在播的歌：從它目前的位置開始顯示
+    private func showMusicTrack(at index: Int, _ track: MusicCurrentTrack) {
         localRun = nil
         autoplayWatch = nil
-        select(queue.count - 1)
+        select(index)
         clock.elapsed = track.position
         outputPath = nil
         sourceFormat = nil
@@ -929,6 +1013,97 @@ final class PlaybackCoordinator: ObservableObject {
         status = track.isPlaying || isHoldingMusic ? .playing : .paused
         stream.setPositionPolling(true)
         onAutoplayFollowed?()
+    }
+
+    // MARK: - Following Music
+
+    /// 沒有在播時 Music 的動靜：跟著顯示，或至少說明聲音是哪裡來的
+    private func handleIdleStream(_ event: StreamEvent) {
+        if event.isPlaying {
+            if followsMusic() { followMusic() }
+            else if message == nil { message = Self.otherSongMessage }
+        }
+        else if message == Self.otherSongMessage {
+            message = nil
+        }
+    }
+
+    /// 向 Music 讀目前的歌來顯示。event 是 Music 最後的動靜，讀不到歌時用它決定畫面
+    private func followMusic(after event: StreamEvent = .playing(trackID: nil)) {
+        // Music 常連發兩次相同通知
+        guard autoplayReadToken != generation else { return }
+        generation &+= 1
+        cancelTimers()
+        skipsAutoplay = false
+        autoplayReadToken = generation
+        followReadToken = generation
+        readFollowed(token: generation, after: event, canRetry: event.isPlaying)
+    }
+
+    private func readFollowed(token: Int, after event: StreamEvent, canRetry: Bool) {
+        stream.readCurrentTrack { [weak self] track in
+            guard let self, self.generation == token else { return }
+            if track == nil, canRetry, !self.stream.isStopped {
+                // Music 忙著換歌時會讀不到，先留著目前的畫面。這時不能取消，否則不會再讀
+                self.schedule(Self.musicSettleTime, DispatchWorkItem { [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.readFollowed(token: token, after: event, canRetry: false)
+                })
+                return
+            }
+            self.autoplayReadToken = nil
+            self.followReadToken = nil
+            if let track { return self.show(followed: track) }
+            // 只是暫停，還是原來那首
+            if case .paused = event, self.isFollowingMusic, !self.stream.isStopped { return }
+            // 停止了，或是讀不到（例如直播電台）
+            let message = event.isPlaying && !self.stream.isStopped ? Self.otherSongMessage : nil
+            if self.status != .idle { self.release(message: message) }
+            else if self.message == nil { self.message = message }
+        }
+    }
+
+    private func show(followed track: MusicCurrentTrack) {
+        let isPlaying = track.isPlaying || isHoldingMusic
+        if status == .idle {
+            guard isPlaying else { return }
+            guard followsMusic() else {
+                if message == nil { message = Self.otherSongMessage }
+                return
+            }
+        }
+        if let item = currentItem, item.stream?.trackID == track.trackID {
+            // 同一首：只對齊狀態。佇列裡的歌還是照佇列播
+            guard item.isFollowed else { return }
+            status = isPlaying ? .playing : .paused
+            clock.elapsed = track.position
+            stream.setPositionPolling(true)
+            return
+        }
+        let item = QueueItem(followed: track)
+        if isFollowingMusic, let currentIndex {
+            // 後面可能有在這裡加的歌，位置不變
+            queue[currentIndex] = item
+            showMusicTrack(at: currentIndex, track)
+        }
+        else {
+            // 原本的佇列留著，可以從待播清單點回去
+            queue = queue.filter { !$0.isAutoplay } + [item]
+            showMusicTrack(at: queue.count - 1, track)
+        }
+    }
+
+    /// 停止之後、或我們剛操作過而略過通知時，過一下再向 Music 問一次實際的狀態
+    private func armFollowCheck(after event: StreamEvent) {
+        guard followsMusic() else { return }
+        followCheck?.cancel()
+        let token = generation
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == token, self.isFollowingMusic || self.status == .idle else { return }
+            self.followMusic(after: event)
+        }
+        followCheck = check
+        schedule(Self.musicSettleTime, check)
     }
 
     /// 自動播放的歌只在正在播時留在佇列裡：它們不在任何歌單中，離開後就無法再從這裡播放。

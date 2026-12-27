@@ -230,6 +230,7 @@ final class AppModel: ObservableObject {
         player.onFolderAccessDenied = { [weak self] in self?.folderAccessDenied = true }
         player.onLocalPlayCounted = { [playCounts] track in playCounts.recordPlay(of: track.path) }
         player.followsAutoplay = { [settings] in settings.followsMusicAutoplay }
+        player.followsMusic = { [settings] in settings.showsMusicPlayback }
         player.currentSource = { [weak self] item in self?.currentSource(of: item) ?? item }
         inbox.libraryTracks = { [library] in library.tracks }
         inbox.musicLibrary = { [playlists] in playlists.library }
@@ -415,6 +416,16 @@ final class AppModel: ObservableObject {
         Publishers.Merge(player.$status.map { _ in () }, player.$currentIndex.map { _ in () })
             .sink { [weak self] in self?.refreshDeviceVolume() }
             .store(in: &cancellables)
+
+        settings.$showsMusicPlayback
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] shows in
+                if shows { self?.player.followMusicIfPlaying() }
+                else { self?.player.stopFollowingMusic() }
+            }
+            .store(in: &cancellables)
+        player.followMusicIfPlaying()
 
         nowPlaying = NowPlayingPublisher(player: player)
         // 啟動時就實際讀一個檔案，系統的授權詢問才會在使用者看著 App 時跳出，而不是播放到一半
@@ -780,7 +791,9 @@ final class AppModel: ObservableObject {
         }
         else {
             isMusicStalled = true
-            player.stop()
+            // 使用者在 Music 播的歌不由這裡暫停
+            if player.isFollowingMusic { player.stopFollowingMusic() }
+            else { player.stop() }
         }
     }
 
@@ -1059,7 +1072,8 @@ final class AppModel: ObservableObject {
 
     /// 只處理 App 自己排的串流；Music 裡直接點的歌不去動它
     private func replayLossyStart() {
-        guard player.activeRoute == .appleMusic, player.clock.elapsed < LossyStartTracker.replayLimit else { return }
+        guard player.activeRoute == .appleMusic, !player.isFollowingMusic,
+              player.clock.elapsed < LossyStartTracker.replayLimit else { return }
         musicTransport?.seek(to: 0)
         sampleMonitor.lossyStartReplayed()
     }
@@ -1219,14 +1233,17 @@ final class InertStreamTransport: StreamTransport {
     var onEvent: ((StreamEvent) -> Void)?
     var onProgress: ((TimeInterval, String?) -> Void)?
     var isStopped: Bool { false }
+    /// Debug 預覽用：當作 Music 正在播的歌
+    static var previewTrack: MusicCurrentTrack?
 
     func play(_ reference: StreamReference, completion: @escaping (Error?) -> Void) { completion(nil) }
     func resume() {}
     func pauseIfPlaying(completion: @escaping () -> Void) { completion() }
     func seek(to seconds: TimeInterval) {}
     func setPositionPolling(_ enabled: Bool) {}
-    func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void) { completion(nil) }
+    func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void) { completion(Self.previewTrack) }
     func skipToNextTrack() {}
+    func skipToPreviousTrack() {}
 }
 
 /// Debug 預覽用：LC_PREVIEW_QUERY 可以預先填入頁內搜尋框。正式版永遠是空的

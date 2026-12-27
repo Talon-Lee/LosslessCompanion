@@ -6797,6 +6797,26 @@
         }
       }
     },
+    "顯示直接在 Apple Music 播放的歌": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show songs played directly in Apple Music"
+          }
+        }
+      }
+    },
+    "開啟時，你在 Apple Music 選的歌會顯示在播放列、播放視窗與 Dock 選單，換歌、暫停與進度都會同步。只影響顯示，不影響音質：開或關，聲音走的路徑都一樣。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When on, songs you choose in Apple Music appear in the play bar, the Player and the Dock menu, and track changes, pausing and progress stay in sync. This affects the display only, not sound quality: the audio path is the same whether it is on or off."
+          }
+        }
+      }
+    },
     "跟隨 Apple Music 自動播放": {
       "localizations": {
         "en": {

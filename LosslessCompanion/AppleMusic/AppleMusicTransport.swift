@@ -191,6 +191,10 @@ final class AppleMusicTransport: NSObject, StreamTransport {
         runner.run(MusicScripts.nextTrack) { _ in }
     }
 
+    func skipToPreviousTrack() {
+        runner.run(MusicScripts.previousTrack) { _ in }
+    }
+
     private func poll() {
         // Music 被關掉時不會送出通知
         guard runner.isMusicRunning else {

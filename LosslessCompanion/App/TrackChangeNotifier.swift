@@ -52,7 +52,8 @@ final class TrackChangeWatcher {
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak player] in
                 guard let self, let player else { return }
-                let item = player.status == .idle ? nil : player.currentItem
+                // 使用者在 Music 播的歌，Music 自己會通知
+                let item = player.status == .idle || player.isFollowingMusic ? nil : player.currentItem
                 if self.gate.update(itemID: item?.id, status: player.status, isAppActive: isAppActive()), let item {
                     onTrackStarted(item)
                 }

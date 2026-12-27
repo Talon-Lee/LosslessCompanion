@@ -70,11 +70,14 @@ struct QueueItem: Identifiable, Hashable {
     let route: PlaybackRoute
     let local: LibraryTrack?
     let stream: StreamReference?
-    /// 佇列播完後 Music 自己接上的歌。不在任何歌單裡，只有正在播時才留在佇列中
+    /// Music 自己播的歌：佇列播完後接上的自動播放，或使用者直接在 Music 播的。
+    /// 不在任何歌單裡，只有正在播時才留在佇列中
     let isAutoplay: Bool
+    /// 使用者直接在 Music 播的歌。這裡只跟著顯示，什麼時候結束、接什麼都由 Music 決定
+    let isFollowed: Bool
 
     init(id: String, title: String, artist: String, album: String, duration: TimeInterval, route: PlaybackRoute,
-         local: LibraryTrack?, stream: StreamReference?, isAutoplay: Bool = false) {
+         local: LibraryTrack?, stream: StreamReference?, isAutoplay: Bool = false, isFollowed: Bool = false) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -84,6 +87,7 @@ struct QueueItem: Identifiable, Hashable {
         self.local = local
         self.stream = stream
         self.isAutoplay = isAutoplay
+        self.isFollowed = isFollowed
     }
 
     /// 播本地檔案就是那個檔案的長度；串流用 Music 回報的，沒有回報時用配對到的檔案。都沒有是 0
@@ -123,6 +127,13 @@ extension QueueItem {
                   artist: track.artist, album: track.album, duration: track.duration, route: .appleMusic, local: nil,
                   stream: StreamReference(playlistID: MusicScripts.libraryPlaylistID, trackID: track.trackID),
                   isAutoplay: true)
+    }
+
+    init(followed track: MusicCurrentTrack) {
+        self.init(id: "autoplay:" + track.trackID, title: track.title.isEmpty ? "Apple Music" : track.title,
+                  artist: track.artist, album: track.album, duration: track.duration, route: .appleMusic, local: nil,
+                  stream: StreamReference(playlistID: MusicScripts.libraryPlaylistID, trackID: track.trackID),
+                  isAutoplay: true, isFollowed: true)
     }
 }
 
@@ -259,6 +270,11 @@ enum StreamEvent: Equatable {
         case .stopped: return nil
         }
     }
+
+    var isPlaying: Bool {
+        if case .playing = self { return true }
+        return false
+    }
 }
 
 protocol StreamTransport: AnyObject {
@@ -279,4 +295,6 @@ protocol StreamTransport: AnyObject {
     func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void)
     /// 讓 Music 自己換到下一首。自動播放的歌沒有佇列可以跳
     func skipToNextTrack()
+    /// 讓 Music 回到它自己的上一首
+    func skipToPreviousTrack()
 }

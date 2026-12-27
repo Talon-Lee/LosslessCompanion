@@ -106,6 +106,23 @@ final class TrackChangeNotifierTests: XCTestCase {
         withExtendedLifetime(watcher) {}
     }
 
+    /// 使用者直接在 Music 播的歌由 Music 自己通知，不重複跳
+    func testWatcherIsSilentWhileFollowingMusic() {
+        let stream = FakeStream()
+        let player = PlaybackCoordinator(local: FakeLocal(), stream: stream, deviceUID: { "DAC" }, schedule: { _, _ in })
+        player.followsMusic = { true }
+        var announced = [String]()
+        let watcher = TrackChangeWatcher(player: player, isAppActive: { false }) { announced.append($0.title) }
+
+        stream.onEvent?(.playing(trackID: "M"))
+        stream.finishRead(MusicCurrentTrack(trackID: "M", title: "m", artist: "", album: "", duration: 100, position: 1, isPlaying: true))
+        drain()
+
+        XCTAssertEqual(player.currentItem?.title, "m")
+        XCTAssertTrue(announced.isEmpty)
+        withExtendedLifetime(watcher) {}
+    }
+
     // MARK: - Content
 
     func testNotificationShowsTitleAndArtistAlbumWithoutSound() throws {

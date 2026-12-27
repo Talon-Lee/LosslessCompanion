@@ -120,6 +120,11 @@ final class FakeStream: StreamTransport {
         log("stream.next")
         skips += 1
     }
+    var backSkips = 0
+    func skipToPreviousTrack() {
+        log("stream.previous")
+        backSkips += 1
+    }
     func finishRead(_ track: MusicCurrentTrack?) {
         let completion = currentTrackCompletion
         currentTrackCompletion = nil

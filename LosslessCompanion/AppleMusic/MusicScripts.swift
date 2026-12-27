@@ -290,6 +290,7 @@ enum MusicScripts {
     end tell
     """
     static let nextTrack = "tell application \"Music\" to next track"
+    static let previousTrack = "tell application \"Music\" to previous track"
     static let volume = "tell application \"Music\" to get sound volume"
     /// 沒有目前歌曲時單曲欄位讀不到，要分開處理
     static let processing = """

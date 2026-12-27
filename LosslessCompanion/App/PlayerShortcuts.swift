@@ -20,12 +20,13 @@ extension PlaybackCoordinator {
         repeatMode = repeatMode.next
     }
 
-    /// 「下一首」有地方可去：佇列後面還有歌、重複全部，或是正在播的自動播放歌曲可以請 Music 換歌。和 next() 的判斷相同
+    /// 「下一首」有地方可去：佇列後面還有歌、重複全部，正在播的自動播放歌曲可以請 Music 換歌，或是跟隨中由 Music 換歌。和 next() 的判斷相同
     var canGoNext: Bool {
         guard status != .idle, let currentIndex else { return false }
         return currentIndex + 1 < queue.count
             || (repeatMode == .all && !queue.isEmpty)
             || (currentItem?.isAutoplay == true && status == .playing)
+            || isFollowingMusic
     }
 }
 

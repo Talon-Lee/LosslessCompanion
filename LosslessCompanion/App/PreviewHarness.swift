@@ -199,6 +199,15 @@ enum PreviewHarness {
         }
 
         navigation.showsQueue = environment["LC_PREVIEW_QUEUE"] != nil
+        // 使用者直接在 Music 播的歌，參數是 trackID 或歌名的一部分
+        if let song = environment["LC_PREVIEW_FOLLOW"],
+           let entry = model.playlists.library.first(where: { $0.trackID == song || $0.title.contains(song) }) {
+            InertStreamTransport.previewTrack = MusicCurrentTrack(trackID: entry.trackID, title: entry.title, artist: entry.artist,
+                                                                  album: entry.album, duration: entry.duration,
+                                                                  position: entry.duration * 0.38, isPlaying: true)
+            model.player.followMusicIfPlaying()
+            navigation.showsPlayer = environment["LC_PREVIEW_PLAYER"] != nil
+        }
         if environment["LC_PREVIEW_PLAYING"] != nil,
            let playlist = model.playlists.playlists.first(where: { !$0.isSmart && !$0.entries.isEmpty }) {
             let entry = playlist.entries.first { model.match(for: $0) != nil } ?? playlist.entries[0]
