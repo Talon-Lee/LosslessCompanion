@@ -75,5 +75,8 @@
  "Apple Music 沒有回應": "Apple Music doesn't respond",
  "在 Apple Music 找不到這首歌": "Couldn't find this song in Apple Music",
  "Apple Music 沒有開始播放": "Apple Music didn't start playing",
- "Apple Music 跳過了這首歌。如果它的設定開著杜比全景聲，請把它關掉": "Apple Music skipped this song. If Dolby Atmos is on in its settings, turn it off"
+ "Apple Music 跳過了這首歌。如果它的設定開著杜比全景聲，請把它關掉": "Apple Music skipped this song. If Dolby Atmos is on in its settings, turn it off",
+ "喜好歌曲": "Favorite Songs",
+ "檔案在別的地方時，可以從檔案總管選擇。": "If the file is somewhere else, choose it in File Explorer.",
+ "從檔案總管選擇…": "Choose in File Explorer…"
 }

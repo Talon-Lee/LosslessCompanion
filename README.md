@@ -50,10 +50,11 @@ Settings, matches and caches are in `%LOCALAPPDATA%\LosslessCompanion`. Uninstal
 ## Using the app
 
 - Double-click a song to play it, or use Play or Shuffle at the top of a page. Each playlist can prefer local files, use only local files or use only Apple Music.
+- **Songs you start in Apple Music itself** appear in the play bar too, and next, previous and pause work on them. You can turn this off in Settings.
 - **Queue**: the list icon at the right of the play bar. Local and streamed songs can be mixed in any order.
 - **Player**: click the artwork or the title in the play bar, or press Ctrl+L.
 - **Signal path**: click the format next to the volume slider to see every step between the file and the DAC.
-- **Unmatched** lists files that have a similar song in your Apple Music library, for you to decide. **Local Only** has those without one.
+- **Unmatched** lists files that have a similar song in your Apple Music library, for you to decide. **Local Only** has those without one. When a song has no match, right-click it to choose its file by title, artist or location.
 - **Search** covers your files, your Apple Music library and the Apple Music catalog. For the catalog the search text goes to Apple's public iTunes Search API.
 - Four themes, light and dark, in Traditional Chinese or English. All shortcuts are in Settings › Keyboard Shortcuts.
 
@@ -105,7 +106,7 @@ dotnet test tests
 | `src/App` | interface (Avalonia); `src/App/Windows` is what only Windows has |
 | `setup/` | setup program and the licences of what is built in |
 | `amexclusive/` | the change to AMExclusive |
-| `tools/` | `Check` tries out one part at a time on a PC, `demo.py` makes the library in the screenshots |
+| `tools/` | `Check` tries out one part at a time on a PC, and `Check import` brings the matches you made in the Mac app over; `demo.py` makes the library in the screenshots |
 
 `LC_DATA` puts settings and caches into another folder. The pictures above come from the app itself, without Windows: `python3 tools/demo.py /tmp/demo`, then
 `LC_DATA=/tmp/demo/data dotnet run --project src/App -f net10.0 -- size=1440x900 go=Albums shot=albums.png`.

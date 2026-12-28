@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Avalonia.Animation;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -80,10 +79,10 @@ public sealed class Navigation : Panel
         if (!CanGoBack) return;
         var gone = Top;
         stack.RemoveAt(stack.Count - 1);
-        Swap(gone, Top, true);
+        Swap(gone, Top, true, returns: true);
     }
 
-    private void Swap(Page? from, Page to, bool discards)
+    private void Swap(Page? from, Page to, bool discards, bool returns = false)
     {
         to.EnsureFresh();
         if (!Children.Contains(to)) Children.Add(to);
@@ -94,10 +93,9 @@ public sealed class Navigation : Panel
             // What comes in is on top and clear of what goes: two pages of text must never be read through each other.
             if (discards) Children.Remove(from); else from.IsVisible = false;
             from.IsHitTestVisible = true;
-            to.Transitions = null;
-            to.Opacity = 0;
-            to.Transitions = [new DoubleTransition { Property = OpacityProperty, Duration = Motion.Page, Easing = Motion.Out }];
-            Dispatcher.UIThread.Post(() => to.Opacity = 1, DispatcherPriority.Loaded);
+            // Going back, typing and the keyboard are simply there.
+            if (!returns) Change.FadeIn(to);
+            PlayingBars.WakeAll();
         }
         Changed?.Invoke();
     }
@@ -186,9 +184,17 @@ public static class Commands
 
     public static IEnumerable<Control> Queueing(Func<List<QueueItem>> items) =>
     [
-        Menus.Item(L.T("下一首播放"), () => M.Player.PlayNext(items())),
-        Menus.Item(L.T("加入待播清單"), () => M.Player.Enqueue(items())),
+        Menus.Item(L.T("下一首播放"), () => Add(items(), M.Player.PlayNext)),
+        Menus.Item(L.T("加入待播清單"), () => Add(items(), M.Player.Enqueue)),
     ];
+
+    /// <summary>Songs added while another plays show as "+n" on the queue key; when nothing plays they simply start.</summary>
+    private static void Add(List<QueueItem> items, Action<IReadOnlyList<QueueItem>> add)
+    {
+        var waits = M.Player.Status != PlaybackStatus.Idle;
+        add(items);
+        if (waits) QueueAdditions.Show(items.Count);
+    }
 
     public static IEnumerable<Control> Album(AlbumGroup a)
     {
@@ -237,6 +243,13 @@ public static class Commands
         if (showsAlbum && M.Index.MusicAlbumsByTrack.GetValueOrDefault(e.TrackId) is { } apple) yield return Menus.Item(L.T("前往 Apple Music 專輯"), () => App.Nav.Open(new Destination.MusicAlbum(apple.Id)));
         yield return Menus.Line;
         yield return Menus.Item(L.T("配對本地音樂…"), () => PickerDialog.Show(e));
+    }
+
+    /// <summary>For the song that plays and those waiting: choose its file, or its song in Apple Music.</summary>
+    public static IEnumerable<Control> Pairing(QueueItem i)
+    {
+        if (M.AppleEntry(i) is { } e) yield return Menus.Item(L.T("配對本地音樂…"), () => PickerDialog.Show(e));
+        else if (i.Stream == null && i.Local is { } t) yield return Menus.Item(L.T("校閱配對…"), () => ReviewDialog.Show([t]));
     }
 
     /// <summary>To the artist's page: with files if there are any, otherwise what Apple Music has.</summary>

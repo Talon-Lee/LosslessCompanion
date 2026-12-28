@@ -10,7 +10,8 @@ public sealed class SettingsPage : Page
     private static Category current = Category.Library;
 
     private readonly StackPanel directory = new() { Spacing = 2 };
-    private readonly SelectionLight light = new() { Margin = new(0) };
+    private readonly SelectionLight light = new();
+    private bool isLit;
     private readonly StackPanel form = new() { Spacing = 18, };
     private readonly SearchField search;
     private readonly Key pick;
@@ -68,17 +69,36 @@ public sealed class SettingsPage : Page
         if (words.Length == 0)
         {
             foreach (var c in Enum.GetValues<Category>()) directory.Children.Add(rows[c] = Row(Icon(c), Name(c), () => Show(c)));
+            isLit = false;
             Light(false);
             return;
         }
-        light.MoveTo(null, false);
+        light.Hide(false);
+        isLit = false;
         var found = items.Where(i => SearchText.Normalize(string.Join('\n', i.Title, i.Detail, i.Words, Name(i.In))) is var k && words.All(w => k.Contains(w, StringComparison.Ordinal))).ToList();
         foreach (var i in found) directory.Children.Add(Row(Icon(i.In), i.Title, () => { flash = i.Title; Show(i.In); }));
         if (found.Count == 0) directory.Children.Add(Ui.Text(L.T("沒有符合的設定"), 12, brush: Look.Secondary).Margin(10, 6));
     }
 
-    private void Light(bool slides) { if (search.Text.Length == 0 && rows.GetValueOrDefault(current) is { Bounds.Height: > 0 } r) light.MoveTo(r.Bounds.Y, slides); }
-    private void Show(Category c) { current = c; Light(true); Form(); }
+    private void Light(bool chooses)
+    {
+        if (search.Text.Length != 0 || rows.GetValueOrDefault(current) is not Key { Bounds.Height: > 0 } row) return;
+        if (!chooses && isLit) light.Carry(row.Bounds);
+        else if (!isLit || Hand.IsKeyboard) light.Jump(row.Bounds);
+        else if (Motion.Reduced) light.Fade(row.Bounds);
+        else light.Slide(row.Bounds);
+        isLit = true;
+        foreach (var (c, k) in rows) ((Key)k).Cover(c == current, chooses && c == current && Hand.Moves ? light.Arrival : TimeSpan.Zero);
+    }
+
+    private void Show(Category c)
+    {
+        var changes = c != current;
+        current = c;
+        Light(true);
+        Form();
+        if (changes) Change.FadeIn(form);
+    }
 
     private void Form()
     {
@@ -153,6 +173,7 @@ public sealed class SettingsPage : Page
                 : ExclusiveBridge.IsInstalled ? L.T("已安裝 AMExclusive，開啟 Apple Music 後就會連上。") : L.T("需要先安裝 AMExclusive，串流才能不經過 Windows 混音。"),
             () => b != null ? Toggle(L.T("Apple Music 獨佔輸出"), b.IsEnabled, v => _ = m.Bridge.SetEnabled(v)) : ExclusiveBridge.IsInstalled ? null : Keys.Pill(L.T("下載頁面"), Icons.Open, () => Explorer.OpenLink("https://github.com/AntiOblivionis/AMExclusive/releases"), compact: true), Words: "AMExclusive Hog WASAPI");
         if (b != null) yield return new(Category.AppleMusic, L.T("Apple Music 緩衝長度"), L.T("由 AMExclusive 使用，下一首歌開始生效。"), () => Choice(L.T("Apple Music 緩衝長度"), [5, 10, 20, 50, 100], () => m.Bridge.Status?.BufferMs ?? 20, v => $"{v} ms", v => _ = m.Bridge.SetBuffer(v)));
+        yield return new(Category.AppleMusic, L.T("顯示直接在 Apple Music 播放的歌"), L.T("開啟時，你在 Apple Music 選的歌會顯示在播放列與播放視窗，換歌、暫停與進度都會同步。只影響顯示，不影響音質：開或關，聲音走的路徑都一樣。"), () => Toggle(L.T("顯示直接在 Apple Music 播放的歌"), !S.NoMusicPlayback, v => S.NoMusicPlayback = !v));
         yield return new(Category.AppleMusic, L.T("跟隨 Apple Music 自動播放"), L.T("開啟時，佇列的最後一首播完後，Apple Music 自動接著播的歌會顯示在播放列。關閉時，最後一首播完就暫停 Apple Music。"), () => Toggle(L.T("跟隨 Apple Music 自動播放"), !S.NoAutoplay, v => S.NoAutoplay = !v), Words: "Autoplay");
 
         var d = m.Review.Decisions;

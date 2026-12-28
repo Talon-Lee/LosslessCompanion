@@ -77,6 +77,12 @@ public sealed class AppModel : IDisposable
         Player = new(Engine, Stream, now)
         {
             FollowsAutoplay = () => !Settings.NoAutoplay,
+            FollowsMusic = () => !Settings.NoMusicPlayback,
+            Describe = s =>
+            {
+                var e = StreamLookup.Find(s, Music.Library.Concat(Music.Playlists.SelectMany(p => p.Entries)));
+                return QueueItem.Followed(s, e, e == null ? null : Match(e)?.Track);
+            },
             PlayCounted = t => Plays.Record(t.Path, DateTime.UtcNow),
             CurrentSource = i => QueueBuilder.Rematched(i, i.Stream is { } e ? Match(e)?.Track : i.Local, Settings.Preference(i.PlaylistId)),
         };
@@ -283,6 +289,30 @@ public sealed class AppModel : IDisposable
     public List<LibraryTrack> Sorted(IReadOnlyList<LibraryTrack> tracks, TrackSort sort) => TrackSorter.Sorted(tracks, sort, t => SortFields.Of(t, Library.AddedAt.GetValueOrDefault(t.Path), Plays.Count(t.Path)));
     public List<AlbumSong> Sorted(IReadOnlyList<AlbumSong> songs, TrackSort sort) => TrackSorter.Sorted(songs, sort, s => s.Apple is { } e ? SortFields.Of(e) : SortFields.Of(s.Local!, Library.AddedAt.GetValueOrDefault(s.Local!.Path), 0));
     public Coverage CoverageOf(IReadOnlyCollection<MusicEntry> entries) => new(entries.Count(e => Match(e) != null), entries.Count);
+
+    private (IReadOnlyList<LibraryTrack> Tracks, LocalMatchIndex Index)? matchIndex;
+
+    /// <summary>All local candidates of a song. Preparing the titles takes a moment, so it is done off the UI thread and kept.</summary>
+    public async Task<LocalMatchCandidates> LocalCandidates(MusicEntry entry)
+    {
+        var tracks = Library.Tracks;
+        var aliases = Index.Matches.Aliases;
+        var known = matchIndex is { } m && ReferenceEquals(m.Tracks, tracks) ? m.Index : null;
+        var (index, found) = await Task.Run(() => { var i = known ?? new LocalMatchIndex(tracks); return (i, new LocalMatchCandidates(entry, i, aliases)); });
+        matchIndex = (tracks, index);
+        return found;
+    }
+
+    /// <summary>Where the other songs of the same album are; the wanted file is most likely there too.</summary>
+    public HashSet<string> LocalFolders(MusicEntry entry) => (Index.MusicAlbumsByTrack.GetValueOrDefault(entry.TrackId)?.Entries ?? [])
+        .Prepend(entry).Select(e => Match(e)?.Track.Folder).OfType<string>().ToHashSet(Paths.Comparer);
+
+    /// <summary>The song of the library behind a queue item, for choosing its file. Autoplay songs that are not in the library have none.</summary>
+    public MusicEntry? AppleEntry(QueueItem i) => i.Stream is { } e ? Index.MusicAlbumsByTrack.ContainsKey(e.TrackId) || PlaylistsById.Values.Any(p => p.Entries.Any(x => x.TrackId == e.TrackId)) ? e : null
+        : i.Local is { } t ? Apple(t) : null;
+
+    /// <summary>On disk, but not in the Apple Music library. A second copy does not count: its twin is matched.</summary>
+    public bool IsLocalOnly(LibraryTrack t) => Apple(t) == null && !Index.Duplicates.ContainsKey(t.Path);
 
     public ReviewKind ReviewOf(LibraryTrack t) => Review.Decisions.Links.ContainsKey(t.Path) ? ReviewKind.Linked : Review.Decisions.LocalOnly.Contains(t.Path) ? ReviewKind.LocalOnly
         : Index.Matches.Apple.ContainsKey(t.Path) ? ReviewKind.Automatic : ReviewKind.Unmatched;

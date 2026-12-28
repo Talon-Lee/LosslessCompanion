@@ -44,12 +44,18 @@ public sealed class QueueItem
     public string PlaylistId { get; init; } = "";
     /// <summary>Apple Music went on by itself after the queue ended. Only there while it plays.</summary>
     public bool IsAutoplay { get; init; }
+    /// <summary>A song that the user started in Apple Music itself. It is only mirrored: Apple Music decides when it ends and what follows.</summary>
+    public bool IsFollowed { get; init; }
 
     public double Duration => Local is { Duration: > 0 } t && (Route == PlaybackRoute.Local || ListedDuration <= 0) ? t.Duration : ListedDuration;
 
     public static QueueItem Of(LibraryTrack t, MusicEntry? entry = null) => new() { Title = t.Title, Artist = t.Artist, Album = t.Album, ListedDuration = t.Duration, Route = PlaybackRoute.Local, Local = t, Stream = entry };
     public static QueueItem Of(MusicEntry e, LibraryTrack? match, PlaybackRoute route, string playlist) => new()
         { Title = e.Title, Artist = e.Artist, Album = e.Album, ListedDuration = e.Duration, Route = route, Local = match, Stream = e, PlaylistId = playlist };
+    /// <summary>Like autoplay it is in no playlist, so it is in the queue only while it plays.</summary>
+    public static QueueItem Followed(StreamNowPlaying s, MusicEntry? e, LibraryTrack? match) => new()
+        { Title = e?.Title ?? s.Title, Artist = e?.Artist ?? s.Artist.Split(" — ")[0], Album = e?.Album ?? s.Album, ListedDuration = s.Duration > 0 ? s.Duration : e?.Duration ?? 0,
+          Route = PlaybackRoute.AppleMusic, Local = match, Stream = e, IsAutoplay = true, IsFollowed = true };
     public QueueItem With(PlaybackRoute route, LibraryTrack? local) => new()
         { Title = Title, Artist = Artist, Album = Album, ListedDuration = ListedDuration, Route = route, Local = local, Stream = Stream, PlaylistId = PlaylistId };
 }
@@ -144,6 +150,20 @@ public sealed partial record StreamNowPlaying(string Title, string Artist, strin
         var title = Title == e.Title ? "same" : TitleFingerprint.Of(Title).Core == TitleFingerprint.Of(e.Title).Core ? "alike" : $"other ({Title.Length}/{e.Title.Length} characters)";
         var artist = Artist.Length == 0 ? "none" : IsBy(Artist, e) ? "same" : "other";
         return $"title {title}, artist {artist}, length {Duration:0.0}/{e.Duration:0.0}, started here {TrackId != null}";
+    }
+}
+
+public static class StreamLookup
+{
+    /// <summary>The song of the library that Apple Music shows. Windows tells no id, so title, artist, album and length have to say it.</summary>
+    public static MusicEntry? Find(StreamNowPlaying s, IEnumerable<MusicEntry> entries)
+    {
+        var title = TitleFingerprint.Of(s.Title);
+        var album = TrackMatcher.AlbumKey(s.Album);
+        var shown = s with { TrackId = null };
+        bool SameAlbum(MusicEntry e) => album.Length > 0 && TrackMatcher.SameAlbum(album, TrackMatcher.AlbumKey(e.Album));
+        return entries.Where(e => shown.Matches(e) && TitleFingerprint.Of(e.Title).Versions.Equals(title.Versions) && (s.Artist.Length > 0 || SameAlbum(e)))
+            .OrderByDescending(SameAlbum).ThenByDescending(e => e.Title == s.Title).ThenBy(e => Math.Abs(e.Duration - s.Duration)).FirstOrDefault();
     }
 }
 

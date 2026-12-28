@@ -509,7 +509,8 @@ public sealed class AlbumPage(string id) : Page
         var key = "album:" + a.Id;
         void Sort(TrackSort s) { Model.Settings.SetSort(key, s); Update(); }
         void Update() { shown = Model.Sorted(a.Tracks, Model.Settings.Sort(key)); list!.Show(shown); }
-        list ??= Lists.Files(() => shown, () => Model.Settings.Sort(key), Sort);
+        // Marks only make sense on an album that is partly in Apple Music.
+        list ??= Lists.Files(() => shown, () => Model.Settings.Sort(key), Sort, marks: t => Model.IsLocalOnly(t) && Model.Index.AlbumsById[id].Tracks.Any(x => Model.Apple(x) != null));
         var facts = L.T("{0} 首歌曲，{1}，{2} / {3}-bit", a.Tracks.Count, Format.LongDuration(a.TotalDuration), Format.SampleRates(a.SampleRates), a.BestFormat.Bits);
         var artist = new ArtistLink(15, FontWeight.Medium) { Text = a.Artist };
         Fill(new DetailHeader(a.Title, side => { var v = new ArtworkView(side, Look.ArtworkRadius); v.Show(Cover.Of(a.Representative)); return DetailHeader.Shadowed(v, Look.ArtworkRadius); },
@@ -551,7 +552,10 @@ public abstract class EntryPage : Page
         if (Content() is not { } c) { Fill(Ui.Empty(L.T("找不到這張播放列表"), Icons.PlaylistIcon)); return; }
         all = c.Songs;
         Backdrop(c.Covers.Count > 0 ? c.Covers[0] : Cover.None);
-        var coverage = Model.CoverageOf(all.Where(s => s.Apple != null).Select(s => s.Apple!).ToList());
+        // A song that is only a file plays locally too.
+        var coverage = new Coverage(all.Count(s => s.Apple is not { } e || Model.Match(e) != null), all.Count);
+        var localOnly = all.Count(s => s.IsLocalOnly);
+        var length = Format.LongDuration(all.Sum(s => s.Duration > 0 ? s.Duration : Model.Match(s.Apple!)?.Track.Duration ?? 0));
         TextBlock label = null!;
         var source = new Key(Ui.Row(6, Ui.Text(Model.Settings.Preference(Id).Title(), 13, FontWeight.Medium).With(t => label = t), Ui.Icon(Icons.ChevronUpDown, 12, Look.Secondary)).Margin(16, 0, 14), 16, 0.07) { Height = 32 }
             .Named(L.T("播放來源")).Tip(L.T("播放來源")).Menu(() => Enum.GetValues<RoutePreference>().Select(p => Menus.Choice(p.Title(), p == Model.Settings.Preference(Id), () =>
@@ -563,7 +567,7 @@ public abstract class EntryPage : Page
             })));
         var order = L.T(isAlbum ? "專輯順序" : "播放列表順序");
         Fill(new DetailHeader(c.Name, side => { var v = new MosaicView(side, Look.ArtworkRadius); v.Show(c.Covers); return DetailHeader.Shadowed(v, Look.ArtworkRadius); },
-                [c.Subtitle, DetailHeader.Line(L.T("{0} 首歌曲，{1}", Format.Count(all.Count), Format.LongDuration(all.Sum(s => s.Duration))))],
+                [c.Subtitle, DetailHeader.Line(localOnly == 0 ? L.T("{0} 首歌曲，{1}", Format.Count(all.Count), length) : L.T("{0} 首歌曲，{1}，其中 {2} 首僅本地", Format.Count(all.Count), length, localOnly))],
                 [Keys.Pill(L.T("播放"), Icons.Play, () => Model.Play(shown, null, Id), true), Keys.Pill(L.T("隨機播放"), Icons.Shuffle, () => Model.Play(shown, null, Id, shuffled: true)), source],
                 coverage.Matched > 0 ? new CoverageRing(coverage, L.T("本地無損")) : null),
             Ui.Columns("Auto,*,Auto", search, null, Lists.SortMenu(() => Model.Settings.Sort(Id), Sort, order)), Ui.Layers(list, empty));
@@ -574,7 +578,7 @@ public abstract class EntryPage : Page
     private void Update()
     {
         var words = SearchText.Tokens(search?.Text ?? "");
-        var songs = words.Length == 0 ? all : all.Where(s => s.Apple is { } e && SearchText.Normalize(string.Join('\n', e.Title, e.Artist, e.AlbumArtist, e.Album)) is var k && words.All(w => k.Contains(w, StringComparison.Ordinal))).ToList();
+        var songs = words.Length == 0 ? all : all.Where(s => (s.Apple is { } e ? SearchText.Normalize(string.Join('\n', e.Title, e.Artist, e.AlbumArtist, e.Album)) : s.Local!.SearchKey) is var k && words.All(w => k.Contains(w, StringComparison.Ordinal))).ToList();
         shown = Model.Sorted(songs, Model.Settings.Sort(Id));
         list.Show(shown);
         list.IsVisible = shown.Count > 0;
@@ -718,7 +722,7 @@ public sealed class ArtistPage(string name) : Page
         }
 
         var modes = Enum.GetValues<Mode>().Where(m => m != Mode.AppleMusic || stream.Count > 0);
-        var bar = WrapRow.Of(16, WrapRow.Of(16, new Segmented<Mode>(L.T("檢視方式"), modes, mode, m => L.T(m switch { Mode.Albums => "專輯", Mode.Tracks => "歌曲", Mode.Folders => "檔案位置", _ => "Apple Music" }), m => { mode = m; Update(); }), search), orderKey);
+        var bar = WrapRow.Of(16, WrapRow.Of(16, new Segmented<Mode>(L.T("檢視方式"), modes, mode, m => L.T(m switch { Mode.Albums => "專輯", Mode.Tracks => "歌曲", Mode.Folders => "檔案位置", _ => "Apple Music" }), m => { mode = m; Update(); foreach (var c in Body.Children.Skip(2)) Change.FadeIn(c); }), search), orderKey);
         bar.Spreads = true;
         var pending = Commands.Pending(all);
         Fill(new DetailHeader(a.Name, side => { var v = new ArtworkView(side, side / 2); v.Show(Cover.Of(a.Albums[0].Representative)); return DetailHeader.Shadowed(v, side / 2); },
@@ -772,7 +776,7 @@ public sealed class StreamArtistPage(string name) : Page
         Fill(new DetailHeader(a.Name, side => { var v = new ArtworkView(side, side / 2); v.Show(Cover.Of(a.Entries[0])); return DetailHeader.Shadowed(v, side / 2); },
                 [DetailHeader.Line(L.T("{0} 張專輯", albums.Count) + L.T("，") + L.T("{0} 首歌曲", songs.Count)), DetailHeader.Line(L.T("這位歌手在你的硬碟上沒有檔案"))],
                 [Keys.Pill(L.T("播放"), Icons.Play, () => Model.Play(songs, null, id), true), Keys.Pill(L.T("隨機播放"), Icons.Shuffle, () => Model.Play(songs, null, id, shuffled: true)), AlbumPage.More(() => Commands.Queueing(() => Model.Items(songs, id)))]),
-            new Segmented<bool>(L.T("檢視方式"), [false, true], showsSongs, s => L.T(s ? "歌曲" : "專輯"), s => { showsSongs = s; Update(); }), content);
+            new Segmented<bool>(L.T("檢視方式"), [false, true], showsSongs, s => L.T(s ? "歌曲" : "專輯"), s => { showsSongs = s; Update(); Change.FadeIn(content); }), content);
         Update();
     }
     public override void PlayerChanged() => list?.PlayerChanged();
@@ -785,6 +789,8 @@ public sealed class UnmatchedPage : Page
     private enum Mode { Albums, Tracks, Duplicates, Reviewed }
     private static Mode mode = Mode.Tracks;
     private TrackList<LibraryTrack>? list;
+    private readonly Panel content = new();
+    private IReadOnlyList<LibraryTrack> listed = [];
 
     protected override void Refresh()
     {
@@ -803,7 +809,7 @@ public sealed class UnmatchedPage : Page
         }
         Control Content()
         {
-            list = null;
+            if (mode != Mode.Tracks || queue.Count == 0) list = null;
             switch (mode)
             {
                 case Mode.Albums when albums.Count > 0:
@@ -811,9 +817,9 @@ public sealed class UnmatchedPage : Page
                     grid.Show(albums.Count);
                     return grid;
                 case Mode.Tracks when queue.Count > 0:
-                    list = Lists.Files(() => queue, showsPlays: false);
-                    list.Show(queue);
-                    return list;
+                    // The same list for as long as it is shown, so that a matched song can leave it visibly.
+                    listed = queue;
+                    return list ??= Lists.Files(() => listed, showsPlays: false);
                 case Mode.Duplicates:
                     if (m.Index.Duplicates.Count == 0) return Ui.Empty(L.T("沒有重複檔案"), Icons.Copy);
                     var pairs = m.Index.UnmatchedTracks.Where(t => m.Index.Duplicates.ContainsKey(t.Path)).ToList();
@@ -829,8 +835,14 @@ public sealed class UnmatchedPage : Page
                 default: return Ui.Empty(L.T(m.HasMusicLibrary ? "沒有需要確認的歌。" : "還沒有同步 Apple Music 資料庫"), Icons.Checkmark);
             }
         }
-        var content = new Panel { Children = { Content() } };
-        var pick = new Segmented<Mode>(L.T("檢視方式"), Enum.GetValues<Mode>(), mode, x => L.T(x switch { Mode.Albums => "專輯", Mode.Tracks => "曲目", Mode.Duplicates => "重複檔案", _ => "已校閱" }), x => { mode = x; content.Children.Clear(); content.Children.Add(Content()); });
+        void Put()
+        {
+            var c = Content();
+            if (content.Children.Count != 1 || content.Children[0] != c) { content.Children.Clear(); content.Children.Add(c); }
+            if (c == list) list!.Show(listed);
+        }
+        Put();
+        var pick = new Segmented<Mode>(L.T("檢視方式"), Enum.GetValues<Mode>(), mode, x => L.T(x switch { Mode.Albums => "專輯", Mode.Tracks => "曲目", Mode.Duplicates => "重複檔案", _ => "已校閱" }), x => { mode = x; list = null; Put(); Change.FadeIn(content); });
         var bar = WrapRow.Of(16, pick, queue.Count > 0 && m.HasMusicLibrary ? Keys.Pill(L.T("開始校閱"), Icons.Checklist, () => ReviewDialog.Show(queue), true) : null);
         bar.Spreads = true;
         Fill(Ui.Column(8, Title(L.T("未匹配曲目／專輯")), DetailHeader.Line(Line())), bar, content);
@@ -889,7 +901,7 @@ public sealed class LocalOnlyPage : Page
             content.Children.Add(list);
         }
         var marked = tracks.Where(t => Model.ReviewOf(t) == ReviewKind.LocalOnly).Select(t => t.Path).ToArray();
-        var bar = WrapRow.Of(16, new Segmented<bool>(L.T("檢視方式"), [false, true], showsAlbums, a => L.T(a ? "專輯" : "歌曲"), a => { showsAlbums = a; Update(); }),
+        var bar = WrapRow.Of(16, new Segmented<bool>(L.T("檢視方式"), [false, true], showsAlbums, a => L.T(a ? "專輯" : "歌曲"), a => { showsAlbums = a; Update(); Change.FadeIn(content); }),
             marked.Length > 0 ? Keys.Quiet(L.T("取消全部標記（{0}）", marked.Length), null, () => Model.Review.Undo(marked)) : null);
         bar.Spreads = true;
         Fill(Ui.Column(8, Title(L.T("僅本地")), DetailHeader.Line(L.T("Apple Music 裡找不到相近歌曲的本地音樂，以及你標記為僅本地的歌。"))), tracks.Count > 0 ? bar : null, content);

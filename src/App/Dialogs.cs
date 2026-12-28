@@ -17,7 +17,15 @@ public sealed class SheetHost : Panel
 
     public void Show(Control content, Action? onClose = null)
     {
-        Close();
+        // The next step of the same task changes inside the sheet; closing and opening again would flash.
+        if (IsOpen && Children[1] is Border { Child: Border inside })
+        {
+            closed?.Invoke();
+            closed = onClose;
+            inside.Child = content;
+            Dispatcher.UIThread.Post(() => (Find(content) ?? content).Focus(), DispatcherPriority.Loaded);
+            return;
+        }
         before = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
         closed = onClose;
         var shade = new Border { Background = new SolidColorBrush(Colors.Black, Look.IsDark ? 0.5 : 0.3), Opacity = 0, Transitions = [Ui.Fade(OpacityProperty, Motion.Page)] };
@@ -122,7 +130,7 @@ file static class MatchSheet
 {
     public const double Width = 680, Height = 600;
 
-    public static Control Make(Control head, Control? note, SearchField search, Control list, Control foot)
+    public static Control Make(Control head, Control? note, Control search, Control list, Control foot)
     {
         search.Margin = new(16, 12, 16, 6);
         var g = Ui.Rows("Auto,1,Auto,Auto,*,1,Auto", head.Margin(16, 16, 16, 16), Ui.Line(), note, search, list, Ui.Line(), foot.Margin(14, 14, 14, 14));
@@ -162,8 +170,9 @@ public static class ReviewDialog
         if (tracks.Count == 0) return;
         if (!m.HasMusicLibrary) { Dialogs.Say(L.T("還沒有同步 Apple Music 資料庫"), L.T("同步 Apple Music 資料庫後才能比對。請開啟 Apple Music。")); return; }
         var at = 0;
+        var toward = 0;
 
-        void Move(int to) { at = to; Render(); }
+        void Move(int to) { toward = Math.Sign(to - at); at = to; Render(); }
         void Next() { if (at + 1 < tracks.Count) Move(at + 1); else Dialogs.Close(); }
 
         void Render()
@@ -194,8 +203,11 @@ public static class ReviewDialog
                     L.T("這些曲目的歌名、歌手、專輯與長度都和 Apple Music 的歌曲相符。之後可以在「已校閱」逐一復原。"), L.T("全部連結"), () => m.Review.Link([.. certain]))));
             var back = Keys.Pill(L.T("上一首"), null, () => Move(at - 1));
             back.IsEnabled = at > 0;
-            App.Window.Sheets.Show(MatchSheet.Make(MatchSheet.Head(Cover.Of(t), L.T("本地音檔"), t.Title, $"{t.Artist} — {t.Album}", $"{Format.Time(t.Duration)}{L.Comma}{Format.Spec(t.SampleRate, t.Bits)}{L.Comma}{System.IO.Path.GetFileName(t.Path)}", tracks.Count > 1 ? L.T("第 {0} / {1} 首", at + 1, tracks.Count) : null),
-                null, search, list, Ui.Columns("*,Auto", left, Ui.Row(10, back, Keys.Pill(L.T("略過"), null, Next), Keys.Pill(L.T("完成"), null, Dialogs.Close, true)))));
+            var head = MatchSheet.Head(Cover.Of(t), L.T("本地音檔"), t.Title, $"{t.Artist} — {t.Album}", $"{Format.Time(t.Duration)}{L.Comma}{Format.Spec(t.SampleRate, t.Bits)}{L.Comma}{System.IO.Path.GetFileName(t.Path)}", tracks.Count > 1 ? L.T("第 {0} / {1} 首", at + 1, tracks.Count) : null);
+            App.Window.Sheets.Show(MatchSheet.Make(head, null, search, list, Ui.Columns("*,Auto", left, Ui.Row(10, back, Keys.Pill(L.T("略過"), null, Next), Keys.Pill(L.T("完成"), null, Dialogs.Close, true)))));
+            // The next song comes in from the right, the one before from the left.
+            if (toward != 0) foreach (var part in new[] { head, list }) { Change.FadeIn(part, 0, 200); Change.Slide(part, toward * 6, 200); }
+            toward = 0;
         }
         Render();
     }
@@ -207,24 +219,124 @@ public static class PickerDialog
     {
         var m = App.Model;
         var current = m.Match(e);
+        var byPlace = false;
+        var closed = false;
+        LocalMatchCandidates? all = null;
         var list = new Panel();
-        void Fill(string query)
+        var notice = new Panel();
+        SearchField search = null!;
+        Segmented<bool> mode = null!;
+        void Link(LibraryTrack t) { m.Review.Link((t, e)); Dialogs.Close(); }
+
+        void Fill()
         {
-            var found = LocalMatchCandidates.Find(e, m.Library.Tracks, m.Index.Matches.Aliases, query, 50);
+            if (all == null) return;
+            var query = search.Text;
+            var location = byPlace ? FileLocation.Parse(query) : null;
+            var found = !byPlace ? all.Search(query) : location == null ? [] : all.Search(location);
+            // A translated title has nothing alike; the file is usually beside the other songs of the album.
+            var folders = found.Count == 0 && query.Trim().Length == 0;
+            if (folders) found = all.Files(m.LocalFolders(e));
             list.Children.Clear();
-            list.Children.Add(found.Count == 0 ? Ui.Empty(L.T("找不到符合的本地音樂"), Icons.PlaylistIcon) : MatchSheet.Scrolled(found.Select(c =>
+            if (found.Count == 0)
+            {
+                var (title, text) = !byPlace ? ("找不到符合的本地音樂", "換個歌名或歌手試試，或改用檔案位置找。")
+                    : query.Length == 0 ? ("用檔案位置找", "輸入資料夾或檔名的一部分，或貼上完整路徑。") : ("音樂資料夾裡沒有這個位置", "檔案在別的地方時，可以從檔案總管選擇。");
+                list.Children.Add(Ui.Column(6, Ui.Icon(byPlace ? Icons.Open : Icons.PlaylistIcon, 30, Look.Tertiary), Ui.Text(L.T(title), 15, FontWeight.SemiBold).At(HorizontalAlignment.Center),
+                    Ui.Text(L.T(text), 12, brush: Look.Secondary).At(HorizontalAlignment.Center)).At(HorizontalAlignment.Center).With(c => c.VerticalAlignment = VerticalAlignment.Center));
+                return;
+            }
+            var rows = found.Select(c =>
             {
                 var isCurrent = c.Track.Equals(current?.Track);
-                return MatchSheet.Candidate(Cover.Of(c.Track), c.Track.Title, isCurrent ? L.T("目前配對") : null, $"{c.Track.Artist} — {c.Track.Album}", MatchReason.Summary(c.Evaluation.Reasons), null, c.Track.Duration, c.Track, !isCurrent, () => { m.Review.Link((c.Track, e)); Dialogs.Close(); });
-            })));
+                // A file holds one link by hand, so say so before it is taken away from another song.
+                var other = m.Review.Decisions.Links.GetValueOrDefault(c.Track.Path) is { } l && l.TrackId != e.TrackId ? L.T("已連結到「{0}」，連結後改給這首歌", l.Title) : null;
+                // Say what was searched by: why it is alike, or where the file is.
+                var detail = !byPlace && !folders ? MatchReason.Summary(c.Evaluation.Reasons) : FileLocation.DisplayPath(c.Track.Path, m.Settings.LibraryFolders);
+                return MatchSheet.Candidate(Cover.Of(c.Track), c.Track.Title, isCurrent ? L.T("目前配對") : c.Evaluation.IsLikely ? L.T("很可能") : null, $"{c.Track.Artist} — {c.Track.Album}", detail, other, c.Track.Duration, c.Track, !isCurrent, () => Link(c.Track))
+                    .Tip(c.Track.Path).Context(() => [Menus.Item(L.T("在檔案總管中顯示"), () => Explorer.Reveal(c.Track.Path))]);
+            });
+            if (folders) rows = rows.Prepend(Ui.Text(L.T("這張專輯其他歌曲所在的資料夾"), 11, FontWeight.Medium, Look.Secondary).Margin(8, 4, 8, 4));
+            list.Children.Add(MatchSheet.Scrolled(rows));
         }
-        var search = new SearchField(L.T("搜尋本地音樂"), Fill);
-        Fill("");
+
+        void Mode(bool place)
+        {
+            byPlace = place;
+            search.Box.PlaceholderText = L.T(place ? "輸入資料夾、檔名，或貼上路徑" : "搜尋本地音樂");
+            Fill();
+        }
+        search = new(L.T("搜尋本地音樂"), query =>
+        {
+            // A whole path was pasted: that can only mean the place.
+            if (!byPlace && FileLocation.Parse(query)?.PathStart != null) { mode.Set(true); Mode(true); }
+            else Fill();
+        });
+        mode = new(L.T("搜尋方式"), [false, true], false, x => L.T(x ? "檔案位置" : "歌曲資訊"), Mode);
+
+        // A file picked in File Explorer that cannot be linked yet.
+        string? chosen = null;
+        var waits = false;
+        void Choose(string path)
+        {
+            var status = m.Library.Status(path, m.Settings.LibraryFolders);
+            if (status.Track is { } t) { Link(t); return; }
+            chosen = path;
+            Notice(status);
+        }
+        void Notice(FileStatus status)
+        {
+            notice.Children.Clear();
+            if (chosen is not { } path) return;
+            var name = System.IO.Path.GetFileName(path);
+            Control text = waits ? Ui.Text(L.T("正在掃描「{0}」，完成後會自動連結", name), 12, wraps: true)
+                : Ui.Column(2, Ui.Text(name, 12, FontWeight.Medium), Ui.Text(status.State switch
+                {
+                    FileState.Outside => L.T("檔案不在音樂資料夾裡。加入它所在的資料夾並掃描後，就能連結。"),
+                    FileState.Unscanned => L.T("音樂庫還沒有這個檔案，重新掃描後就能連結。"),
+                    _ => L.T("這個檔案不能以 Bit-Perfect 播放：{0}", status.Reason ?? ""),
+                }, 12, brush: Look.Orange, wraps: true));
+            var go = waits || status.State == FileState.Unplayable ? null : Keys.Pill(L.T(status.State == FileState.Outside ? "加入這個資料夾" : "重新掃描"), null, () =>
+            {
+                waits = true;
+                Notice(status);
+                if (status.State == FileState.Outside) m.SetFolders([.. m.Settings.LibraryFolders, System.IO.Path.GetDirectoryName(path)!]); else m.Scan();
+            }, compact: true);
+            notice.Children.Add(new Border { Background = Look.InkAt(0.04), Padding = new(16, 8), Child = Ui.Columns("*,8,Auto,8,Auto", text, null, go, null, Keys.Round(Icons.Dismiss, 20, 11, () => { chosen = null; waits = false; notice.Children.Clear(); }, L.T("關閉"), brush: Look.Secondary)) });
+        }
+        void Scanned()
+        {
+            if (closed || !waits || m.IsScanning || chosen is not { } path) return;
+            waits = false;
+            Choose(path);
+        }
+        async Task PickFile()
+        {
+            var storage = App.Window.StorageProvider;
+            var start = m.LocalFolders(e).Order(NaturalOrder.Shared).FirstOrDefault() ?? m.Settings.LibraryFolders.FirstOrDefault(Directory.Exists);
+            var picked = await storage.OpenFilePickerAsync(new()
+            {
+                Title = L.T("選擇「{0}」的本地檔案", e.Title), SuggestedStartLocation = start == null ? null : await storage.TryGetFolderFromPathAsync(start),
+                FileTypeFilter = [new(L.T("音檔")) { Patterns = ["*.flac", "*.m4a", "*.wav", "*.aif", "*.aiff", "*.caf", "*.alac"] }, new(L.T("全部")) { Patterns = ["*"] }],
+            });
+            if (!closed && picked.Count > 0 && picked[0].TryGetLocalPath() is { } path) { waits = false; Choose(path); }
+        }
+
         Control? note = null;
         if (current != null)
             note = new Border { Background = Look.InkAt(0.04), Padding = new(16, 8), Child = Ui.Columns("Auto,8,*,8,Auto,8,Auto", Ui.Text(L.T("目前配對"), 11, FontWeight.Medium, Look.Secondary), null, Ui.Text($"{current.Track.Title} — {current.Track.Album}", 12), null, Tags.Quality(current.Track), null,
-                current.Confidence == MatchConfidence.Manual ? Keys.Pill(L.T("取消連結"), null, () => { m.Review.Undo(current.Track.Path); Dialogs.Close(); }, compact: true) : null) };
-        App.Window.Sheets.Show(MatchSheet.Make(MatchSheet.Head(Cover.Of(e), "Apple Music", e.Title, $"{e.Artist} — {e.Album}", Format.Time(e.Duration)), note, search, list, Ui.Columns("*,Auto", null, Keys.Pill(L.T("取消"), null, Dialogs.Close))));
+                current.Confidence == MatchConfidence.Manual ? Keys.Pill(L.T("取消連結"), null, () => { m.Review.Undo(current.Track.Path); Dialogs.Close(); }, compact: true) : null) }.Tip(current.Track.Path);
+        m.StatusChanged += Scanned;
+        var line = Ui.Columns("Auto,10,*", mode, null, search);
+        App.Window.Sheets.Show(MatchSheet.Make(MatchSheet.Head(Cover.Of(e), "Apple Music", e.Title, $"{e.Artist} — {e.Album}", Format.Time(e.Duration)), note, line, Ui.Rows("*,Auto", list, notice),
+            Ui.Columns("Auto,*,Auto", Keys.Pill(L.T("從檔案總管選擇…"), null, () => _ = PickFile()), null, Keys.Pill(L.T("取消"), null, Dialogs.Close))), () => { closed = true; m.StatusChanged -= Scanned; });
+        _ = Load();
+
+        async Task Load()
+        {
+            all = await m.LocalCandidates(e);
+            if (!closed) Fill();
+        }
     }
 }
 
@@ -310,7 +422,9 @@ public static class ExportDialog
             try
             {
                 await Task.Run(() => AlbumExport.Write(entries, target, f => { if (f - shown < 0.005 && f < 1) return; shown = f; Dispatcher.UIThread.Post(() => bar.Value = f); }, cancel));
-                State(Ui.Row(7, Ui.Icon(Icons.Checkmark, 15), Ui.Text(Path.GetFileName(target), 13)));
+                var tick = new DrawnCheck(false, 17, round: true, outline: false);
+                State(Ui.Row(7, tick, Ui.Text(Path.GetFileName(target), 13)));
+                Dispatcher.UIThread.Post(() => tick.Set(true, true), DispatcherPriority.Loaded);
                 Buttons(Keys.Pill(L.T("在檔案總管中顯示"), null, () => Explorer.Reveal(target)), Keys.Pill(L.T("完成"), null, Dialogs.Close, true));
             }
             catch (OperationCanceledException) { State(null); Ready(); }

@@ -64,6 +64,9 @@ public static partial class TrackMetadata
 
 public sealed record CacheEntry(string Path, long Size, double Modified, LibraryTrack? Track, string? Rejection);
 
+public enum FileState { Playable, Unplayable, Unscanned, Outside }
+public sealed record FileStatus(FileState State, LibraryTrack? Track = null, string? Reason = null);
+
 /// <summary>What the current DAC accepts. Rates are bits over <see cref="AudioFiles.Rates"/>.</summary>
 public sealed record DeviceCapabilities(int Rates16, int Rates24, int Rates32)
 {
@@ -201,6 +204,17 @@ public sealed class LocalLibrary
         AddedAt = added;
         HiddenCount = hidden;
         Changed?.Invoke();
+    }
+
+    /// <summary>What the library knows about a file that the user picked by hand.</summary>
+    public FileStatus Status(string path, IEnumerable<string> folders)
+    {
+        path = Path.GetFullPath(path);
+        if (Tracks.FirstOrDefault(t => Paths.Same(t.Path, path)) is { } track) return new(FileState.Playable, track);
+        CacheEntry? e;
+        lock (gate) entries.TryGetValue(path, out e);
+        if (e != null) return new(FileState.Unplayable, Reason: e.Rejection ?? L.T("目前的 DAC 不支援這個規格"));
+        return new(folders.Any(f => Paths.IsInside(path, f)) ? FileState.Unscanned : FileState.Outside);
     }
 
     public List<(string Path, string Reason)> Rejections()

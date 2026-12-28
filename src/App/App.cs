@@ -95,7 +95,9 @@ public sealed class App : Application
     public static void ApplyTheme()
     {
         var system = Current!.PlatformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark;
-        Look.Apply(Model.Settings.Theme, Model.Settings.Appearance switch { AppearanceMode.Light => false, AppearanceMode.Dark => true, _ => system });
+        var (theme, dark) = (Model.Settings.Theme, Model.Settings.Appearance switch { AppearanceMode.Light => false, AppearanceMode.Dark => true, _ => system });
+        if (Window is { IsVisible: true } w && (theme != Look.Current || dark != Look.IsDark)) ThemeReveal.Run(w, () => Look.Apply(theme, dark));
+        else Look.Apply(theme, dark);
     }
 
     public static void ApplyLanguage()

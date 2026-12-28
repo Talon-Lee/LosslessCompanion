@@ -21,6 +21,10 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     /// <summary>Queue, song, status or message changed. Not raised for the position.</summary>
     public event Action? Changed;
     public Func<bool> FollowsAutoplay { get; set; } = () => true;
+    /// <summary>Whether songs started in Apple Music itself are shown. Without it nothing is said about them at all.</summary>
+    public Func<bool>? FollowsMusic { get; set; }
+    /// <summary>The queue item for such a song, with what the library knows about it.</summary>
+    public Func<StreamNowPlaying, QueueItem> Describe { get; set; } = s => QueueItem.Followed(s, null, null);
     public Action<LibraryTrack>? PlayCounted { get; set; }
     /// <summary>How a song would be played now. Songs matched after they were queued use the file when their turn comes.</summary>
     public Func<QueueItem, QueueItem> CurrentSource { get; set; } = i => i;
@@ -44,6 +48,9 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     private bool counted, released;
     private (double Until, List<QueueItem> Queue, string? Finished)? autoplayWatch;
     private QueueItem? prepared;
+    /// <summary>The followed song, the one about to be followed, and the one that was stopped here and may still be heard for a moment.</summary>
+    private string? followedKey, candidate, blocked;
+    private double candidateSince, stoppedSince;
     private (QueueItem Item, Task Play, CancellationTokenSource Cancel)? handover;
     /// <summary>Apple Music waits for the end of a file. Then every moment counts, and Tick should come more often.</summary>
     public bool IsHandingOver => handover != null;
@@ -51,7 +58,9 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     private int withdrawing;
 
     private const double RestartThreshold = 3, StreamSettleTime = 2, EndMargin = 4, PlayLead = 0.45, PauseLead = 0.25, AnnounceLead = 1, OverdueEnd = 0.7, AutoplayWatchTime = 8, StreamStartGrace = 12,
-        MaximumStep = 3, ReleaseAfter = 30, RunOnGrace = 4, StrangeGrace = 1, SkippedWithin = 5, PrepareAhead = 12, ContestTime = 3, JumpTime = 1.5;
+        MaximumStep = 3, ReleaseAfter = 30, RunOnGrace = 4, StrangeGrace = 1, SkippedWithin = 5, PrepareAhead = 12, ContestTime = 3, JumpTime = 1.5,
+        // Apple Music tells a new song in several steps; without artist and album it is most likely not there yet.
+        FollowSettle = 0.6, VagueSettle = 3;
     private const int MaximumStreamFailures = 3, MaximumWrongTurns = 2;
 
     /// <summary>Smooth between two reports, so the needle of the progress bar does not hop.</summary>
@@ -125,6 +134,12 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
             var item = CurrentSource(queue[i]);
             if (!ReferenceEquals(item, queue[i])) { queue[i] = item; changed = true; }
         }
+        // A followed song only shows what the library knows, so that may follow at once: it may have been paired, or the library just read.
+        if (Current is { IsFollowed: true } f && stream.Current is { } s && KeyOf(s) == followedKey && Describe(s) is var fresh && (!ReferenceEquals(fresh.Stream, f.Stream) || !Equals(fresh.Local, f.Local)))
+        {
+            queue[Index] = fresh;
+            changed = true;
+        }
         if (!changed) return;
         SyncNext();
         Changed?.Invoke();
@@ -140,14 +155,16 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     {
         if (Index < 0) return;
         if (Index + 1 < queue.Count) Start(Index + 1);
-        else if (repeat == RepeatMode.All && queue.Count > 0) Start(0);
+        else if (repeat == RepeatMode.All && queue.Count > 0 && Current?.IsFollowed != true) Start(0);
+        else if (Current?.IsFollowed == true) { if (streamActive) _ = stream.NextAsync(); }
         else if (Current?.IsAutoplay == true && streamActive) { skipsAutoplay = true; _ = stream.NextAsync(); }
     }
 
     public void Previous()
     {
         if (Index < 0) return;
-        if (Elapsed > RestartThreshold || Index == 0) Seek(0);
+        if (Current?.IsFollowed == true && Elapsed <= RestartThreshold) _ = stream.PreviousAsync();
+        else if (Elapsed > RestartThreshold || Index == 0) Seek(0);
         else Start(Index - 1);
     }
 
@@ -168,7 +185,7 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     {
         var wasStream = streamActive;
         Reset(null);
-        if (wasStream) { ignoreStreamUntil = now() + StreamSettleTime; _ = stream.PauseAsync(); }
+        if (wasStream) { Block(); ignoreStreamUntil = now() + StreamSettleTime; _ = stream.PauseAsync(); }
         Changed?.Invoke();
     }
 
@@ -197,7 +214,9 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
 
     private void Start(int index, bool goesOn = false)
     {
-        var from = streamActive && streamConfirmed ? Current : null;
+        // What Apple Music plays by the user's own choice cannot be started from here.
+        if (queue[index].IsFollowed) return;
+        var from = streamActive && streamConfirmed && Current?.IsFollowed != true ? Current : null;
         // Songs that Apple Music added by itself are in no playlist and cannot be started again from here.
         var target = queue[index];
         queue.RemoveAll(i => i.IsAutoplay && i != target);
@@ -233,6 +252,8 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     {
         if (item.Local == null) { Reset(L.T("找不到本地檔案")); Changed?.Invoke(); return; }
         var streaming = streamActive || stream.HoldsDevice;
+        // A song that Apple Music was told to play and has not begun yet may still come, and must not end the file then.
+        var isComing = streamActive && !streamConfirmed;
         streamActive = false;
         ignoreStreamUntil = now() + StreamSettleTime;
         // While the engine already holds the device there is nobody to wait for, and going to another song has to be immediate.
@@ -245,6 +266,7 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
             if (generation != token) return;
             contestedUntil = now() + ContestTime;
             Go();
+            if (isComing) await TakeBack();
         }
         void Go() => StartEngine(item.Local, 0);
     }
@@ -296,6 +318,8 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
         // Do not run through a whole playlist that cannot be streamed.
         if (e.IsPermanent || streamFailures >= MaximumStreamFailures || Index + 1 >= queue.Count) Reset(e.Message);
         else { Start(Index + 1); Message = e.Message; }
+        // The reason stays on the bar, rather than the song that Apple Music went on to before it was paused.
+        if (Status == PlaybackStatus.Idle) { Block(); ignoreStreamUntil = now() + StreamSettleTime; }
         Changed?.Invoke();
     }
 
@@ -380,11 +404,17 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
             try { await h.Play; } catch (Exception e) when (e is OperationCanceledException or StreamException) { }
             // The song may already have been told to play.
             if (streamActive) return;
-            withdrawing++;
-            await stream.WithdrawAsync();
-            withdrawing--;
-            if (!streamActive) ignoreStreamUntil = now() + StreamSettleTime;
+            await TakeBack();
         }
+    }
+
+    /// <summary>Apple Music was told to play something that is not wanted any more. Until that is settled, what it plays is not the user's doing.</summary>
+    private async Task TakeBack()
+    {
+        withdrawing++;
+        await stream.WithdrawAsync();
+        withdrawing--;
+        if (!streamActive) ignoreStreamUntil = now() + StreamSettleTime;
     }
 
     // MARK: Regular checks
@@ -392,8 +422,10 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
     public void Tick()
     {
         if (engineActive) TickLocal();
+        else if (streamActive && Current?.IsFollowed == true) TickFollowed();
         else if (streamActive) TickStream();
         else if (autoplayWatch != null) WatchAutoplay();
+        else WatchMusic();
     }
 
     private void TickLocal()
@@ -548,6 +580,7 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
         streamActive = false;
         Status = PlaybackStatus.Idle;
         Index = -1;
+        queue.RemoveAll(i => i.IsFollowed);
         Source = null;
         Output = null;
         Duration = 0;
@@ -601,6 +634,8 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
             if (next != null) wrongTurns++;
             if (skipsAutoplay || (nearEnd && !HasNext && FollowsAutoplay())) FollowAutoplay(s, queue);
             else if (nearEnd) { streamActive = false; Advance(); }
+            // The user picked another song there. The queue stays, to be taken up again.
+            else if ((item.IsAutoplay || strangeAfter >= SkippedWithin) && !s.IsVague && FollowsMusic?.Invoke() == true) Adopt(s);
             else if (!item.IsAutoplay && strangeAfter < SkippedWithin)
             {
                 Log.Write($"Apple Music skipped the song after {strangeAfter:0.0} s: {(item.Stream is { } x ? s.Difference(x) : "")}");
@@ -690,6 +725,113 @@ public sealed class Player(ILocalTransport local, IStreamTransport stream, Func<
         if (stream.Current is not { IsPlaying: true } s || s.Key == watch.Finished) return;
         if (FollowsAutoplay()) FollowAutoplay(s, watch.Queue);
         else _ = stream.PauseAsync();
+    }
+
+    // MARK: Following Apple Music
+
+    private static string KeyOf(StreamNowPlaying s) => s.Key + "\n" + s.Album;
+    private static string OtherSong => L.T("Apple Music 正在播放其他歌曲");
+    private void Block() => blocked = stream.Current is { } s ? KeyOf(s) : null;
+
+    /// <summary>The same song has been shown long enough to be believed.</summary>
+    private bool IsSteady(StreamNowPlaying s)
+    {
+        var key = KeyOf(s);
+        if (candidate != key) (candidate, candidateSince) = (key, now());
+        return now() - candidateSince >= (s.IsVague ? VagueSettle : FollowSettle);
+    }
+
+    /// <summary>Nothing plays here. What Apple Music plays is shown, and only shown.</summary>
+    private void WatchMusic()
+    {
+        if (FollowsMusic == null || Status != PlaybackStatus.Idle || withdrawing > 0 || now() < ignoreStreamUntil) return;
+        var s = stream.Current;
+        if (s is not { IsPlaying: true })
+        {
+            (blocked, candidate) = (null, null);
+            if (Message == OtherSong) { Message = null; Changed?.Invoke(); }
+            return;
+        }
+        if (KeyOf(s) == blocked) return;
+        if (!FollowsMusic())
+        {
+            if (Message == null) { Message = OtherSong; Changed?.Invoke(); }
+        }
+        else if (IsSteady(s)) Adopt(s);
+    }
+
+    private void Adopt(StreamNowPlaying s)
+    {
+        var item = Describe(s);
+        var replaces = Current?.IsFollowed == true;
+        Renew();
+        autoplayWatch = null;
+        skipsAutoplay = false;
+        // Songs queued here while following keep their place behind it.
+        if (replaces) queue[Index] = item;
+        else
+        {
+            queue.RemoveAll(i => i.IsAutoplay);
+            queue.Add(item);
+        }
+        Select(replaces ? Index : queue.Count - 1);
+        Output = null;
+        SetPosition(s.Position);
+        if (s.Duration > 0) Duration = s.Duration;
+        (streamActive, streamConfirmed, streamStartedAt) = (true, true, now());
+        (followedKey, candidate, stoppedSince) = (KeyOf(s), null, 0);
+        Status = s.IsPlaying ? PlaybackStatus.Playing : PlaybackStatus.Paused;
+        Changed?.Invoke();
+    }
+
+    /// <summary>Lets go without touching Apple Music.</summary>
+    private void Release(string? message)
+    {
+        streamActive = false;
+        Reset(message);
+        Changed?.Invoke();
+    }
+
+    private void TickFollowed()
+    {
+        var s = stream.Current;
+        var settled = now() >= ignoreStreamUntil;
+        if (FollowsMusic?.Invoke() != true) { Release(Status == PlaybackStatus.Playing ? OtherSong : null); return; }
+        if (s == null) { if (settled) Release(null); return; }
+        var hasQueued = Index + 1 < queue.Count;
+        var nearEnd = Duration > 0 && Elapsed >= Duration - EndMargin;
+        if (KeyOf(s) != followedKey)
+        {
+            if (!settled || !IsSteady(s)) return;
+            // What was queued here comes after this song; otherwise Apple Music's choice is shown.
+            if (hasQueued && nearEnd) Start(Index + 1, true);
+            else Adopt(s);
+            return;
+        }
+        candidate = null;
+        if (s.IsStopped)
+        {
+            // Choosing another song there stops first, so the bar does not go blank at once.
+            if (!settled) return;
+            if (stoppedSince == 0) stoppedSince = now();
+            if (hasQueued && nearEnd) Start(Index + 1, true);
+            else if (now() - stoppedSince >= StreamSettleTime) Release(null);
+            else if (Status != PlaybackStatus.Paused) { Status = PlaybackStatus.Paused; Changed?.Invoke(); }
+            return;
+        }
+        stoppedSince = 0;
+        SetPosition(s.Position);
+        if (s.Duration > 0) Duration = s.Duration;
+        if (!settled) return;
+        if (hasQueued && !s.IsPlaying && Duration > 0 && s.Position >= Duration - 1) { Start(Index + 1, true); return; }
+        var status = s.IsPlaying ? PlaybackStatus.Playing : PlaybackStatus.Paused;
+        if (status != Status) { Status = status; Changed?.Invoke(); }
+        if (!hasQueued || !s.IsPlaying || Duration <= 0) return;
+        var remaining = Duration - Elapsed;
+        if (remaining > 0.05) overSince = 0; else if (overSince == 0) overSince = now();
+        var isOver = stream.PlaysOut ? overSince > 0 && now() - overSince > OverdueEnd : remaining <= PauseLead;
+        PrepareNext(remaining);
+        if (Following() is { Route: PlaybackRoute.Local } ? isOver : remaining <= PlayLead) Start(Index + 1, true);
     }
 
     /// <summary>Someone pressed play in Apple Music while a file is playing here: it gets the DAC.</summary>

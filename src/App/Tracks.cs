@@ -6,7 +6,7 @@ using Avalonia.Threading;
 namespace LosslessCompanion.UI;
 
 /// <summary>What one line shows.</summary>
-public sealed record RowInfo(string Title, string Artist, string Album, double Duration, Cover Cover, LibraryTrack? Quality, bool IsStreamOnly = false, bool IsDimmed = false, bool IsFavorite = false, int? Plays = null);
+public sealed record RowInfo(string Title, string Artist, string Album, double Duration, Cover Cover, LibraryTrack? Quality, bool IsStreamOnly = false, bool IsDimmed = false, bool IsFavorite = false, int? Plays = null, bool IsLocalOnly = false);
 
 /// <summary>The columns of heads and lines alike, so they cannot drift apart.</summary>
 public sealed class TrackColumns : Panel
@@ -49,20 +49,34 @@ public sealed class TrackColumns : Panel
 public sealed class PlayingBars : Control
 {
     private static readonly (double Speed, double Phase)[] Bars = [(5.3, 0), (7.1, 1.7), (4.4, 3.1), (6.2, 0.9)];
-    private bool moves, scheduled;
+    private bool moves;
     private double time;
     public IBrush Fill { get; set; } = Brushes.White;
-    public PlayingBars() { Width = 16; Height = 14; IsHitTestVisible = false; }
+    public PlayingBars()
+    {
+        (Width, Height, IsHitTestVisible) = (16, 14, false);
+        // Scrolled away or in a panel that is shut: no frames are asked for.
+        EffectiveViewportChanged += (_, e) => { clipped = !e.EffectiveViewport.Intersects(new(0, 0, 16, 14)); Next(); };
+    }
+    private bool clipped;
+    /// <summary>Something that hid them is gone again.</summary>
+    public static void WakeAll() => Woken?.Invoke();
+    private static event Action? Woken;
     public bool Moves { get => moves; set { if (moves == value) return; moves = value; InvalidateVisual(); Next(); } }
+
+    // One clock for all of them, at their own pace: asking for every frame of the screen costs ten times as much.
+    private static readonly HashSet<PlayingBars> Moving = [];
+    private static readonly DispatcherTimer Clock = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(40) };
+    static PlayingBars() => Clock.Tick += (_, _) => { foreach (var b in Moving.ToList()) { b.time = App.Now; b.InvalidateVisual(); b.Next(); } };
 
     private void Next()
     {
-        if (!moves || scheduled || Motion.Reduced || !IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } top) return;
-        scheduled = true;
-        top.RequestAnimationFrame(t => { scheduled = false; if (t.TotalSeconds - time > 0.04) { time = t.TotalSeconds; InvalidateVisual(); } Next(); });
+        if (moves && !clipped && !Motion.Reduced && IsEffectivelyVisible && TopLevel.GetTopLevel(this) != null) { if (Moving.Add(this)) Clock.Start(); }
+        else if (Moving.Remove(this) && Moving.Count == 0) Clock.Stop();
     }
 
-    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) { base.OnAttachedToVisualTree(e); Next(); }
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) { base.OnAttachedToVisualTree(e); Woken += Next; Next(); }
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) { base.OnDetachedFromVisualTree(e); Woken -= Next; Moving.Remove(this); }
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs e) { base.OnPropertyChanged(e); if (e.Property == IsVisibleProperty) Next(); }
 
     public override void Render(DrawingContext c)
@@ -107,7 +121,7 @@ public sealed class TrackRow : Panel
     private readonly IconView symbol = (IconView)Ui.Icon(Icons.Play, 15, Brushes.White);
     private readonly TextBlock title = Ui.Text("", 13), album = Ui.Text("", 12, brush: Look.Secondary), plays = Ui.Digits("", 12), time = Ui.Digits("", 12);
     private readonly ArtistLink artist = new();
-    private readonly Panel source = new();
+    private readonly Panel source = new(), mark = new();
     private RowInfo? info;
     public int Index { get; private set; } = -1;
     public Action<TrackRow>? Pressed, Played, Tapped2;
@@ -124,7 +138,7 @@ public sealed class TrackRow : Panel
         var button = new Panel { Width = TrackColumns.Art, Height = TrackColumns.Art, Background = Brushes.Transparent, Children = { art, veil }, VerticalAlignment = VerticalAlignment.Center };
         button.PointerPressed += (_, e) => { if (!e.GetCurrentPoint(button).Properties.IsLeftButtonPressed || info is not { IsDimmed: false }) return; e.Handled = true; Pressed?.Invoke(this); Played?.Invoke(this); };
         plays.HorizontalAlignment = time.HorizontalAlignment = HorizontalAlignment.Right;
-        columns.Children.AddRange([Ui.Columns($"{TrackColumns.Star},{TrackColumns.StarGap},{TrackColumns.Art},10,*", star, null, button, null, title), artist, album, source, plays, time]);
+        columns.Children.AddRange([Ui.Columns($"{TrackColumns.Star},{TrackColumns.StarGap},{TrackColumns.Art},10,*", star, null, button, null, TitleLine()), artist, album, source, plays, time]);
         Children.Add(fill);
         Children.Add(columns);
         PointerEntered += (_, _) => Paint();
@@ -137,6 +151,13 @@ public sealed class TrackRow : Panel
         this.Context(() => { Pressed?.Invoke(this); return Menu?.Invoke(this) ?? []; });
     }
 
+    // The mark sits right behind the title, and a long title is cut before it.
+    private Control TitleLine()
+    {
+        DockPanel.SetDock(mark, Dock.Right);
+        return new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, Children = { mark, title } };
+    }
+
     public void Show(int index, RowInfo i)
     {
         Index = index;
@@ -146,6 +167,8 @@ public sealed class TrackRow : Panel
         star.Opacity = i.IsFavorite ? 1 : 0;
         art.Show(i.Cover);
         title.Text = i.Title;
+        mark.Children.Clear();
+        if (i.IsLocalOnly) mark.Children.Add(Tags.Outline(L.T("僅本地"), false).Margin(6, 0, 0));
         artist.Text = i.Artist;
         album.Text = i.Album;
         time.Text = Format.Time(i.Duration);
@@ -185,6 +208,7 @@ public sealed class ColumnHeads : Panel
     private readonly TrackColumns columns = new();
     private readonly Func<TrackSort>? sort;
     private readonly Action<TrackSort>? change;
+    private TrackSort? before;
 
     public ColumnHeads(Func<TrackSort>? sort, Action<TrackSort>? change) { this.sort = sort; this.change = change; Height = 24; Children.Add(columns); }
 
@@ -195,6 +219,7 @@ public sealed class ColumnHeads : Panel
         columns.Children.AddRange([
             Head(L.Field("歌曲"), TrackSortKey.Title, false).Margin(TrackColumns.Star + TrackColumns.StarGap), Head(L.Field("歌手"), TrackSortKey.Artist, false), Head(L.Field("專輯"), TrackSortKey.Album, false),
             new Panel(), showsPlays ? Head(L.T("次數"), TrackSortKey.Plays, true) : new Panel(), Head(L.T("時長"), TrackSortKey.Duration, true)]);
+        before = sort?.Invoke();
     }
 
     private Control Head(string text, TrackSortKey key, bool right)
@@ -203,7 +228,12 @@ public sealed class ColumnHeads : Panel
         var active = sort?.Invoke() is { } s && s.Key == key;
         var label = Ui.Text(text, 11, FontWeight.Medium, active ? Look.Ink : Look.Secondary);
         if (sort == null) return label.At(side);
-        var row = Ui.Row(3, label, active ? Ui.Icon(sort().Ascending ? Icons.ChevronUp : Icons.ChevronDown, 9) : null);
+        var arrow = active ? Ui.Icon(sort().Ascending ? Icons.ChevronUp : Icons.ChevronDown, 9) : null;
+        // The arrow turns half a circle when the order flips, and fades over to another column.
+        if (arrow != null && before is { } was && was != sort())
+            if (was.Key == key) arrow.AttachedToVisualTree += (_, _) => Change.Turn(arrow, -180, 160);
+            else arrow.AttachedToVisualTree += (_, _) => Change.FadeIn(arrow, 0, 120);
+        var row = Ui.Row(3, label, arrow);
         var k = new Key(row, 4) { HorizontalAlignment = side, Height = 24 };
         k.Resting = 0;
         k.Hovering = h => label.Foreground = h || active ? Look.Ink : Look.Secondary;
@@ -221,6 +251,7 @@ public sealed class TrackList<T> : StackPanel where T : class
     private readonly Func<T, QueueItem, bool> isCurrent;
     private readonly Action<T> play;
     private IReadOnlyList<T> items = [];
+    private T[] snapshot = [];
     private T? selected, flashing;
     private readonly bool showsPlays;
 
@@ -230,6 +261,8 @@ public sealed class TrackList<T> : StackPanel where T : class
         Spacing = 4;
         Focusable = true;
         FocusAdorner = null;
+        // A click gives the list the focus, and the page would then scroll until its upper edge is in view.
+        AddHandler(RequestBringIntoViewEvent, (_, e) => { if (e.TargetObject == this) e.Handled = true; });
         if (showsHeads) Children.Add(heads = new(sort, changeSort));
         grid = new(() => new TrackRow
         {
@@ -243,10 +276,13 @@ public sealed class TrackList<T> : StackPanel where T : class
 
     public void Show(IReadOnlyList<T> list)
     {
+        // A few lines gone, as after matching: those below close up. Sorting, typing and whole scans are simply there.
+        var came = Hand.Moves && IsEffectivelyVisible ? ListChanges.Removals(snapshot, list) : null;
         items = list;
+        snapshot = [.. list];
         if (selected != null && !list.Contains(selected)) selected = null;
         heads?.Show(showsPlays);
-        grid.Show(list.Count);
+        if (came != null) grid.Collapse(list.Count, i => came[i]); else grid.Show(list.Count);
     }
 
     private void Mark(TrackRow r, int i)
@@ -299,10 +335,10 @@ public static class Lists
 {
     private static AppModel M => App.Model;
 
-    public static TrackList<LibraryTrack> Files(Func<IReadOnlyList<LibraryTrack>> all, Func<TrackSort>? sort = null, Action<TrackSort>? change = null, bool showsPlays = true, bool showsHeads = true)
+    public static TrackList<LibraryTrack> Files(Func<IReadOnlyList<LibraryTrack>> all, Func<TrackSort>? sort = null, Action<TrackSort>? change = null, bool showsPlays = true, bool showsHeads = true, Func<LibraryTrack, bool>? marks = null)
     {
         void Play(LibraryTrack t) => M.Play(all(), t);
-        return new(t => new(t.Title, t.Artist, t.Album, t.Duration, Cover.Of(t), t, IsFavorite: M.IsFavorite(t), Plays: showsPlays ? M.Plays.Count(t.Path) : null),
+        return new(t => new(t.Title, t.Artist, t.Album, t.Duration, Cover.Of(t), t, IsFavorite: M.IsFavorite(t), Plays: showsPlays ? M.Plays.Count(t.Path) : null, IsLocalOnly: marks?.Invoke(t) == true),
             (t, q) => q.Route == PlaybackRoute.Local && t.Equals(q.Local), Play, t => Commands.Track(t, () => Play(t)), showsHeads, sort, change, showsPlays);
     }
 
@@ -312,10 +348,15 @@ public static class Lists
         void Play(AlbumSong s, PlaybackRoute? forced = null) => M.Play(all(), s, id, forced);
         RowInfo Describe(AlbumSong s)
         {
-            if (s.Apple is not { } e) return new(s.Local!.Title, s.Local.Artist, s.Local.Album, s.Local.Duration, Cover.Of(s.Local), s.Local, IsFavorite: M.IsFavorite(s.Local));
+            if (s.Apple is not { } e)
+            {
+                var plays = M.Settings.Preference(id) != RoutePreference.AppleMusicOnly;
+                return new(s.Local!.Title, s.Local.Artist, s.Local.Album, s.Local.Duration, Cover.Of(s.Local), plays ? s.Local : null, IsDimmed: !plays, IsFavorite: M.IsFavorite(s.Local), IsLocalOnly: true);
+            }
             var match = M.Match(e);
             var preference = M.Settings.Preference(id);
-            return new(e.Title, e.Artist, e.Album, e.Duration, Cover.Of(e), preference == RoutePreference.AppleMusicOnly ? null : match?.Track, match == null, QueueBuilder.Route(match != null, e.IsStreamable, preference) == null, e.IsFavorite);
+            // Apple Music does not report every length; the file knows it.
+            return new(e.Title, e.Artist, e.Album, e.Duration > 0 ? e.Duration : match?.Track.Duration ?? 0, Cover.Of(e), preference == RoutePreference.AppleMusicOnly ? null : match?.Track, match == null, QueueBuilder.Route(match != null, e.IsStreamable, preference) == null, e.IsFavorite);
         }
         return new(Describe, (s, q) => s.Apple is { } e ? q.Stream?.Id == e.Id && q.PlaylistId == id : q.PlaylistId.Length == 0 && s.Local!.Equals(q.Local), s => Play(s),
             s => s.Apple is { } e ? Commands.Entry(e, r => Play(s, r), () => M.Items([s], id), !isAlbum) : Commands.Track(s.Local!, () => Play(s)), true, sort, change);

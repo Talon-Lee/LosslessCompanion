@@ -17,6 +17,7 @@ public struct Needle
             Position += Velocity * dt;
         }
     }
+    public void Scale(double ratio) { Position *= ratio; Velocity *= ratio; }
     public readonly bool IsAtRest => Math.Abs(Position) < 1e-4 && Math.Abs(Velocity) < 1e-3;
 }
 
@@ -30,6 +31,7 @@ public sealed class StereoMeter : Panel
     private readonly Face left, right;
     private readonly Hand leftHand, rightHand;
     private Needle l, r;
+    private string? song;
     private double last = -1, zero = -16;
     private bool scheduled;
     /// <summary>The preview sets the needles by hand.</summary>
@@ -71,7 +73,13 @@ public sealed class StereoMeter : Panel
         scheduled = false;
         if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) == null) { last = -1; return; }
         var levels = App.Model.Levels();
-        if (levels is { } v) zero = v.Zero;
+        if (levels is { } v)
+        {
+            // Another song has another 0 VU: the needles stay where they are on the face and go on from there.
+            var now = App.Model.Player.Current is { } i ? i.Local?.Path ?? i.Stream?.TrackId.ToString() : null;
+            if (song != null && now != song) { var ratio = Math.Pow(10, (v.Zero - zero) / 20); l.Scale(ratio); r.Scale(ratio); }
+            (song, zero) = (now, v.Zero);
+        }
         var (tl, tr) = Fixed is { } f ? f : levels is { } x ? (x.Left, x.Right) : (0, 0);
         var dt = last < 0 ? 0 : at.TotalSeconds - last;
         last = at.TotalSeconds;
@@ -98,7 +106,14 @@ public sealed class StereoMeter : Panel
     private sealed class Hand(double k) : Control
     {
         private double fraction = -1;
-        public double Fraction { set { if (Math.Abs(value - fraction) < 1e-5) return; fraction = value; InvalidateVisual(); } }
+        public double Fraction { set
+            {
+                // Less than a twentieth of a pixel at the tip is not drawn, so quiet passages cost nothing.
+                var pixels = Math.Abs(value - fraction) * 2 * Sweep * (FaceHeight + 14) * k * (TopLevel.GetTopLevel(this)?.RenderScaling ?? 2);
+                if (fraction >= 0 && pixels < 0.05) return;
+                fraction = value;
+                InvalidateVisual();
+            } }
 
         public override void Render(DrawingContext c)
         {
@@ -179,6 +194,7 @@ public sealed class Scrubber : Control
     private object? barsOf;
     private double? drag;
     private double dragFrom, dragX, last = -1, drawnAt = -1;
+    private int bar = -1, drawnBar = -1;
     private bool scheduled;
     /// <summary>The time under the finger while dragging, or null.</summary>
     public event Action<double?>? Previewed;
@@ -207,9 +223,11 @@ public sealed class Scrubber : Control
         {
             scheduled = false;
             if (!IsEffectivelyVisible) return;
-            // Only when the edge has moved by half a pixel: over a whole song that is a few times a second.
+            // Only when something would look different: a bar turns dark every second or two, a line or the position mark moves by half a pixel.
             var x = P.Duration > 0 ? P.Elapsed / P.Duration * Bounds.Width : 0;
-            if (Math.Abs(x - drawnAt) >= 0.5 && t.TotalSeconds - last >= 1 / 30.0) { last = t.TotalSeconds; InvalidateVisual(); }
+            var whole = bar > 0 && !IsPointerOver && drag == null;
+            var changed = whole ? Played(x / Bounds.Width, bar) != drawnBar : Math.Abs(x - drawnAt) >= 0.5;
+            if (changed && t.TotalSeconds - last >= 1 / 30.0) { last = t.TotalSeconds; InvalidateVisual(); }
             Wake();
         });
     }
@@ -221,6 +239,7 @@ public sealed class Scrubber : Control
         if (w <= 0) return;
         var fraction = drag ?? (P.Duration > 0 ? Math.Clamp(P.Elapsed / P.Duration, 0, 1) : 0);
         drawnAt = fraction * w;
+        bar = -1;
         var active = IsPointerOver || drag != null;
         var profile = ShowsWave ? App.Model.Loudness.Profile(P.Current!.Local?.Path) : null;
         if (profile == null)
@@ -235,6 +254,7 @@ public sealed class Scrubber : Control
         var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
         double Snap(double v) => Math.Round(v * scale) / scale;
         var grow = active ? 1 : 0.82;
+        (bar, drawnBar) = (count, Played(fraction, count));
         for (var i = 0; i < count; i++)
         {
             var bar = Snap(Math.Max(2, bars[i] * height * grow));
@@ -243,6 +263,9 @@ public sealed class Scrubber : Control
         }
         if (active) c.FillRectangle(Look.InkAt(0.9), new(Snap(w * fraction - 0.5), (h - height) / 2, 1, height));
     }
+
+    /// <summary>A bar counts as played when its middle lies left of the position.</summary>
+    private static int Played(double fraction, int count) => Math.Clamp((int)Math.Floor(fraction * count + 0.5), 0, count);
 
     protected override void OnPointerEntered(PointerEventArgs e) { base.OnPointerEntered(e); InvalidateVisual(); }
     protected override void OnPointerExited(PointerEventArgs e) { base.OnPointerExited(e); InvalidateVisual(); }

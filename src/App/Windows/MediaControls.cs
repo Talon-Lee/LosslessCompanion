@@ -72,7 +72,7 @@ public sealed class MediaControls : IDisposable
         {
             var isFirst = told == null;
             told = item;
-            if (!isFirst && App.Window is not { IsActive: true, WindowState: not Avalonia.Controls.WindowState.Minimized } && !App.Model.Settings.NoNotifications) _ = Tell(item);
+            if (!isFirst && !item.IsFollowed && App.Window is not { IsActive: true, WindowState: not Avalonia.Controls.WindowState.Minimized } && !App.Model.Settings.NoNotifications) _ = Tell(item);
         }
     }
 

@@ -473,7 +473,14 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
         });
     }
 
-    public Task ResumeAsync() => Do("Resume", async () => { orders++; if (session is { } s) { await SliderLetsGo(); await s.TryPlayAsync(); } });
+    public Task ResumeAsync() => Do("Resume", async () =>
+    {
+        var order = ++orders;
+        if (session is not { } s) return;
+        await SliderLetsGo();
+        // Another song may have been chosen meanwhile. Apple Music would load the old one first and be seconds late with the new one.
+        if (orders == order) await s.TryPlayAsync();
+    });
     public Task NextAsync() => Do("Next", async () => { orders++; if (session is { } s) await s.TrySkipNextAsync(); });
     public Task PreviousAsync() => Do("Previous", async () => { orders++; if (session is { } s) await s.TrySkipPreviousAsync(); });
     private static async Task Do(string what, Func<Task> act) { try { await act(); } catch (Exception e) { Log.Error(what, e); } }

@@ -15,6 +15,9 @@ public sealed class MainWindow : Window
     private Grid library = null!;
     private Border queueSlot = null!, sideSlot = null!;
     public SheetHost Sheets { get; private set; } = null!;
+    public TipLayer Tips { get; private set; } = null!;
+    public MorphLayer Panels { get; private set; } = null!;
+    private FlightLayer flight = null!;
     private bool showsPlayer, showsQueue, showsSidebar = true;
     private const double SideWidth = 236, QueueWidth = 320;
     /// <summary>Close means quit, not hide.</summary>
@@ -38,6 +41,15 @@ public sealed class MainWindow : Window
         Icon = new(App.AssetStream("app.ico"));
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.Antialias);
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Bubble);
+        Hand.Watch(this);
+        // The layers are made again with everything else; the window listens for the ones that are there now.
+        Tips = new();
+        Panels = new();
+        Tips.Watch(this);
+        Panels.Watch(this);
+        Panels.Toggled += open => Tips.IsBlocked = open;
+        // Where a flying cover starts and ends was measured for the old size.
+        SizeChanged += (_, _) => flight?.Land();
         Closing += (_, e) => { if (!Quits && !App.Model.Settings.NoBackground && App.CanHide) { e.Cancel = true; Hide(); App.TidyUp(); } };
         SizeChanged += (_, _) => { if (WindowState == WindowState.Normal && IsVisible) (s.WindowWidth, s.WindowHeight) = (Width, Height); };
         PropertyChanged += (_, e) => { if (e.Property != WindowStateProperty) return; if (WindowState != WindowState.Minimized) { s.IsMaximized = WindowState == WindowState.Maximized; s.Save(); } else return; Fit(); };
@@ -63,7 +75,12 @@ public sealed class MainWindow : Window
         queueSlot = new() { Width = showsQueue ? QueueWidth : 0, ClipToBounds = true, Child = Ui.Columns("1,*", Ui.Line(true), queue).With(g => { g.Width = QueueWidth; g.HorizontalAlignment = HorizontalAlignment.Left; }) };
         var right = Ui.Rows("Auto,1,*", bar, Ui.Line(), Ui.Columns("*,Auto", App.Nav, queueSlot));
         library = Ui.Columns("Auto,Auto,*", sideSlot, Ui.Line(true), right);
-        Content = Ui.Layers(library, player, Sheets);
+        flight = new();
+        flight.Flying += on => { bar.HidesCover = on; player.HidesCover = on; };
+        (Panels.Parent as Panel)?.Children.Remove(Panels);
+        (Tips.Parent as Panel)?.Children.Remove(Tips);
+        Content = Ui.Layers(library, player, flight, Panels, Tips, Sheets);
+        App.Nav.Changed += () => { Tips.Dismiss(); Panels.Close(true); };
         App.Nav.Changed += side.Refresh;
         App.Nav.Go(new Destination.Section(Place.Home));
         Fit();
@@ -87,6 +104,9 @@ public sealed class MainWindow : Window
             value &= App.Model.Player.Current != null;
             if (showsPlayer == value) return;
             showsPlayer = value;
+            Tips.Dismiss();
+            Panels.Close(true);
+            flight.Turn(value);
             player.Transitions = [Ui.Fade(OpacityProperty, value ? Motion.Page : Motion.Content)];
             if (value)
             {
@@ -98,11 +118,34 @@ public sealed class MainWindow : Window
             else
             {
                 library.IsVisible = true;
-                player.Opacity = 0;
+                PlayingBars.WakeAll();
                 bar.Update();
-                DispatcherTimer.RunOnce(() => { if (!showsPlayer) player.IsVisible = false; }, Motion.Content);
+                // The library is laid out again first, which can take longer than the whole fade.
+                RequestAnimationFrame(_ => RequestAnimationFrame(_ =>
+                {
+                    if (showsPlayer) return;
+                    player.Opacity = 0;
+                    DispatcherTimer.RunOnce(() => { if (!showsPlayer) player.IsVisible = false; }, Motion.Content);
+                }));
             }
         }
+    }
+
+    /// <summary>By a click on the cover or on the close button: the cover flies between the bar and the page.</summary>
+    public void FlyPlayer(bool opens)
+    {
+        if (opens == showsPlayer || (opens && App.Model.Player.Current == null)) return;
+        // The bar has to be laid out to know where its cover is.
+        if (!opens) { library.IsVisible = true; UpdateLayout(); }
+        flight.Start(opens, opens ? bar.Cover : player.Cover, bar.CoverBox(flight), player.CoverBox(flight.Bounds.Size));
+        ShowsPlayer = opens;
+    }
+
+    /// <summary>The colours of a tip or panel that grows out of this control.</summary>
+    public Lifted LiftedFor(Visual v)
+    {
+        for (var p = v; p != null; p = Avalonia.VisualTree.VisualExtensions.GetVisualParent(p)) if (p is PlayerPage page) return page.Lifted;
+        return Lifted.Standard;
     }
 
     /// <summary>The queue, the song or the way of playing changed.</summary>
@@ -111,10 +154,12 @@ public sealed class MainWindow : Window
         bar.Update();
         queue.Update();
         if (showsPlayer) player.Update();
+        if (App.Model.Player.Current is { } now) flight.Change(Cover.Of(now)); else flight.Land();
+        Panels.Refresh();
         App.Nav.PlayerChanged();
     }
 
-    public void StatusChanged() { side.Refresh(); bar.Update(); if (showsPlayer) player.Update(); }
+    public void StatusChanged() { side.Refresh(); bar.Update(); if (showsPlayer) player.Update(); Panels.Refresh(); }
     public void Tick() { if (!IsVisible || WindowState == WindowState.Minimized) return; if (showsPlayer) player.Tick(); else bar.Tick(); }
 
     public void Reveal() { Show(); if (WindowState == WindowState.Minimized) WindowState = App.Model.Settings.IsMaximized ? WindowState.Maximized : WindowState.Normal; Activate(); }

@@ -80,35 +80,88 @@ public sealed class StreamIndex
     }
 }
 
-/// <summary>The files that may be this Apple Music song, for choosing one by hand.</summary>
-public static class LocalMatchCandidates
+/// <summary>The library made ready for comparing. It depends on the files only, so it serves one song after another.</summary>
+public sealed class LocalMatchIndex(IReadOnlyList<LibraryTrack> tracks)
+{
+    public sealed record Item(LibraryTrack Track, MatchSubject Subject, string Location);
+    /// <summary>In the order of File Explorer.</summary>
+    public IReadOnlyList<Item> Items { get; } = tracks.OrderBy(t => t.Path, NaturalOrder.Shared).AsParallel().AsOrdered()
+        .Select(t => new Item(t, new MatchSubject(t), FileLocation.SearchKey(t.Path))).ToList();
+}
+
+/// <summary>Every file that may be this Apple Music song, for choosing one by hand.</summary>
+public sealed class LocalMatchCandidates
 {
     public sealed record Candidate(LibraryTrack Track, MatchEvaluation Evaluation);
+    private sealed record Scored(LocalMatchIndex.Item Item, Candidate Candidate, double Difference);
 
-    /// <summary>With no query: only files that look like the song. With words: all files with these words in tags or path. A path: the files below it.</summary>
-    public static List<Candidate> Find(MusicEntry entry, IReadOnlyList<LibraryTrack> tracks, IReadOnlyDictionary<string, HashSet<string>> aliases, string query, int limit = 60)
+    private readonly List<Scored> ranked, located;
+
+    /// <param name="aliases">Other spellings of the artist that the files use.</param>
+    public LocalMatchCandidates(MusicEntry entry, LocalMatchIndex index, IReadOnlyDictionary<string, HashSet<string>>? aliases = null)
     {
-        var subject = new MatchSubject(entry, aliases);
-        query = query.Trim().Trim('"');
-        IEnumerable<LibraryTrack> pool = tracks;
-        var suggests = query.Length == 0;
-        if (!suggests)
-        {
-            if (query.Contains('\\') || query.Contains('/'))
-            {
-                var part = query.Replace('/', Path.DirectorySeparatorChar);
-                pool = tracks.Where(t => t.Path.Contains(part, StringComparison.OrdinalIgnoreCase));
-            }
-            else
-            {
-                var words = SearchText.Tokens(query);
-                if (words.Length == 0) return [];
-                pool = tracks.Where(t => words.All(w => t.SearchKey.Contains(w, StringComparison.Ordinal) || t.Path.Contains(w, StringComparison.OrdinalIgnoreCase)));
-            }
-        }
-        return pool.AsParallel().Select(t => new Candidate(t, MatchSuggester.Evaluate(subject, new(t))))
-            .Where(c => !suggests || c.Evaluation.Score >= MatchSuggester.MinimumScore || c.Evaluation.Has(MatchReasonKind.SameTitle) || c.Evaluation.Has(MatchReasonKind.SimilarTitle))
-            .OrderByDescending(c => c.Evaluation.Score).ThenByDescending(c => c.Evaluation.Has(MatchReasonKind.SameArtist))
-            .ThenBy(c => Math.Abs(c.Track.Duration - entry.Duration)).ThenBy(c => c.Track.Path, StringComparer.Ordinal).Take(limit).ToList();
+        var subject = new MatchSubject(entry, aliases ?? TrackMatcher.NoAliases);
+        located = index.Items.Select(i => new Scored(i, new(i.Track, MatchSuggester.Evaluate(subject, i.Subject)), Math.Abs(i.Track.Duration - entry.Duration))).ToList();
+        // A stable sort: equals stay in the order of their place.
+        ranked = located.OrderByDescending(s => s.Candidate.Evaluation.Score).ThenByDescending(s => s.Candidate.Evaluation.Has(MatchReasonKind.SameArtist)).ThenBy(s => s.Difference).ToList();
+    }
+
+    /// <summary>Before anything is typed: title or artist agrees, or else album and length.</summary>
+    public List<Candidate> Suggestions(int limit = 50) => ranked.Select(s => s.Candidate).Where(c => c.Evaluation.Score >= MatchSuggester.MinimumScore ||
+        c.Evaluation.Has(MatchReasonKind.SameTitle) || c.Evaluation.Has(MatchReasonKind.SimilarTitle) || c.Evaluation.Has(MatchReasonKind.SameArtist)).Take(limit).ToList();
+
+    /// <summary>Title, artist, album or file name holds every word.</summary>
+    public List<Candidate> Search(string query, int limit = 50)
+    {
+        var words = SearchText.Tokens(query);
+        return words.Length == 0 ? Suggestions(limit)
+            : ranked.Where(s => words.All(w => s.Item.Track.SearchKey.Contains(w, StringComparison.Ordinal))).Take(limit).Select(s => s.Candidate).ToList();
+    }
+
+    /// <summary>Files at this place. Likely ones first, the others by place, so that a folder stays together.</summary>
+    public List<Candidate> Search(FileLocation location, int limit = 200)
+    {
+        var found = located.Where(s => location.Matches(s.Item.Track.Path, s.Item.Location)).Select(s => s.Candidate).ToList();
+        return found.Where(c => c.Evaluation.IsLikely).Concat(found.Where(c => !c.Evaluation.IsLikely)).Take(limit).ToList();
+    }
+
+    public List<Candidate> Files(IReadOnlySet<string> folders, int limit = 200) =>
+        located.Where(s => folders.Contains(s.Item.Track.Folder)).Take(limit).Select(s => s.Candidate).ToList();
+}
+
+/// <summary>A place typed by the user: a pasted path, or a few words of folder and file names.</summary>
+public sealed class FileLocation
+{
+    /// <summary>The start of a path, which may stop at a folder or half way through a name.</summary>
+    public string? PathStart { get; private init; }
+    public IReadOnlyList<string> Words { get; private init; } = [];
+
+    /// <summary>Takes "Copy as path" with its quotes, ~, file:// addresses and either kind of slash.</summary>
+    public static FileLocation? Parse(string text, string? home = null)
+    {
+        text = text.Trim();
+        if (text.Length >= 2 && text[0] is '"' or '\'' && text[^1] == text[0]) text = text[1..^1];
+        if (text.Length == 0) return null;
+        if (text.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            return Uri.TryCreate(text, UriKind.Absolute, out var url) && url.IsFile ? new() { PathStart = PathKey(url.LocalPath) } : null;
+        if (text == "~" || text.StartsWith("~/", StringComparison.Ordinal) || text.StartsWith("~\\", StringComparison.Ordinal))
+            text = (home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) + text[1..];
+        if (text[0] is '/' or '\\' || (text.Length > 2 && char.IsAsciiLetter(text[0]) && text[1] == ':' && text[2] is '/' or '\\')) return new() { PathStart = PathKey(text) };
+        var words = SearchKey(text).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).SelectMany(w => w.Split('/', StringSplitOptions.RemoveEmptyEntries)).ToList();
+        return words.Count == 0 ? null : new() { Words = words };
+    }
+
+    /// <param name="key"><see cref="SearchKey"/> of the path, made once for the whole library.</param>
+    public bool Matches(string path, string key) => PathStart is { } start ? PathKey(path).StartsWith(start, StringComparison.Ordinal) : Words.All(w => key.Contains(w, StringComparison.Ordinal));
+
+    public static string SearchKey(string path) => SearchText.Normalize(path.Replace('\\', '/'));
+    // The file system ignores case, and combined letters are written in two ways.
+    private static string PathKey(string path) => path.Replace('\\', '/').Normalize(System.Text.NormalizationForm.FormC).ToLowerInvariant();
+
+    /// <summary>For showing: without the music folder in front, so that the part that differs is seen.</summary>
+    public static string DisplayPath(string path, IEnumerable<string> folders)
+    {
+        var prefix = folders.Where(f => Paths.IsInside(path, f)).Select(Paths.Prefix).MaxBy(p => p.Length);
+        return prefix == null ? path : path[prefix.Length..];
     }
 }

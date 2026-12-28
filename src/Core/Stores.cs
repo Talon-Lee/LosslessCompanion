@@ -109,6 +109,8 @@ public sealed class AppSettings
     public bool NoBackground { get; set; }
     public bool NoNotifications { get; set; }
     public bool NoAutoplay { get; set; }
+    /// <summary>Songs started in Apple Music itself are not shown. Only the display; the sound goes the same way either way.</summary>
+    public bool NoMusicPlayback { get; set; }
     public bool NoVUMeter { get; set; }
     public bool NoWaveform { get; set; }
     public bool NoExclusiveBridge { get; set; }

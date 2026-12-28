@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 namespace LosslessCompanion;
 
 /// <summary>Keeps the song's text too: a playlist can carry another id for the same song than the library does.</summary>
+// With two constructors the reader has to be told which one is for the file, or no saved link can be read back.
+[method: JsonConstructor]
 public sealed record ManualLink(string Path, string TrackId, string Title, string Artist, string Album, double Duration)
 {
     public ManualLink(LibraryTrack t, MusicEntry e) : this(t.Path, e.TrackId, e.Title, e.Artist, e.Album, e.Duration) { }

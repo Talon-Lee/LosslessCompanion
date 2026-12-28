@@ -49,6 +49,10 @@ public static class Look
     /// <summary>The upper edge catches the light. Only for the panel in the player bar.</summary>
     public static readonly LinearGradientBrush Edge = Down(Edge0, Edge1);
 
+    /// <summary>How bright the light on a selection is: spread over it, the line on its upper edge, and what falls behind while it moves.</summary>
+    public static (double Spill, double Glint, double Trail) Light => !IsDark ? Current == ColorTheme.Standard ? (0.5, 0.9, 0.3) : (0.42, 0.85, 0.30)
+        : (Current == ColorTheme.Moon ? 0.06 : 0.10, 0.24, 0.10);
+
     public static Color Color(Slot s)
     {
         if (s == Slot.Red) return Avalonia.Media.Color.FromRgb(219, 77, 66);

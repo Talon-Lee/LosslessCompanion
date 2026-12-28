@@ -1,6 +1,6 @@
 namespace LosslessCompanion.Tests;
 
-public class PlayerTests
+public partial class PlayerTests
 {
     private sealed class FakeLocal : ILocalTransport
     {
@@ -43,15 +43,16 @@ public class PlayerTests
         public double StartLead { get; set; }
         public bool PlaysOut { get; set; }
         public Task PauseAsync() { local.Log.Add("stream pause"); if (Current != null) Current = Current with { IsPlaying = false }; return Task.CompletedTask; }
-        public Task WithdrawAsync() => PauseAsync();
+        public TaskCompletionSource? Withdrawal;
+        public Task WithdrawAsync() => Withdrawal?.Task ?? PauseAsync();
         public Task AnnounceAsync() { local.Log.Add("announce"); return Task.CompletedTask; }
         public Task ResumeAsync() { local.Log.Add("stream resume"); Current = Current! with { IsPlaying = true }; return Task.CompletedTask; }
         public bool KeepsDevice;
         public bool HoldsDevice => KeepsDevice || Current is { IsPlaying: true };
         public Task ReleaseAsync(bool atEnd) { local.Log.Add(atEnd ? "stream release" : "stream cut"); KeepsDevice = false; if (Current != null) Current = Current with { IsPlaying = false }; return Task.CompletedTask; }
         public Task SeekAsync(double s) { Current = Current! with { Position = s }; return Task.CompletedTask; }
-        public Task NextAsync() => Task.CompletedTask;
-        public Task PreviousAsync() => Task.CompletedTask;
+        public Task NextAsync() { local.Log.Add("stream next"); return Task.CompletedTask; }
+        public Task PreviousAsync() { local.Log.Add("stream previous"); return Task.CompletedTask; }
     }
 
     private double time = 100;

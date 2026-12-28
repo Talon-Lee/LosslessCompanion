@@ -5,7 +5,7 @@ using Avalonia.Threading;
 namespace LosslessCompanion.UI;
 
 /// <summary>Draws the app without a screen. Each argument is one step, so a run can go through many states:
-/// those of <see cref="Steps"/> and state scale=2 needles=0.4,0.3 type=text hover=10,20 click=10,20 right=10,20 wait=500 shot=name.png</summary>
+/// those of <see cref="Steps"/> and state scale=2 needles=0.4,0.3 type=text hover=10,20 click=10,20 down=10,20 up=10,20 frames=name,8,40 slow=8 right=10,20 wait=500 shot=name.png</summary>
 public static class Preview
 {
     public static int Run(string[] args)
@@ -28,7 +28,8 @@ public static class Preview
             var watch = System.Diagnostics.Stopwatch.StartNew();
             switch (name)
             {
-                case "state": Console.WriteLine($"{m.Player.Status} {m.Player.Message} {m.Player.Queue.Count} {m.Player.Index} {m.Device?.Name}"); break;
+                case "state": Console.WriteLine($"{m.Player.Status} {m.Player.Message} {m.Player.Queue.Count} {m.Player.Index} {m.Device?.Name} frames={Frames.Running}"); break;
+                case "slow": Frames.Speed = 1 / double.Parse(value, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "scale": App.Window.SetRenderScaling(double.Parse(value)); break;
                 case "needles": var l = value.Split(','); StereoMeter.Fixed = (double.Parse(l[0]), double.Parse(l[1])); App.Window.Update(); break;
                 case "type": Type(App.Window, value); break;
@@ -41,6 +42,13 @@ public static class Preview
                     App.Window.CaptureRenderedFrame()?.Save(Path.Combine(folder, value), PngBitmapEncoderOptions.Default);
                     Console.WriteLine("shot " + value);
                     continue;
+                // Pictures of a movement: frames=name,count,milliseconds between two.
+                case "frames":
+                    var f = value.Split(',');
+                    for (var i = 0; i < int.Parse(f[1]); i++) { App.Window.CaptureRenderedFrame()?.Save(Path.Combine(folder, $"{f[0]}-{i:00}.png"), PngBitmapEncoderOptions.Default); Settle(int.Parse(f[2])); }
+                    continue;
+                case "down": var d = value.Split(','); App.Window.MouseDown(new(double.Parse(d[0]), double.Parse(d[1])), Avalonia.Input.MouseButton.Left); continue;
+                case "up": var u = value.Split(','); App.Window.MouseUp(new(double.Parse(u[0]), double.Parse(u[1])), Avalonia.Input.MouseButton.Left); continue;
                 default: if (!Steps.Do(name, value)) { Console.WriteLine("unknown step " + arg); return 1; } break;
             }
             Settle(60);

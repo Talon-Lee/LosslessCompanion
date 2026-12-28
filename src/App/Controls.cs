@@ -84,7 +84,7 @@ public static class Ui
     public static DoubleTransition Fade(AvaloniaProperty p, TimeSpan t) => new() { Property = p, Duration = t, Easing = Motion.Out };
 
     public static Control Empty(string text, string icon) => Column(10, Icon(icon, 30, Look.Tertiary), Text(text, 15, FontWeight.SemiBold, Look.Secondary, true).With(t => t.TextAlignment = TextAlignment.Center))
-        .With(p => { p.HorizontalAlignment = HorizontalAlignment.Center; p.Margin = new(24, 72); });
+        .With(p => { p.HorizontalAlignment = HorizontalAlignment.Center; p.Margin = new(24, 72); }).FadesIn();
 }
 
 public sealed class IconView : Control
@@ -112,7 +112,9 @@ public class Key : Button
     protected override Type StyleKeyOverride => typeof(Key);
     private static readonly FuncControlTemplate<Key> Plain = new((k, _) => new ContentPresenter { [!ContentPresenter.ContentProperty] = k[!ContentProperty] });
 
-    private readonly Border fill;
+    private readonly Border fill, lifted;
+    /// <summary>A surface shared with its neighbours paints the hover, see <see cref="HoverSurface"/>.</summary>
+    public bool SharesHover;
     private readonly ITransform? pressed;
     private readonly Transitions fade;
     private double resting;
@@ -128,7 +130,8 @@ public class Key : Button
         pressed = scale < 1 ? TransformOperations.Parse(FormattableString.Invariant($"scale({scale})")) : null;
         fade = [Ui.Fade(OpacityProperty, Motion.Hover)];
         fill = new Border { CornerRadius = new(radius), Background = tint ?? Look.Ink, Opacity = resting, IsHitTestVisible = false };
-        Content = new Panel { Background = Brushes.Transparent, Children = { new Border { CornerRadius = new(radius), Background = surface, IsHitTestVisible = false }, fill, content } };
+        lifted = new Border { CornerRadius = new(radius), Opacity = 0, IsHitTestVisible = false };
+        Content = new Panel { Background = Brushes.Transparent, Children = { new Border { CornerRadius = new(radius), Background = surface, IsHitTestVisible = false }, fill, lifted, content } };
         Padding = default;
         RenderTransformOrigin = RelativePoint.Center;
         Transitions = [new TransformOperationsTransition { Property = RenderTransformProperty, Duration = Motion.Release, Easing = Motion.Out }];
@@ -138,9 +141,21 @@ public class Key : Button
 
     public double Resting { get => resting; set { resting = value; Paint(); } }
 
+    /// <summary>The solid surface a tip or a panel grows out of.</summary>
+    public void Lift(IBrush? brush, double amount) { lifted.Background = brush; lifted.Opacity = amount; }
+
+    private bool covered;
+    /// <summary>The surface of a selection lies under this one: no fill of its own on top, which would make hover outweigh the choice.</summary>
+    public void Cover(bool on, TimeSpan after)
+    {
+        covered = on;
+        if (on && after > TimeSpan.Zero) { fill.Transitions = [new DoubleTransition { Property = OpacityProperty, Duration = Motion.Hover, Delay = after }]; fill.Opacity = 0; }
+        else Paint();
+    }
+
     private void Paint()
     {
-        var level = !IsEffectivelyEnabled ? resting : IsPressed ? resting + 0.1 : IsPointerOver ? resting + 0.06 : resting;
+        var level = covered ? IsPressed ? 0.05 : 0 : !IsEffectivelyEnabled ? resting : IsPressed ? resting + 0.1 : IsPointerOver && !SharesHover ? resting + 0.06 : resting;
         fill.Transitions = level > fill.Opacity ? null : fade;
         fill.Opacity = level;
     }
@@ -258,7 +273,7 @@ public static class Menus
 public sealed class Segmented<T> : Border where T : notnull
 {
     private readonly List<(T Value, TextBlock Text, Control Cell)> parts = [];
-    private readonly Border thumb;
+    private readonly SelectionLight thumb = new(LightShape.Segment);
     public T Value { get; private set; }
 
     public Segmented(string name, IEnumerable<T> values, T value, Func<T, string> title, Action<T> chosen)
@@ -269,11 +284,11 @@ public sealed class Segmented<T> : Border where T : notnull
         Padding = new(2);
         VerticalAlignment = VerticalAlignment.Center;
         HorizontalAlignment = HorizontalAlignment.Left;
-        thumb = new() { Background = Look.Of(Slot.Thumb), CornerRadius = new(6), HorizontalAlignment = HorizontalAlignment.Left, BoxShadow = BoxShadows.Parse("0 1 2 0 #22000000") };
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var v in values)
         {
             var text = Ui.Text(title(v), 12, FontWeight.Medium, Look.Secondary);
+            text.Transitions = [new BrushTransition { Property = TextBlock.ForegroundProperty, Duration = Motion.Ms(150) }];
             var cell = new Key(text.Margin(12, 0, 12), 6, scale: 1) { Height = 24 };
             cell.Named(title(v)).Hovering = h => text.Foreground = h || v.Equals(Value) ? Look.Ink : Look.Secondary;
             cell.Click += (_, _) => { if (v.Equals(Value)) return; Set(v); chosen(v); };
@@ -288,17 +303,16 @@ public sealed class Segmented<T> : Border where T : notnull
 
     public void Set(T value) { Value = value; foreach (var (v, t, _) in parts) t.Foreground = v.Equals(value) ? Look.Ink : Look.Secondary; Place(true); }
 
-    private void Place(bool moves)
+    private void Place(bool chooses)
     {
+        foreach (var p in parts) ((Key)p.Cell).Cover(p.Value.Equals(Value), TimeSpan.Zero);
         var cell = parts.FirstOrDefault(p => p.Value.Equals(Value)).Cell;
         if (cell == null || cell.Bounds.Width <= 0) return;
-        var to = TransformOperations.Parse(FormattableString.Invariant($"translateX({cell.Bounds.X}px)"));
-        if (thumb.Width == cell.Bounds.Width && Equals(thumb.Tag, cell.Bounds.X)) return;
-        thumb.Transitions = !moves || thumb.Tag == null ? null : [new TransformOperationsTransition { Property = RenderTransformProperty, Duration = Motion.Moving(Motion.Panel), Easing = Motion.Settle },
-            new DoubleTransition { Property = WidthProperty, Duration = Motion.Moving(Motion.Panel), Easing = Motion.Settle }];
-        thumb.Tag = cell.Bounds.X;
-        thumb.RenderTransform = to;
-        thumb.Width = cell.Bounds.Width;
+        var to = cell.Bounds;
+        if (!chooses || !thumb.IsShown) thumb.Carry(to);
+        else if (Hand.IsKeyboard) thumb.Jump(to);
+        else if (Motion.Reduced) thumb.Fade(to);
+        else thumb.Slide(to);
     }
 }
 
@@ -339,15 +353,12 @@ public sealed class Check : Avalonia.Controls.Primitives.ToggleButton
     protected override Type StyleKeyOverride => typeof(Check);
     public Check(string text, bool on, Action<bool> changed, double size = 12)
     {
-        var mark = Ui.Icon(Icons.Checkmark, 12, Look.OnAccent);
-        var box = new Border { Width = 14, Height = 14, CornerRadius = new(4), BorderThickness = new(1), Child = mark };
-        void Paint() { box.Background = IsChecked == true ? Look.Accent : Look.InkAt(0.04); box.BorderBrush = IsChecked == true ? Look.Accent : Look.InkAt(0.3); mark.Opacity = IsChecked == true ? 1 : 0; }
+        var box = new DrawnCheck(on);
         Template = new FuncControlTemplate<Check>((_, _) => new Border { Background = Brushes.Transparent, Child = Ui.Row(7, box, text.Length == 0 ? null : Ui.Text(text, size)) });
         MinHeight = 24;
         this.Named(text);
         IsChecked = on;
-        Paint();
-        IsCheckedChanged += (_, _) => { Paint(); changed(IsChecked == true); };
+        IsCheckedChanged += (_, _) => { box.Set(IsChecked == true, !Hand.IsKeyboard); changed(IsChecked == true); };
     }
 }
 
@@ -377,9 +388,11 @@ public sealed class SearchField : Border
         clear.Opacity = 0;
         clear.IsHitTestVisible = false;
         clear.Focusable = false;
-        clear.Transitions = [Ui.Fade(OpacityProperty, Motion.Hover)];
+        var small = TransformOperations.Parse(Motion.Reduced ? "scale(1)" : "scale(0.9)");
+        clear.RenderTransform = small;
+        clear.Transitions = [Ui.Fade(OpacityProperty, Motion.Hover), new TransformOperationsTransition { Property = RenderTransformProperty, Duration = Motion.Hover, Easing = Motion.Out }];
         Child = Ui.Columns("30,*,24", Ui.Icon(Icons.Search, 15, Look.Secondary), Box, clear);
-        Box.TextChanged += (_, _) => { var has = Text.Length > 0; clear.Opacity = has ? 1 : 0; clear.IsHitTestVisible = has; changed(Text); };
+        Box.TextChanged += (_, _) => { var has = Text.Length > 0; clear.Opacity = has ? 1 : 0; clear.RenderTransform = has ? TransformOperations.Identity : small; clear.IsHitTestVisible = has; changed(Text); };
         Box.GotFocus += (_, _) => BorderBrush = Look.InkAt(0.35);
         Box.LostFocus += (_, _) => BorderBrush = Brushes.Transparent;
         Box.KeyDown += (_, e) =>
@@ -526,7 +539,7 @@ public sealed class WrapRow : Panel
 /// <summary>
 /// Shows only what can be seen of a long list or grid inside any scroll view, and uses the same controls again for what comes next.
 /// </summary>
-public sealed class LazyGrid<T> : Panel where T : Control
+public sealed partial class LazyGrid<T> : Panel where T : Control
 {
     private readonly Func<T> create;
     private readonly Action<T, int> bind;
@@ -596,6 +609,7 @@ public sealed class LazyGrid<T> : Panel where T : Control
                 else { c = create(); Children.Add(c); }
                 shown[i] = c;
                 bind(c, i);
+                if (cameFrom != null) Close(c, cameFrom(i) - i);
             }
             c.Measure(new(cellWidth, CellHeight));
         }

@@ -14,7 +14,7 @@ public sealed class SearchPage : Page
     public SearchPage(string query)
     {
         this.query = query;
-        Fill(Head(L.T("搜尋結果"), new Segmented<bool>(L.T("搜尋範圍"), [false, true], isApple, a => a ? "Apple Music" : L.T("本地"), a => { isApple = a; Refresh(); })), results);
+        Fill(Head(L.T("搜尋結果"), new Segmented<bool>(L.T("搜尋範圍"), [false, true], isApple, a => a ? "Apple Music" : L.T("本地"), a => { isApple = a; Refresh(); Change.FadeIn(results); })), results);
     }
 
     public void SetQuery(string q) { if (q == query) return; query = q; Scroll.Offset = default; Refresh(); }

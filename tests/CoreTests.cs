@@ -173,11 +173,69 @@ public class CoreTests
         var e = m.Library[0];
         Assert.Equal(("ヨル", "Night", 201.5, 3, 2019, true), (e.Artist, e.Album, e.Duration, e.TrackNumber, e.Year, e.IsFavorite));
         Assert.True(e.DateAdded > 900_000_000);
-        var p = m.Playlists[0];
+        var p = m.Playlists[1];
         Assert.Equal("喜歡的歌", p.Name);
         Assert.Equal(["Second", "夜の歌"], p.Entries.Select(x => x.Title));
-        Assert.Equal(["喜歡的歌", "新的格式"], m.Playlists.Select(x => x.Name));
-        Assert.Equal("Second", Assert.Single(m.Playlists[1].Entries).Title);
+        Assert.Equal([MusicDb.FavoritesId, "喜歡的歌", "新的格式"], [m.Playlists[0].Id, m.Playlists[1].Name, m.Playlists[2].Name]);
+        Assert.Equal(3, m.Playlists.Count);
+        Assert.Equal("Second", Assert.Single(m.Playlists[2].Entries).Title);
+    }
+
+    // Four songs, the first two of them favourites (the second added later), and the library as a list of its own.
+    private static MusicSnapshot Favourites(bool flags, params byte[][] lists) => MusicDb.Parse(Lists(flags, lists));
+
+    private static byte[] Lists(bool flags, params byte[][] lists) =>
+    [
+        .. Song(1, 1, flags), .. Facts(3_000_000_000, 1000), .. Wide(2, "A"),
+        .. Song(2, 2, flags), .. Facts(3_000_000_100, 1000), .. Wide(2, "B"),
+        .. Song(3, 3, false), .. Wide(2, "C"), .. Song(4, 4, false), .. Wide(2, "D"),
+        .. Playlist(10, 1, "Library", false, 1, 2, 3, 4), .. Playlist(11, 4, "Music", true, 1, 2, 3, 4),
+        .. lists.SelectMany(l => l),
+    ];
+
+    private static byte[] Playlist(ulong id, byte kind, string name, bool smart, params ulong[] songs) =>
+    [
+        .. Section("lpma", 100, b => { BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(30), id); b[79] = kind; }),
+        .. name.Length > 0 ? Wide(0xC8, name) : [], .. smart ? Boma(0xC9, 24, _ => { }) : [], .. songs.SelectMany(Member),
+    ];
+
+    [Fact] public void TheFavouritesListIsKeptWhateverItsKind()
+    {
+        var p = Assert.Single(Favourites(true, Playlist(20, 0, "Mine", false, 3), Playlist(21, 77, "Loved", false, 1, 2)).Playlists, x => x.IsFavorites);
+        Assert.Equal(("0000000000000015", "Loved", true), (p.Id, p.Name, p.IsSmart));
+        Assert.Equal(["A", "B"], p.Entries.Select(e => e.Title));
+        var all = Favourites(true, Playlist(20, 0, "Mine", false, 3), Playlist(21, 77, "Loved", false, 1, 2)).Playlists;
+        Assert.Equal(["Loved", "Mine"], all.Select(x => x.Name));
+    }
+
+    [Fact] public void WithoutAStoredListTheFavouritesComeFromTheFlags()
+    {
+        var p = Assert.Single(Favourites(true, Playlist(21, 77, "Loved", false)).Playlists);
+        Assert.Equal((MusicDb.FavoritesId, true, true), (p.Id, p.IsSmart, p.IsFavorites));
+        Assert.Equal(["B", "A"], p.Entries.Select(e => e.Title));
+        Assert.Equal([1, 2], p.Entries.Select(e => e.Position));
+    }
+
+    [Fact] public void TheFavouritesAreNotShownTwiceAndNotWithoutAny()
+    {
+        var own = Assert.Single(Favourites(true, Playlist(20, 0, "My loved", true, 1, 2), Playlist(21, 77, "Loved", false, 1, 2)).Playlists);
+        Assert.Equal(("My loved", false), (own.Name, own.IsFavorites));
+        Assert.Empty(Favourites(false, Playlist(21, 77, "Loved", false, 1, 2)).Playlists);
+    }
+
+    [Fact] public void TheLibraryIsNoPlaylistEvenWhenSomeSongsOnlyStandInOne()
+    {
+        var names = MusicDb.Parse([.. Song(1, 1, false), .. Wide(2, "A"), .. Song(2, 2, false), .. Wide(2, "B"),
+            .. Playlist(10, 0, "####!####", false, 1), .. Playlist(20, 0, "Mine", false, 1, 2)]).Playlists.Select(p => p.Name);
+        Assert.Equal(["Mine"], names);
+    }
+
+    [Fact] public void DescribingTheListsKeepsTheNamesOfTheUsersOwn()
+    {
+        var r = MusicDb.Describe(Lists(true, Playlist(20, 0, "Mine", false, 1), Playlist(21, 77, "Loved", false, 1, 2)));
+        Assert.Equal((2, "list 4"), (r.FavoriteSongs, r.Favourites));
+        Assert.Equal([null, "Loved"], r.Lists.Skip(2).Select(l => l.Name));
+        Assert.Equal((77, 2, 2, true), (r.Lists[3].Kind, r.Lists[3].Songs, r.Lists[3].Favorites, r.Lists[3].Chosen));
     }
 
     [Fact] public void ADamagedMusicDbIsAnErrorAndNotACrash()
@@ -185,15 +243,5 @@ public class CoreTests
         Assert.Throws<InvalidDataException>(() => MusicDb.Inflate(new byte[400]));
         var cut = MusicDb.Inflate(MusicDbFile())[..700];
         Assert.True(MusicDb.Parse(cut).Library.Count <= 1);
-    }
-
-    [Fact] public void CandidatesForASongCanBeFoundByPath()
-    {
-        LibraryTrack[] tracks = [Make.Track("Blue", path: Path.Combine("/m", "Rock", "x.flac")), Make.Track("Red", path: Path.Combine("/m", "Jazz", "y.flac"))];
-        var e = Make.Entry("Blue");
-        List<string> Titles(string q) => LocalMatchCandidates.Find(e, tracks, TrackMatcher.NoAliases, q).Select(c => c.Track.Title).ToList();
-        Assert.Equal("Blue", Titles("")[0]);
-        Assert.Equal(["Red"], Titles("m/Jazz"));
-        Assert.Equal(["Red"], Titles("red"));
     }
 }

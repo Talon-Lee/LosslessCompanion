@@ -79,6 +79,12 @@ public static class MusicDb
     /// </summary>
     public static MusicSnapshot Parse(byte[] data)
     {
+        var (order, songs, lists) = Load(data);
+        return Snapshot(order, songs, lists);
+    }
+
+    private static (List<Song>, Dictionary<ulong, Song>, List<List>) Load(byte[] data)
+    {
         ReadOnlySpan<byte> all = data;
         var songs = new Dictionary<ulong, Song>();
         var order = new List<Song>();
@@ -128,7 +134,7 @@ public static class MusicDb
                 list.System = list.Kind != 0;
             }
         }
-        return Snapshot(order, songs, lists);
+        return (order, songs, lists);
     }
 
     private static int Plausible(int v, int limit) => v > 0 && v < limit ? v : 0;
@@ -194,12 +200,66 @@ public static class MusicDb
         };
         var library = order.Where(s => s.Title.Length > 0).Select((s, i) => Entry(s, i + 1)).ToList();
         var byId = library.ToDictionary(e => e.TrackId, StringComparer.Ordinal);
-        // The library itself is stored as a list too, and so are Music, Videos and the like. Folders have no songs of their own.
-        var playlists = lists.Where(l => !l.System && l.Name.Length > 0 && l.Songs.Count > 0 && !(lists[0] == l && l.Songs.Count >= songs.Count)).Select(l => new MusicPlaylist
+        List<MusicEntry> Entries(List l) => l.Songs.Select((id, i) => byId.TryGetValue(id.ToString("X16"), out var e) ? e.At(i + 1) : null).OfType<MusicEntry>().ToList();
+        var playlists = lists.Where(l => Kept(l, songs, lists)).Select(l => new MusicPlaylist { Id = l.Id.ToString("X16"), Name = l.Name, IsSmart = l.Smart, Entries = Entries(l) }).ToList();
+
+        var (chosen, has) = Favourites(songs, lists);
+        if (!has)
         {
-            Id = l.Id.ToString("X16"), Name = l.Name, IsSmart = l.Smart,
-            Entries = l.Songs.Select((id, i) => byId.TryGetValue(id.ToString("X16"), out var e) ? e.At(i + 1) : null).OfType<MusicEntry>().ToList(),
-        }).Where(p => p.Entries.Count > 0).ToList();
+            // Apple Music may keep the favourites without their songs, or not at all: the flags on the songs say the same.
+            var entries = chosen != null ? Entries(chosen) : library.Where(e => e.IsFavorite).OrderByDescending(e => e.DateAdded).Select((e, i) => e.At(i + 1)).ToList();
+            if (entries.Count > 0) playlists.Insert(0, new()
+            {
+                Id = chosen?.Id.ToString("X16") ?? FavoritesId, Name = chosen?.Name is { Length: > 0 } n ? n : L.T("喜好歌曲"), IsSmart = true, IsFavorites = true, Entries = entries,
+            });
+        }
         return new() { Library = library, Playlists = playlists };
+    }
+
+    /// <summary>Not an id that Apple Music could have, so nothing in its window is ever taken for this list.</summary>
+    public const string FavoritesId = "FAVORITES";
+
+    // The library itself is stored as a list too, under a name nobody was meant to see. It can have fewer songs than there are:
+    // those that only stand in a playlist are not part of the library.
+    private static bool IsWholeLibrary(List l, Dictionary<ulong, Song> songs, List<List> lists) => lists[0] == l && (l.Name == "####!####" || l.Songs.Count >= songs.Count);
+
+    private static List<Song> Found(List l, Dictionary<ulong, Song> songs) => l.Songs.Distinct().Select(id => songs.GetValueOrDefault(id)).OfType<Song>().Where(s => s.Title.Length > 0).ToList();
+
+    /// <summary>So are Music, Videos and the like, which are left out. Folders have no songs of their own.</summary>
+    private static bool Kept(List l, Dictionary<ulong, Song> songs, List<List> lists) => !l.System && l.Name.Length > 0 && !IsWholeLibrary(l, songs, lists) && Found(l, songs).Count > 0;
+
+    /// <summary>
+    /// Apple's own list of favourites is one of those left out, under a kind that is not known; its songs give it away.
+    /// Has: a smart list that is shown anyway already is that list.
+    /// </summary>
+    private static (List? Chosen, bool Has) Favourites(Dictionary<ulong, Song> songs, List<List> lists)
+    {
+        var all = songs.Values.Count(s => s.Favorite && s.Title.Length > 0);
+        var titled = songs.Values.Count(s => s.Title.Length > 0);
+        if (all == 0) return (null, false);
+        List? best = null;
+        var covered = 0;
+        foreach (var l in lists)
+        {
+            var found = Found(l, songs);
+            var favourites = found.Count(s => s.Favorite);
+            if (found.Count == 0 || favourites * 100 < found.Count * 95 || favourites * 100 < all * 80) continue;
+            if (Kept(l, songs, lists)) { if (l.Smart) return (null, true); }
+            else if (l.Parent == 0 && !IsWholeLibrary(l, songs, lists) && found.Count * 2 <= titled && favourites > covered) (best, covered) = (l, favourites);
+        }
+        return (best, false);
+    }
+
+    public sealed record ListInfo(int Kind, bool HasParent, bool Smart, int Songs, int Favorites, int NameLength, string? Name, bool Chosen);
+    public sealed record ListReport(List<ListInfo> Lists, int FavoriteSongs, string Favourites);
+
+    /// <summary>For Check: what every stored list is. Names of the lists that people made stay out.</summary>
+    public static ListReport Describe(byte[] data)
+    {
+        var (_, songs, lists) = Load(data);
+        var (chosen, has) = Favourites(songs, lists);
+        var all = songs.Values.Count(s => s.Favorite && s.Title.Length > 0);
+        var rows = lists.Select(l => new ListInfo(l.Kind, l.Parent != 0, l.Smart, l.Songs.Count, Found(l, songs).Count(s => s.Favorite), l.Name.Length, l.Kind != 0 ? l.Name : null, l == chosen)).ToList();
+        return new(rows, all, has ? "a smart list of the user's already shows them" : chosen != null ? $"list {lists.IndexOf(chosen) + 1}" : all > 0 ? "built from the flags" : "none");
     }
 }

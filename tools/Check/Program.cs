@@ -10,11 +10,12 @@ switch (what)
 {
     case "db": Database(); break;
     case "lists": Lists(); break;
+    case "import": Import(); break;
     case "dac": await Dac(); break;
     case "bridge": await Bridge(); break;
     case "play": await Play(args.Length > 1 ? int.Parse(args[1]) : 3, args.Length > 2 ? int.Parse(args[2]) : 1); break;
     case "watch": await Watch(args.Length > 1 ? double.Parse(args[1]) : 10); break;
-    default: Console.WriteLine("Check db | lists | dac | bridge | play [songs] [seed] | watch [seconds]"); break;
+    default: Console.WriteLine("Check db | lists | dac | bridge | play [songs] [seed] | watch [seconds] | import <macFolder> <macRoot> <windowsRoot> <dataFolder> [--write]"); break;
 }
 
 void Say(string text) => Console.WriteLine($"{clock.Elapsed.TotalSeconds,7:0.000}  {text}");
@@ -34,7 +35,27 @@ void Database()
     Say($"covers {found} in {w.ElapsedMilliseconds} ms");
 }
 
-// How the playlists are stored, for when Apple changes it. Sizes, kinds and ids only, no names.
+// The Mac app's matching records, brought to this computer. Without --write it only tells what would happen.
+void Import()
+{
+    var write = args.Contains("--write");
+    var a = args.Skip(1).Where(x => x != "--write").ToList();
+    if (a.Count != 4) { Say("import <macFolder> <macRoot> <windowsRoot> <dataFolder> [--write]"); Environment.ExitCode = 1; return; }
+    // The app keeps these files in memory and would write over what is imported.
+    if (write && new[] { "LosslessCompanion", "Lossless Companion" }.Any(n => Process.GetProcessesByName(n).Length > 0)) { Say("Lossless Companion is running. Quit it first."); Environment.ExitCode = 1; return; }
+    try
+    {
+        MusicSnapshot? music = MusicDb.Find() is { } db ? MusicDb.Read(db) : Store.Read<MusicSnapshot>(Path.Combine(a[3], "music-library-v1.json"));
+        if (music == null) Say("no Apple Music library: links are kept by their text only");
+        var result = MacImport.Run(a[0], a[1], a[2], a[3], music ?? new());
+        foreach (var line in result.Report()) Console.WriteLine(line);
+        if (!write) { Say("nothing written; add --write to import"); return; }
+        Say(MacImport.Write(a[3], result, DateTime.Now) is { } backup ? $"written; the files from before are in {backup}" : "nothing to change");
+    }
+    catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { Say(e.Message); Environment.ExitCode = 1; }
+}
+
+// How the playlists are stored, for when Apple changes it. Sizes, kinds and ids; names only of Apple's own lists.
 void Lists()
 {
     if (MusicDb.Find() is not { } file) { Say("no database"); return; }
@@ -59,6 +80,11 @@ void Lists()
         at += size;
     }
     Say($"{songs.Count} songs, {lists.Count} lists");
+    var report = MusicDb.Describe(d);
+    foreach (var (l, i) in report.Lists.Select((l, i) => (l, i)))
+        Say($"list {i + 1}: kind {l.Kind}, {(l.HasParent ? "in a folder" : "top level")}, smart {(l.Smart ? "yes" : "no")}, songs {l.Songs}, favourites {l.Favorites}, name length {l.NameLength}"
+            + (l.Name == null ? "" : $", name \"{l.Name}\"") + (l.Chosen ? "  <- favourites" : ""));
+    Say($"favourite songs {report.FavoriteSongs}; favourites list: {report.Favourites}");
     foreach (var (l, i) in lists.Select((l, i) => (l, i)))
         Say($"list {i + 1}: {l.Size} bytes, " + string.Join(", ", l.Parts.GroupBy(p => p.Kind).Select(g => $"kind {g.Key} x{g.Count()} of {string.Join('/', g.Select(p => p.Size).Distinct().Take(4))}")) + " | " + Convert.ToHexString(d, l.At + 16, Math.Min(l.Size - 16, 96)));
     foreach (var g in lists.SelectMany(l => l.Parts).Where(p => p.Kind is not (200 or 201 or 202)).GroupBy(p => p.Kind))
