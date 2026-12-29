@@ -14,27 +14,11 @@ internal sealed partial class AppleMusicWindow
     public const string Family = "AppleInc.AppleMusicWin_nzyj5cx40ttqa";
     private const string WindowClass = "WinUIDesktopWin32WindowClass", RowClass = "ListViewItem", MenuClass = "MenuFlyoutItem";
 
-    private delegate bool WindowVisitor(nint window, nint state);
+    internal delegate bool WindowVisitor(nint window, nint state);
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool EnumWindows(WindowVisitor visit, nint state);
     [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)] private static partial int GetClassName(nint window, [Out] char[] name, int length);
-    [LibraryImport("user32.dll")] private static partial uint GetWindowThreadProcessId(nint window, out uint process);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool IsWindowVisible(nint window);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool IsIconic(nint window);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool ShowWindow(nint window, int how);
-    [LibraryImport("user32.dll")] private static partial nint GetForegroundWindow();
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool LockSetForegroundWindow(uint how);
-    [LibraryImport("user32.dll")] private static partial nint GetWindow(nint window, uint relation);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint how);
-    [LibraryImport("user32.dll")] private static partial uint SendInput(uint count, in Input input, int size);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetLastInputInfo(ref LastInput info);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool FlashWindowEx(in Flash flash);
-    [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Time; }
-    [StructLayout(LayoutKind.Sequential)] private struct Input { public uint Type, Padding; public int X, Y; public uint Data, Flags, Time; public nint Extra; }
-    [StructLayout(LayoutKind.Sequential)] private struct Flash { public int Size; public nint Window; public uint Flags, Count, Timeout; }
-    private const int ShowNoActivate = 4, ShowMinimizedNoActivate = 7;
-    private const uint Above = 3, OnlyOrder = 0x4013;   // GW_HWNDPREV; no move, no size, no activation, and no waiting for Apple Music, which is busy with its page
-    private const nint Bottom = 1;
+    [LibraryImport("user32.dll")] internal static partial uint GetWindowThreadProcessId(nint window, out uint process);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static partial bool IsWindowVisible(nint window);
 
     public static nint Find()
     {
@@ -45,7 +29,7 @@ internal sealed partial class AppleMusicWindow
             if (!IsWindowVisible(w) || GetClassName(w, name, name.Length) is var n && !name.AsSpan(0, n).SequenceEqual(WindowClass)) return true;
             GetWindowThreadProcessId(w, out var id);
             try { using var p = Process.GetProcessById((int)id); if (p.ProcessName.Equals("AppleMusic", StringComparison.OrdinalIgnoreCase)) { found = w; return false; } }
-            catch (ArgumentException) { }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException) { }
             return true;
         }, 0);
         return found;
@@ -75,64 +59,9 @@ internal sealed partial class AppleMusicWindow
     private T Quietly<T>(Func<AppleMusicWindow, T> act)
     {
         window = Find();
-        var front = GetForegroundWindow();
-        // From the song before, while nobody was there.
-        if (owed != 0 && front == window) front = owed;
-        owed = 0;
-        GetWindowThreadProcessId(front, out var owner);
-        // While this app is in front it may forbid others to push themselves forward.
-        var locked = owner == (uint)Environment.ProcessId && LockSetForegroundWindow(1);
-        var wasMinimized = window == 0 || IsIconic(window);
-        var above = window == 0 || wasMinimized ? 0 : GetWindow(window, Above);
-        using var done = new ManualResetEventSlim();
-        int times = 0, tries = 0;
-        waiting++;
-        // A link brings Apple Music to the front whoever asks. It goes back at once, not when the song has been found.
-        var guard = front == 0 || front == window ? null : new Thread(() =>
-        {
-            var isFront = false;
-            long next = 0;
-            while (!done.Wait(8))
-            {
-                if (window == 0 || GetForegroundWindow() != window) { isFront = false; continue; }
-                if (!isFront)
-                {
-                    isFront = true;
-                    // Someone who keeps clicking on Apple Music wants to see it.
-                    if (++times > 3) return;
-                    (next, tries) = (0, 0);
-                    SetWindowPos(window, wasMinimized || above == 0 ? Bottom : above, 0, 0, 0, 0, OnlyOrder);
-                }
-                if (Environment.TickCount64 < next || tries >= (Idle < Away ? 8 : 2)) continue;
-                tries++;
-                next = Environment.TickCount64 + 50;
-                if (Return(front)) SetWindowPos(window, wasMinimized || above == 0 ? Bottom : above, 0, 0, 0, 0, OnlyOrder);
-            }
-        }) { IsBackground = true, Name = "Front" };
-        guard?.Start();
-        try
-        {
-            // The menu of a row only opens in a window that is not minimised.
-            if (window != 0 && wasMinimized) { ShowWindow(window, ShowNoActivate); SetWindowPos(window, Bottom, 0, 0, 0, 0, OnlyOrder); }
-            return act(this);
-        }
-        finally
-        {
-            done.Set();
-            guard?.Join(200);
-            if (locked)
-            {
-                LockSetForegroundWindow(2);
-                // Its button in the taskbar asks for attention instead.
-                if (window != 0) FlashWindowEx(new Flash { Size = Marshal.SizeOf<Flash>(), Window = window });
-            }
-            if (window != 0)
-            {
-                if (times <= 3 && front != 0 && front != window && GetForegroundWindow() == window && !Return(front)) ReturnLater(front, window, waiting);
-                if (wasMinimized) ShowWindow(window, ShowMinimizedNoActivate);
-            }
-            if (times > 0) Log.Write($"Apple Music came to the front {times} times, {tries} tries to send it back, now {(GetForegroundWindow() == window ? "still there" : "gone")}, last input {Idle / 1000} s ago");
-        }
+        var veiled = AppleMusicVeil.Begin(window);
+        try { return act(this); }
+        finally { if (veiled) AppleMusicVeil.End(); }
     }
 
     private sealed record Place(Row Row, UiElement Root, bool FromPlaylist);
@@ -169,39 +98,6 @@ internal sealed partial class AppleMusicWindow
 
     private Row? Best(List<UiElement> rows) => rows.Select(Row.Read).OfType<Row>().Select(r => (Row: r, Fit: Math.Max(r.Fits(wanted.Entry), wanted.Listed is { } l ? r.Fits(l) : 0))).Where(r => r.Fit >= Row.Enough).OrderByDescending(r => r.Fit).FirstOrDefault().Row;
 
-    /// <summary>Milliseconds since someone has touched the keyboard or the mouse.</summary>
-    private static uint Idle { get { var last = new LastInput { Size = 8 }; return GetLastInputInfo(ref last) ? unchecked((uint)Environment.TickCount - last.Time) : 0; } }
-    private const uint Away = 60_000;
-
-    /// <summary>
-    /// Gives the front back to whoever had it. Windows lets the program do that which has sent the last input, and an empty movement of the mouse counts.
-    /// That would also wake the screen, so it is not done while nobody is there.
-    /// </summary>
-    private static bool Return(nint front)
-    {
-        if (Idle < Away) SendInput(1, default(Input), Marshal.SizeOf<Input>());
-        SetForegroundWindow(front);
-        if (GetForegroundWindow() == front) return true;
-        // Where that is refused, the button in the taskbar begins to flash.
-        FlashWindowEx(new Flash { Size = Marshal.SizeOf<Flash>(), Window = front });
-        return false;
-    }
-
-    private static volatile int waiting;
-    private static nint owed;
-
-    /// <summary>Nobody is there to see it, so the front goes back with the first touch, before anything is typed into the wrong window.</summary>
-    private static void ReturnLater(nint front, nint window, int number)
-    {
-        owed = front;
-        new Thread(() =>
-        {
-            for (; number == waiting && GetForegroundWindow() == window; Thread.Sleep(100))
-                if (Idle < 1000) { for (var i = 0; i < 5 && !Return(front); i++) Thread.Sleep(30); break; }
-            if (number == waiting) owed = 0;
-        }) { IsBackground = true, Name = "Front, later" }.Start();
-    }
-
     private bool Until(Func<bool> done, int ms)
     {
         for (var w = Stopwatch.StartNew(); !done(); Thread.Sleep(30))
@@ -237,6 +133,7 @@ internal sealed partial class AppleMusicWindow
     {
         if (wanted.Album == 0) return false;
         var country = CatalogSearch.Country.ToLowerInvariant();
+        AppleMusicVeil.Opened();
         try { Process.Start(new ProcessStartInfo($"music://music.apple.com/{country}/album/x/{wanted.Album}?i={wanted.Song}") { UseShellExecute = true })?.Dispose(); }
         catch (System.ComponentModel.Win32Exception) { return false; }
         return window != 0 || Until(() => (window = Find()) != 0, 20000);
@@ -267,7 +164,7 @@ internal sealed partial class AppleMusicWindow
         var (row, root, _) = place;
         cancel.ThrowIfCancellationRequested();
         Until(() => wanted.IsReady(Age()), 8000);
-        if (IsIconic(window)) ShowWindow(window, ShowNoActivate);
+        AppleMusicVeil.Show(window);
         if (!row.More.Invoke()) return false;
         var all = UiElement.FromWindow(window) ?? root;
         for (var w = Stopwatch.StartNew(); w.ElapsedMilliseconds < 2500; Thread.Sleep(25))
@@ -278,10 +175,7 @@ internal sealed partial class AppleMusicWindow
             // The items come one after another.
             if (w.ElapsedMilliseconds > 1500) break;
         }
-        // An open menu goes away with the window.
-        ShowWindow(window, ShowMinimizedNoActivate);
-        Thread.Sleep(80);
-        ShowWindow(window, ShowNoActivate);
+        AppleMusicVeil.CloseMenu(window);
         return false;
     }
 

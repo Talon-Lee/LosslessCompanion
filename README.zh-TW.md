@@ -85,7 +85,7 @@ AMExclusive 是 AntiOblivionis 的獨立專案，不包含在安裝檔裡。Loss
 
 - 不包含 Mac 版的收件匣、整理檔案與寫入標籤功能。
 - 資料庫裡沒有 Apple Music 目錄編號的歌，無法從 App 直接播放。
-- Windows 版 Apple Music 沒有提供給其他程式的介面，Lossless Companion 是透過它的視窗點播歌曲，這個視窗會留在背景。
+- Windows 版 Apple Music 沒有提供給其他程式的介面，Lossless Companion 是透過它的視窗點播歌曲，操作時視窗是看不見的，之後會最小化，隨時可以從工作列打開。
 
 ## 建置
 

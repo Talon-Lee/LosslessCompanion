@@ -78,7 +78,9 @@ public static partial class Platform
         App.Window.Opened += (_, _) => controls.Attach(App.Window.TryGetPlatformHandle()?.Handle ?? 0);
         App.Model.Player.Changed += controls.Update;
         App.Model.Player.Changed += UpdateTray;
-        desktop.Exit += (_, _) => { controls.Dispose(); tray?.Dispose(); (App.Model.Stream as IDisposable)?.Dispose(); };
+        desktop.Exit += (_, _) => { controls.Dispose(); tray?.Dispose(); (App.Model.Stream as IDisposable)?.Dispose(); AppleMusicVeil.Stop(); };
+        // A run that ended in the middle of a song's start has left Apple Music invisible.
+        _ = Task.Run(AppleMusicVeil.Restore);
 
         // A DAC that is plugged in sends several messages at once; one look a moment later covers them all.
         devicesChanged = new() { Interval = TimeSpan.FromMilliseconds(600) };

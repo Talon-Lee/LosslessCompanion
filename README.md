@@ -85,7 +85,7 @@ Not tested: streams of 176.4 and 192 kHz, media keys, other DACs.
 
 - The Mac app's inbox, file organizing and tag writing are not included.
 - Library entries without an Apple Music catalog ID cannot be started from the app.
-- Apple Music for Windows has no interface for other programs. Lossless Companion starts songs through its window, which stays in the background.
+- Apple Music for Windows has no interface for other programs. Lossless Companion starts songs through its window, which is invisible meanwhile and minimised afterwards. You can open it from the taskbar at any time.
 
 ## Building
 

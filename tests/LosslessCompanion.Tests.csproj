@@ -17,6 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Only the parts that read texts are tested here; the rest needs Windows. -->
-    <Compile Include="../src/App/Windows/Automation.cs;../src/App/Windows/AppleMusicWindow.cs" />
+    <Compile Include="../src/App/Windows/Automation.cs;../src/App/Windows/AppleMusicWindow.cs;../src/App/Windows/AppleMusicVeil.cs" />
   </ItemGroup>
 </Project>
