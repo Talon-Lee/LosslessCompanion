@@ -9,6 +9,9 @@ LosslessCompanion is a companion player for Apple Music on macOS. It puts your A
 - **Songs you have as local files** play in Bit-Perfect exclusive mode straight to your DAC, with an MD5 check after every track.
 - **Songs that only exist on Apple Music** are played by Apple Music in the background, and the DAC's sample rate follows each song automatically.
 - **Hog mode** sends Apple Music streams into the exclusively held DAC as well. In testing, a whole song came out sample-for-sample identical to the local FLAC, apart from Music's own fade-in at the start.
+- **Automatic matching** finds the lossless files on your drive for your Apple Music songs by title, artist, album and length. Uncertain matches are left alone, and you can always pick a file yourself.
+- **Complete album pages**: when Apple Music has only part of an album, its songs and the ones on your drive are shown as one album. Songs that exist only as local files are tagged Local Only.
+- **Songs played directly in Apple Music** also show up in the play bar, with title, artwork, progress and format.
 - **The inbox**: drop new songs into the Inbox folder inside your music folder. ALAC is converted to FLAC, tagged from Apple Music and filed into the right category automatically.
 
 You can build and run it without a paid Apple Developer account.
@@ -23,9 +26,24 @@ You can build and run it without a paid Apple Developer account.
 |---|---|
 | ![Albums](docs/images/albums-en.png) | ![Player](docs/images/player-en.png) |
 
-| Signal path | Settings |
+| Complete album page | Signal path |
 |---|---|
-| ![Signal path](docs/images/signal-path-en.png) | ![Settings](docs/images/settings-en.png) |
+| ![Complete album page](docs/images/album-en.png) | ![Signal path](docs/images/signal-path-en.png) |
+
+![Settings](docs/images/settings-en.png)
+
+### Motion
+
+- **Selection**: in the sidebar, settings and queue, the highlight slides to the new row with a soft light following it.
+- **Button tips**: rest the pointer on a button in the play bar or player and a tip grows out of it, with its name and shortcut.
+- **Player**: when you open it from the play bar, the artwork grows from the bar into the player, and shrinks back when you close it.
+- **Signal path**: the panel grows out of the format label at the right of the play bar.
+- **Queue**: when the song changes, the list and the light move to the new song together. When you add, remove or drag songs, the other rows make room or close the gap. After clearing, the button turns into Undo in place.
+- **Theme and light/dark**: the new colors open as a circle from where you clicked.
+
+Keyboard actions mostly apply at once, without animation. With Reduce Motion turned on in macOS, movement and scaling become a fade or apply at once.
+
+During playback only the parts that change are updated (the status, the VU needles and the waveform). The whole page is not recalculated every second, which keeps long playlists smoother.
 
 ## Requirements
 
@@ -92,8 +110,9 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 - **Playback source**: each playlist can be set to Prefer Local, Local Only or Apple Music Only. Right-click a song to play it from the other source just this once.
 - Drag the progress bar to seek, and hold Option while dragging to move in finer steps. Local songs show a loudness waveform there once they have been analyzed. Right-click the play bar to show or hide the waveform and the VU meter.
 - The status next to the volume slider shows the current source (Local or Stream), the format and the output device. Click it to open the signal path.
+- When you play a song directly in Apple Music, the play bar, the player and the Dock menu show it too. The app only mirrors it, and Next and Previous are passed to Music. Your earlier queue stays in the queue list so you can go back to it, and songs you add meanwhile start after Music's current song ends.
 - To go back a page, press ⌘[, use the side button of the mouse, or swipe with three fingers if your trackpad is set to swipe between pages that way. All shortcuts are listed in Settings › Keyboard Shortcuts.
-- Media keys and Control Center: the app takes over during local exclusive playback and hands them back to Apple Music when idle.
+- Media keys and Control Center: the app takes over during local exclusive playback and leaves them to Apple Music when idle or while showing a song played directly in Music.
 
 ### Context menus
 
@@ -108,7 +127,7 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 Open it with the list icon at the right of the play bar. It has three sections: Played, Now Playing and Up Next.
 
 - Drag songs in Up Next to reorder them. To remove one, point at it and click ×, or right-click it.
-- "Clear Queue" only removes Up Next; the current song keeps playing. You can undo it for 8 seconds, until the song changes.
+- "Clear Queue" only removes Up Next; the current song keeps playing. The button turns into Undo for 8 seconds, or until the song changes.
 - Local songs with the same format are joined into one exclusive session and play gaplessly.
 
 ### Player
@@ -117,7 +136,7 @@ Click the artwork or title in the play bar, or press ⌘L. It shows only the cur
 
 ### Signal path
 
-Click the status next to the volume slider in the play bar:
+Click the status next to the volume slider in the play bar, and the panel opens from there. Click outside it or press Esc to close it:
 
 - **Local playback**: source format, decoder, output format, whether system mixing is bypassed, device and DAC volume.
 - **Apple Music streams**: codec, DAC format, volume, effects, device and interruptions. If anything would change the sound, a yellow warning appears in the play bar.
@@ -197,7 +216,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-There are about 550 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
+There are about 750 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
 
 ```
 LosslessCompanion/

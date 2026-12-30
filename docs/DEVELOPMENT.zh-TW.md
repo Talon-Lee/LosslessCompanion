@@ -129,7 +129,7 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 ## 驗證狀態
 
-單元測試 594 項，播放流程全部使用假的傳輸層；佇列變動另外逐樣本比對引擎輸出。以下是在真實的 Apple Music 與 XMOS DAC 上實測的結果。
+單元測試約 750 項，播放流程全部使用假的傳輸層；佇列變動另外逐樣本比對引擎輸出。以下是在真實的 Apple Music 與 XMOS DAC 上實測的結果。
 
 | 項目 | 結果 |
 |---|---|
