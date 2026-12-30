@@ -14,7 +14,21 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 - **直接在 Apple Music 播的歌**：播放列也會顯示歌名、封面、進度與規格。
 - **收件匣**：把新歌丟進音樂資料夾裡的「收件匣」，ALAC 自動轉成 FLAC、依 Apple Music 補標籤並放進對應的類別。
 
-不需要付費的 Apple Developer 帳號，自己建置就能使用。
+可以直接下載安裝檔，也可以自己建置，不需要付費的 Apple Developer 帳號。
+
+## 下載
+
+| 系統 | 安裝檔 | 版本 | 需求 |
+|---|---|---|---|
+| macOS | [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg) | 0.1 | macOS 26 或更新版本 |
+| Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64 位元的 Windows 11 |
+
+兩個安裝檔都沒有經過 Apple 或 Microsoft 認可的開發者簽章，第一次打開時系統會警告：
+
+- **macOS**：顯示「未打開」時按「完成」，再到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」。
+- **Windows**：出現 SmartScreen 時按「其他資訊」，再按「仍要執行」。
+
+各版本的說明與 SHA-256 在 [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases)。Windows 版的原始碼與說明在 [`windows` 分支](https://github.com/Talon-Lee/LosslessCompanion/tree/windows)，以下是 Mac 版的說明。
 
 ## 畫面
 
@@ -50,11 +64,15 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 - macOS 26 或更新版本（在 Apple Silicon 的 MacBook Air 上測試）
 - Apple Music App（串流需要 Apple Music 訂閱，並在 Music 的設定裡開啟無損音質）
 - 外接 USB DAC（建議；內建喇叭也能播放）
-- 建置需要 Xcode 26
+- 自己建置 App 或 Bridge 虛擬裝置時需要 Xcode 26
 
 ## 安裝
 
-### 1. 建置 App
+### 1. 安裝 App
+
+下載 [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg)，打開後把 LosslessCompanion 拖到「應用程式」。第一次打開時，請依照[下載](#下載)一節的步驟按「強制打開」。
+
+也可以自己建置：
 
 ```bash
 xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -configuration Release -derivedDataPath /tmp/lc-build build
@@ -65,6 +83,8 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 `-derivedDataPath` 請放在「文件」資料夾以外，放在專案內曾出現建置資料庫的磁碟 I/O 錯誤。
 
 ### 2. 安裝 Bridge 虛擬裝置（Hog 模式才需要）
+
+安裝檔不包含這個裝置，請下載原始碼後執行：
 
 ```bash
 cd Driver
@@ -89,7 +109,7 @@ swiftc probe.swift -o probe && ./probe   # 確認裝置已載入
 | 通知 | App 在背景時換歌，在螢幕右上角顯示新的歌 |
 
 > **注意**
-> - App 是 ad-hoc 簽章，每次重新建置後 macOS 都會再問一次。
+> - 自己建置的 App 是 ad-hoc 簽章，每次重新建置後 macOS 都會再問一次。
 > - 如果畫面一直停在「正在掃描本地音檔」，通常是「文件」的詢問視窗還沒回答。它可能被全螢幕的 App 擋住，也可以到「系統設定 › 隱私權與安全性 › 檔案與檔案夾」直接打開。
 > - 沒有給麥克風權限時，Hog 模式不會啟動，Apple Music 會改用一般方式播放，不會變成無聲。
 

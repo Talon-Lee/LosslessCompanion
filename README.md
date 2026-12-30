@@ -14,7 +14,21 @@ LosslessCompanion is a companion player for Apple Music on macOS. It puts your A
 - **Songs played directly in Apple Music** also show up in the play bar, with title, artwork, progress and format.
 - **The inbox**: drop new songs into the Inbox folder inside your music folder. ALAC is converted to FLAC, tagged from Apple Music and filed into the right category automatically.
 
-You can build and run it without a paid Apple Developer account.
+You can download an installer or build the app yourself. No paid Apple Developer account is needed.
+
+## Download
+
+| System | Installer | Version | Requires |
+|---|---|---|---|
+| macOS | [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg) | 0.1 | macOS 26 or later |
+| Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64-bit Windows 11 |
+
+Neither installer is signed by a developer registered with Apple or Microsoft, so the system warns you the first time:
+
+- **macOS**: when it says the app was not opened, click Done. Then go to System Settings › Privacy & Security, scroll down to Security and click Open Anyway.
+- **Windows**: when SmartScreen appears, click More info, then Run anyway.
+
+Notes and SHA-256 checksums for every version are on the [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases) page. The Windows source and guide are on the [`windows` branch](https://github.com/Talon-Lee/LosslessCompanion/tree/windows); the rest of this page is about the Mac app.
 
 ## Screenshots
 
@@ -50,11 +64,15 @@ During playback only the parts that change are updated (the status, the VU needl
 - macOS 26 or later (tested on an Apple Silicon MacBook Air)
 - The Apple Music app (streaming needs an Apple Music subscription with Lossless enabled in Music's settings)
 - An external USB DAC (recommended; the built-in speakers work too)
-- Xcode 26 to build
+- Xcode 26, if you build the app or the Bridge virtual device yourself
 
 ## Installation
 
-### 1. Build the app
+### 1. Install the app
+
+Download [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg), open it and drag LosslessCompanion to Applications. The first time you open it, follow the Open Anyway steps under [Download](#download).
+
+You can also build it yourself:
 
 ```bash
 xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -configuration Release -derivedDataPath /tmp/lc-build build
@@ -65,6 +83,8 @@ Then copy `/tmp/lc-build/Build/Products/Release/LosslessCompanion.app` to Applic
 Keep `-derivedDataPath` outside your Documents folder. Putting it inside the project has caused disk I/O errors in the build database.
 
 ### 2. Install the Bridge virtual device (only for Hog mode)
+
+The installer does not include this device. Download the source code and run:
 
 ```bash
 cd Driver
@@ -89,7 +109,7 @@ The logo appears first, then macOS asks for a few permissions. Allow all of them
 | Notifications | Shows the new song at the top right when the track changes while the app is in the background |
 
 > **Notes**
-> - The app is signed ad hoc, so macOS asks again after every rebuild.
+> - An app you build yourself is signed ad hoc, so macOS asks again after every rebuild.
 > - If the app stays on "Scanning local files", the Documents prompt is usually still waiting for an answer. It may be hidden behind a full-screen app. You can also turn it on in System Settings › Privacy & Security › Files and Folders.
 > - Without microphone permission, Hog mode stays off and Apple Music plays the usual way instead of going silent.
 
