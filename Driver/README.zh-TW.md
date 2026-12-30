@@ -12,6 +12,8 @@ Hog 模式用的虛擬音訊裝置。Apple Music 輸出到這裡，LosslessCompa
 
 ## 使用
 
+建置需要 Xcode 26。從下載到在 App 裡開啟 Hog 模式的完整步驟，見[主 README 的安裝說明](../README.zh-TW.md#2-安裝-bridge-虛擬裝置hog-模式才需要)。
+
 ```bash
 ./build.sh                         # 建置並 ad-hoc 簽章到 build/
 ./install.sh                       # 需要管理員密碼；重啟 coreaudiod，所有聲音中斷幾秒

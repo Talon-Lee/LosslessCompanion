@@ -28,6 +28,8 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 - **macOS**：顯示「未打開」時按「完成」，再到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」。
 - **Windows**：出現 SmartScreen 時按「其他資訊」，再按「仍要執行」。
 
+macOS 的 dmg 不包含 Hog 模式需要的 Bridge 虛擬裝置，請看[安裝 Bridge 虛擬裝置](#2-安裝-bridge-虛擬裝置hog-模式才需要)。
+
 各版本的說明與 SHA-256 在 [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases)。Windows 版的原始碼與說明在 [`windows` 分支](https://github.com/Talon-Lee/LosslessCompanion/tree/windows)，以下是 Mac 版的說明。
 
 ## 畫面
@@ -64,7 +66,7 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 - macOS 26 或更新版本（在 Apple Silicon 的 MacBook Air 上測試）
 - Apple Music App（串流需要 Apple Music 訂閱，並在 Music 的設定裡開啟無損音質）
 - 外接 USB DAC（建議；內建喇叭也能播放）
-- 自己建置 App 或 Bridge 虛擬裝置時需要 Xcode 26
+- Xcode 26：只有自己建置 App，或安裝 Hog 模式需要的 Bridge 虛擬裝置時才需要
 
 ## 安裝
 
@@ -84,16 +86,54 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 ### 2. 安裝 Bridge 虛擬裝置（Hog 模式才需要）
 
-安裝檔不包含這個裝置，請下載原始碼後執行：
+想讓 Apple Music 的串流也獨佔 DAC，才需要安裝這個裝置。沒有它，本地檔案照樣獨佔播放，串流用一般方式播放。dmg 不包含它，要在「終端機」App 裡自己建置：
+
+1. 從 App Store 安裝 Xcode 26，打開一次並同意授權條款。只安裝比較小的 Command Line Tools（`xcode-select --install`）可能也夠，但還沒有試過。
+
+2. 打開「終端機」，依序執行下面三行，下載原始碼並建置。最後一行出現 `built build/LosslessCompanionBridge.driver` 就是成功，中間的 warning 可以忽略。
+
+   ```bash
+   git clone https://github.com/Talon-Lee/LosslessCompanion.git
+   ```
+
+   ```bash
+   cd LosslessCompanion/Driver
+   ```
+
+   ```bash
+   ./build.sh
+   ```
+
+3. 先停止播放音樂，再安裝。需要管理員帳號，請輸入 Mac 的登入密碼（輸入時畫面不會顯示任何字）。所有聲音會中斷幾秒。
+
+   ```bash
+   ./install.sh
+   ```
+
+4. 等幾秒，確認裝置已經載入。有一行以 `LOADED` 開頭就是成功，「音訊 MIDI 設定」裡也會出現「LosslessCompanion Bridge」。
+
+   ```bash
+   swiftc probe.swift -o probe && ./probe
+   ```
+
+5. 按 ⌘Q 結束 LosslessCompanion，再重新打開。詢問麥克風時按「允許」：App 只讀取 Bridge 的輸入端，不會用到真正的麥克風，也不儲存音訊。
+
+6. 在「設定 › 播放與輸出」的「獨佔輸出裝置」選擇你的 DAC，再確認「設定 › Apple Music」的「Hog 模式」是開啟的（預設就是開啟）。播放串流時，「Hog 模式」下方會顯示「橋接中」與取樣率。
+
+安裝不會改變預設輸出，Bridge 也不會接收系統提示音。只有 Hog 模式橋接時才會暫時設成預設輸出，結束後自動改回。
+
+**沒有作用時**
+
+- **「Hog 模式」是灰色的，下方顯示「需要先安裝 LosslessCompanion Bridge 虛擬裝置。」**：裝置沒有載入。再執行一次 `./probe`，如果顯示 `NOT LOADED`，請重做第 3 步，或重新啟動 Mac。
+- **顯示「橋接沒有啟動：沒有麥克風權限…」**：到「系統設定 › 隱私權與安全性 › 麥克風」打開 LosslessCompanion，再重新打開 App。
+
+要移除時，在同一個 `Driver` 資料夾執行下面這行，所有聲音同樣會中斷幾秒：
 
 ```bash
-cd Driver
-./build.sh                       # 建置並 ad-hoc 簽章
-./install.sh                     # 需要管理員密碼；會重啟 coreaudiod，所有聲音中斷幾秒
-swiftc probe.swift -o probe && ./probe   # 確認裝置已載入
+./uninstall.sh
 ```
 
-安裝後系統會多一個名為「LosslessCompanion Bridge」的輸出裝置。安裝不會改變預設輸出，它也不會接收系統提示音。只有 Hog 模式橋接時才會暫時設成預設輸出，結束後自動改回。要移除時執行 `./uninstall.sh`。詳見 [Driver/README.zh-TW.md](Driver/README.zh-TW.md)。
+這個裝置的運作方式見 [Driver/README.zh-TW.md](Driver/README.zh-TW.md)。
 
 ### 3. 第一次開啟
 

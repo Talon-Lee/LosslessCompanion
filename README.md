@@ -28,6 +28,8 @@ Neither installer is signed by a developer registered with Apple or Microsoft, s
 - **macOS**: when it says the app was not opened, click Done. Then go to System Settings › Privacy & Security, scroll down to Security and click Open Anyway.
 - **Windows**: when SmartScreen appears, click More info, then Run anyway.
 
+The macOS dmg does not include the Bridge virtual device that Hog mode needs. See [Install the Bridge virtual device](#2-install-the-bridge-virtual-device-only-for-hog-mode).
+
 Notes and SHA-256 checksums for every version are on the [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases) page. The Windows source and guide are on the [`windows` branch](https://github.com/Talon-Lee/LosslessCompanion/tree/windows); the rest of this page is about the Mac app.
 
 ## Screenshots
@@ -64,7 +66,7 @@ During playback only the parts that change are updated (the status, the VU needl
 - macOS 26 or later (tested on an Apple Silicon MacBook Air)
 - The Apple Music app (streaming needs an Apple Music subscription with Lossless enabled in Music's settings)
 - An external USB DAC (recommended; the built-in speakers work too)
-- Xcode 26, if you build the app or the Bridge virtual device yourself
+- Xcode 26, only if you build the app yourself or install the Bridge virtual device for Hog mode
 
 ## Installation
 
@@ -84,16 +86,54 @@ Keep `-derivedDataPath` outside your Documents folder. Putting it inside the pro
 
 ### 2. Install the Bridge virtual device (only for Hog mode)
 
-The installer does not include this device. Download the source code and run:
+You only need this device if you want Apple Music streams to hold the DAC exclusively too. Without it, local files still play exclusively and streams play the usual way. The dmg does not include it, so you build it yourself in the Terminal app:
+
+1. Install Xcode 26 from the App Store, open it once and accept the license. The smaller Command Line Tools (`xcode-select --install`) may be enough, but that has not been tried.
+
+2. Open Terminal and run these three lines in order to download the source code and build the device. It worked if the last line is `built build/LosslessCompanionBridge.driver`. You can ignore the warnings before it.
+
+   ```bash
+   git clone https://github.com/Talon-Lee/LosslessCompanion.git
+   ```
+
+   ```bash
+   cd LosslessCompanion/Driver
+   ```
+
+   ```bash
+   ./build.sh
+   ```
+
+3. Stop any music, then install. You need an administrator account. Enter your Mac login password (nothing appears while you type). All sound stops for a few seconds.
+
+   ```bash
+   ./install.sh
+   ```
+
+4. Wait a few seconds, then check that the device has loaded. It worked if one line starts with `LOADED`. "LosslessCompanion Bridge" also appears in Audio MIDI Setup.
+
+   ```bash
+   swiftc probe.swift -o probe && ./probe
+   ```
+
+5. Quit LosslessCompanion with ⌘Q and open it again. When it asks for the microphone, click Allow: the app only reads the input side of the Bridge. It never uses a real microphone and saves no audio.
+
+6. Choose your DAC under Settings › Playback and Output › Exclusive Output Device, then check that Hog mode is on under Settings › Apple Music (it is on by default). While a stream plays, the text below Hog mode says "Bridging" and shows the sample rate.
+
+Installing the Bridge does not change your default output, and it never receives alert sounds. Hog mode makes it the default output only while bridging and switches back afterwards.
+
+**If it does not work**
+
+- **Hog mode is grayed out and says "Install the LosslessCompanion Bridge virtual device first."**: the device is not loaded. Run `./probe` again. If it says `NOT LOADED`, repeat step 3 or restart the Mac.
+- **It says "The bridge did not start: No microphone permission…"**: turn on LosslessCompanion in System Settings › Privacy & Security › Microphone, then reopen the app.
+
+To remove the device, run this in the same `Driver` folder. All sound stops for a few seconds again:
 
 ```bash
-cd Driver
-./build.sh                       # build and sign ad hoc
-./install.sh                     # needs your admin password; restarts coreaudiod, so all audio stops for a few seconds
-swiftc probe.swift -o probe && ./probe   # confirm the device loaded
+./uninstall.sh
 ```
 
-This adds an output device called "LosslessCompanion Bridge". Installing it does not change your default output, and it never receives alert sounds. Hog mode makes it the default output only while bridging and switches back afterwards. Run `./uninstall.sh` to remove it. See [Driver/README.md](Driver/README.md) for details.
+See [Driver/README.md](Driver/README.md) for how the device works.
 
 ### 3. First launch
 
