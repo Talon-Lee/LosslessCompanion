@@ -334,9 +334,20 @@ final class PlaybackCoordinator: ObservableObject {
         start(at: currentIndex, from: resumePosition)
     }
 
-    /// 使用者直接在 Music 播放時沒有佇列可以接回，只能告訴他已經重開
+    /// 重開也沒有用。佇列留在這一首，Music 恢復之後按播放就接回去
+    func musicStayedStuck() {
+        guard status != .idle else { return stop() }
+        // 本地的歌不受影響，已經停下來的也不用再停一次
+        guard currentItem?.route == .appleMusic, !isHalted else { return }
+        ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
+        stream.pauseIfPlaying {}
+        halt(message: String(localized: "Apple Music 的輸出卡住了，重新開啟它之後按播放繼續"))
+    }
+
+    /// 使用者直接在 Music 播放、或佇列已經停下來時不自動接回，只告訴他已經重開
     func noteMusicRestarted() {
-        if status == .idle { message = String(localized: "Apple Music 的輸出卡住了，已重新開啟，請再播放一次") }
+        musicColdStartUntil = now().addingTimeInterval(Self.musicStartGrace)
+        if status == .idle || isHalted { message = String(localized: "Apple Music 的輸出卡住了，已重新開啟，請再播放一次") }
     }
 
     /// 橋接換取樣率期間 Music 被暫停（見 StreamRateMatcher）。暫停通知不能當成使用者的操作
@@ -524,7 +535,6 @@ final class PlaybackCoordinator: ObservableObject {
                 self.handleStreamFailure(error)
             }
             else {
-                self.streamFailures = 0
                 self.status = .playing
                 // 開橋接、等 DAC 放開可能就花掉一兩秒，從指令真的送出時重新算
                 self.ignoreMusicUntil = self.now().addingTimeInterval(Self.musicSettleTime)
@@ -695,14 +705,17 @@ final class PlaybackCoordinator: ObservableObject {
                          duration: item.listedDuration, route: .appleMusic, local: item.local, stream: item.stream)
     }
 
+    /// 放棄時留在這一首。次數不歸零，再按播放若還是失敗就停在原地，不會每按一次又往後跳
     private func handleStreamFailure(_ error: Error) {
-        musicActive = false
         streamFailures += 1
         let isPermanent = (error as? MusicScriptError) == .notAuthorized
         guard !isPermanent, streamFailures < Self.maxStreamFailures, let index = currentIndex, index + 1 < queue.count else {
-            reset(message: error.localizedDescription)
+            halt(message: error.localizedDescription)
+            // 指令逾時的歌可能晚一點才開始播，那時要接上
+            ignoreMusicUntil = now()
             return
         }
+        musicActive = false
         start(at: index + 1)
         message = error.localizedDescription
     }
@@ -837,29 +850,45 @@ final class PlaybackCoordinator: ObservableObject {
         guard let track else {
             // Music 沒說自己停止，讀不到可能只是在忙
             if canRetry, !stream.isStopped { armStopCheck(canRetry: false) }
-            else { halt() }
+            else { halt(message: Self.stoppedMessage) }
             return
         }
         if track.trackID == item.stream?.trackID { takeUp(track) }
         else if track.isPlaying { handleForeignTrack(item) }
-        else { halt() }
+        else { halt(message: Self.stoppedMessage) }
     }
 
-    /// 真的停止了：佇列留在這一首，按播放就從停下的地方繼續
-    private func halt() {
+    private static var stoppedMessage: String { String(localized: "Apple Music 已停止播放") }
+
+    /// Music 播不下去了：佇列留在這一首，按播放就從停下的地方繼續
+    private func halt(message: String) {
         generation &+= 1
         cancelTimers()
         musicActive = false
         stream.setPositionPolling(false)
         status = .paused
         isHalted = true
-        message = String(localized: "Apple Music 已停止播放")
+        // 還沒跳回去就停了，要停在原本要接回的位置
+        if let resumePosition { clock.elapsed = resumePosition }
+        resumePosition = nil
+        isRestartingMusic = false
+        self.message = message
+    }
+
+    /// 放棄之後才開始播的歌：先前請 Music 播、等不到就跳過的那幾首，不是使用者選的
+    private func lateStart(of trackID: String) -> Int? {
+        guard isHalted, isOutgoing(trackID), let currentIndex else { return nil }
+        return queue[..<currentIndex].lastIndex { $0.route == .appleMusic && $0.stream?.trackID == trackID }
     }
 
     /// 停止之後使用者在 Music 按了播放
     private func resumeHalted(_ event: StreamEvent) {
         guard let item = currentItem else { return }
         if let trackID = event.trackID, trackID == item.stream?.trackID {
+            takeUp(nil)
+        }
+        else if let trackID = event.trackID, let index = lateStart(of: trackID) {
+            select(index)
             takeUp(nil)
         }
         else if followsMusic() {
@@ -937,6 +966,8 @@ final class PlaybackCoordinator: ObservableObject {
         }
         if position >= Self.confirmedPosition {
             musicConfirmed = true
+            // 收下指令不算成功，Music 可能收下之後什麼都沒播
+            streamFailures = 0
             if let target = resumePosition {
                 resumePosition = nil
                 stream.seek(to: target)
@@ -1170,6 +1201,10 @@ final class PlaybackCoordinator: ObservableObject {
             clock.elapsed = track.position
             stream.setPositionPolling(true)
             return
+        }
+        if isPlaying, let index = lateStart(of: track.trackID) {
+            select(index)
+            return takeUp(track)
         }
         let item = QueueItem(followed: track)
         if isFollowingMusic, let currentIndex {

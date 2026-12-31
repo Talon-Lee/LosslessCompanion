@@ -35,6 +35,9 @@ struct StreamArtistAlbums {
     let others: [StreamAlbumBucket]
     /// 資料庫裡沒有的專輯，歌曲只在播放列表裡
     let playlistOnly: [StreamAlbumBucket]
+    /// 這一頁的所有歌曲：播放列表裡的，再加上資料庫專輯裡還沒列到的。
+    /// 頁首的數字、「歌曲」分頁和播放鈕都用它，才會和看得到的專輯是同一個範圍
+    let songs: [StreamIndex.Item]
 
     var count: Int { library.count + others.count + playlistOnly.count }
 
@@ -51,6 +54,16 @@ struct StreamArtistAlbums {
             }
             groups[key]?.items.append(item)
         }
+        // 精選歌單裡的版本和資料庫的是不同的 ID，歌名和專輯都相同就是同一首
+        func songKey(_ entry: MusicPlaylistEntry) -> String { SearchText.normalize(entry.album + "\n" + entry.title) }
+        var seenIDs = Set(items.map(\.id))
+        let outside = Set(items.filter { album($0.entry.trackID) == nil }.map { songKey($0.entry) })
+        let library = ArtistAlbumSort.newest.sorted(library)
+        songs = items + library.flatMap { album in
+            album.playlist.entries.map { StreamIndex.Item(playlist: album.playlist, entry: $0) }
+        }
+        .filter { seenIDs.insert($0.id).inserted && !outside.contains(songKey($0.entry)) }
+
         // 不在資料庫的歌（例如精選歌單裡的）專輯名和資料庫的專輯相同時，也算同一張
         let ids = Set(library.map(\.id))
         let titles = Set(library.map { SearchText.normalize($0.title) })
@@ -65,7 +78,7 @@ struct StreamArtistAlbums {
                                              year: group.items.map(\.entry.year).max() ?? 0))
         }
         buckets.sort(by: StreamAlbumBucket.newestFirst)
-        self.library = ArtistAlbumSort.newest.sorted(library)
+        self.library = library
         others = buckets.filter { $0.album != nil }
         playlistOnly = buckets.filter { $0.album == nil }
     }

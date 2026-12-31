@@ -173,10 +173,10 @@ struct StreamArtistView: View {
     }
 
     private func content(_ artist: StreamIndex.Artist) -> some View {
-        let items = artist.items
-        let albums = StreamArtistAlbums(items: items, library: model.libraryAlbums(forStreamArtist: name)) {
+        let albums = StreamArtistAlbums(items: artist.items, library: model.libraryAlbums(forStreamArtist: name)) {
             model.musicAlbum(forTrackID: $0)
         }
+        let items = albums.songs
         let loose = items.filter { $0.entry.album.isEmpty }
         return ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {

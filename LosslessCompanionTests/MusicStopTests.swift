@@ -255,6 +255,154 @@ final class MusicStopTests: XCTestCase {
         XCTAssertEqual(player.currentIndex, 3)
     }
 
+    // MARK: - 連續失敗與卡死
+
+    private struct Failure: LocalizedError { var errorDescription: String? { "timed out" } }
+
+    /// 播到第四首之後，後面的歌一首接一首失敗
+    private func failThreeSongsInARow() {
+        let songs = (0..<8).map { streamItem("s\($0)", trackID: "S\($0)", seconds: 200) }
+        player.play(items: songs, startIndex: 2)
+        start("S2")
+        clock.advance(60)
+        player.next()
+        for _ in 0..<3 { stream.finishPlay(Failure()) }
+    }
+
+    private func assertHeld(at index: Int, count: Int, line: UInt = #line) {
+        XCTAssertEqual(player.status, .paused, line: line)
+        XCTAssertEqual(player.currentIndex, index, line: line)
+        XCTAssertEqual(player.queue.count, count, line: line)
+        XCTAssertEqual(QueueSections(count: player.queue.count, currentIndex: player.currentIndex).upcoming, (index + 1)..<count, line: line)
+        XCTAssertNotNil(player.message, line: line)
+        XCTAssertFalse(stream.polling, line: line)
+    }
+
+    func testThreeFailuresInARowKeepThePlaceInTheQueue() {
+        failThreeSongsInARow()
+        assertHeld(at: 5, count: 8)
+        XCTAssertEqual(player.message, "timed out")
+    }
+
+    func testPlayAfterThreeFailuresTriesTheSameSong() {
+        failThreeSongsInARow()
+        player.togglePause()
+        XCTAssertEqual(stream.played.last?.trackID, "S5")
+        start("S5")
+
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.currentIndex, 5)
+        XCTAssertNil(player.message)
+    }
+
+    /// 網路還沒恢復就一直按播放，位置不能一首一首往後跑
+    func testPlayingAgainWhileItStillFailsStaysOnTheSameSong() {
+        failThreeSongsInARow()
+        for _ in 0..<3 {
+            player.togglePause()
+            stream.finishPlay(Failure())
+            assertHeld(at: 5, count: 8)
+        }
+        XCTAssertEqual(Set(stream.played.suffix(4).map(\.trackID)), ["S5"])
+    }
+
+    /// 恢復正常之後，偶爾一首失敗還是跳到下一首
+    func testOneFailureAfterRecoveringStillSkipsAhead() {
+        failThreeSongsInARow()
+        player.togglePause()
+        start("S5")
+        player.next()
+        stream.finishPlay(Failure())
+
+        XCTAssertEqual(stream.played.last?.trackID, "S7")
+        XCTAssertEqual(player.currentIndex, 7)
+    }
+
+    /// Music 收下指令卻沒有播，也算失敗，不能一路跳到清單最後
+    func testAcceptedSongsThatNeverStartCountAsFailures() {
+        player.play(items: (0..<8).map { streamItem("s\($0)", trackID: "S\($0)", seconds: 200) }, startIndex: 0)
+        stream.isStopped = true
+        for _ in 0..<40 where player.status != .paused {
+            if stream.playCompletion != nil { stream.finishPlay() }
+            clock.advance(3)
+            fireLiveTimers()
+        }
+        assertHeld(at: 2, count: 8)
+    }
+
+    /// 接回第 20 秒時失敗：停在第 20 秒，不是開頭
+    func testAFailedResumeKeepsThePosition() {
+        playUntilTheFourthSong()
+        stopForReal()
+        player.togglePause()
+        stream.finishPlay(MusicScriptError.notAuthorized)
+
+        assertHeld(at: 3, count: 5)
+        XCTAssertEqual(player.clock.elapsed, 20)
+
+        player.togglePause()
+        stream.isStopped = false
+        stream.finishPlay()
+        stream.onProgress?(1.5, "C")
+        XCTAssertEqual(stream.seeks, [20])
+    }
+
+    /// 指令逾時的歌晚一點才真的開始播：回到那一首，佇列照舊
+    func testASongThatStartsLateIsTakenUpWhereItIsInTheQueue() {
+        failThreeSongsInARow()
+        stream.onEvent?(.playing(trackID: "S4"))
+
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.currentIndex, 4)
+        XCTAssertEqual(player.queue.count, 8)
+        XCTAssertNil(player.message)
+        XCTAssertTrue(stream.polling)
+    }
+
+    func testAStuckMusicKeepsTheSongAndPosition() {
+        playUntilTheFourthSong()
+        player.musicStayedStuck()
+        assertHeld(at: 3, count: 5)
+        XCTAssertEqual(player.clock.elapsed, 20)
+
+        player.noteMusicRestarted()
+        assertHeld(at: 3, count: 5)
+
+        player.togglePause()
+        XCTAssertEqual(stream.played.last?.trackID, "C")
+        stream.finishPlay()
+        stream.onProgress?(1.5, "C")
+        XCTAssertEqual(stream.seeks, [20])
+        XCTAssertEqual(player.status, .playing)
+    }
+
+    /// 自動重開過一次、還沒跳回原位又卡住
+    func testStuckAgainRightAfterARestartKeepsTheOldPosition() {
+        playUntilTheFourthSong()
+        XCTAssertTrue(player.musicWillRestart())
+        player.musicDidRestart()
+        stream.finishPlay()
+
+        player.musicStayedStuck()
+
+        assertHeld(at: 3, count: 5)
+        XCTAssertEqual(player.clock.elapsed, 20)
+    }
+
+    func testAStuckMusicDoesNotTouchLocalPlaybackOrAnEarlierStop() {
+        player.play(items: [localItem("a"), localItem("b")], startIndex: 0)
+        local.finishPlay()
+        player.musicStayedStuck()
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertEqual(player.currentIndex, 0)
+
+        playUntilTheFourthSong()
+        stopForReal()
+        player.musicStayedStuck()
+        XCTAssertEqual(player.message, stopped)
+        assertHeld(at: 3, count: 5)
+    }
+
     // MARK: - 使用者在 Music 的操作
 
     /// 在 Music 點別首時會先收到停止，緊接著才開始播

@@ -1400,6 +1400,16 @@
         }
       }
     },
+    "Apple Music 的輸出卡住了，重新開啟它之後按播放繼續": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music's output stalled. Reopen it, then press Play to continue."
+          }
+        }
+      }
+    },
     "Apple Music 目錄": {
       "localizations": {
         "en": {

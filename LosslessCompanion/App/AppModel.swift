@@ -810,7 +810,7 @@ final class AppModel: ObservableObject {
             isMusicStalled = true
             // 使用者在 Music 播的歌不由這裡暫停
             if player.isFollowingMusic { player.stopFollowingMusic() }
-            else { player.stop() }
+            else { player.musicStayedStuck() }
         }
     }
 

@@ -126,5 +126,24 @@ final class ArtistLibraryAlbumsTests: XCTestCase {
         XCTAssertEqual(groups.others.map(\.title), ["Hits"])
         XCTAssertEqual(groups.playlistOnly.map(\.title), ["Elsewhere"])
         XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(groups.songs.map(\.id), ["1", "2", "3", "4", "5"], "清單裡的歌照原本的順序，不重複")
+    }
+
+    /// 頁首的專輯數、歌曲數要是同一個範圍：每張看得到的專輯，它的歌都算進去
+    func testHeaderCountsCoverTheSameSongsAsTheAlbums() {
+        let own = song("1", artist: "A", album: "Mine")
+        let library = [own, song("2", artist: "A", album: "Mine"), song("3", artist: "A", album: "Older", year: 2001),
+                       song("4", artist: "A", album: "Newer", year: 2024), song("6", artist: "A", album: "Older", year: 2001)]
+        // 精選歌單裡同一首歌的另一個版本，不能多算
+        let copy = MusicPlaylistEntry(position: 0, trackID: "9", title: "6", artist: "A", albumArtist: "", album: "Older",
+                                      duration: 200, trackNumber: 1, discNumber: 1, year: 2001, cloudStatus: "subscription")
+        let byTrack = MusicRecents.albumsByTrack(MusicRecents.allAlbums(from: library))
+        let index = build(library, playlists: [playlist([own, copy])])
+
+        let groups = StreamArtistAlbums(items: index.artist(named: "A")?.items ?? [],
+                                        library: index.libraryAlbums(forStreamArtist: "A")) { byTrack[$0] }
+        XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(groups.songs.map(\.id), ["1", "9", "4", "2", "3"])
+        XCTAssertEqual(Set(groups.songs.map(\.entry.album)), Set(groups.library.map(\.title)))
     }
 }

@@ -710,7 +710,8 @@ final class PlaybackCoordinatorTests: XCTestCase {
         }
 
         XCTAssertEqual(stream.played.map(\.trackID), ["A", "B", "B", "B", "B"])
-        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(player.status, .paused)
+        XCTAssertEqual(player.currentItem?.title, "b")
         XCTAssertNotNil(player.message)
     }
 
@@ -800,7 +801,8 @@ final class PlaybackCoordinatorTests: XCTestCase {
         }
 
         XCTAssertEqual(stream.played.count, 4)
-        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(player.status, .paused)
+        XCTAssertEqual(player.currentIndex, 0)
         XCTAssertNotNil(player.message)
     }
 
@@ -920,7 +922,8 @@ final class PlaybackCoordinatorTests: XCTestCase {
         for _ in 0..<3 { stream.finishPlay(Failure()) }
 
         XCTAssertEqual(stream.played.count, 3)
-        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(player.status, .paused)
+        XCTAssertEqual(player.currentIndex, 2)
     }
 
     func testMissingAutomationPermissionStopsImmediately() {
@@ -930,7 +933,8 @@ final class PlaybackCoordinatorTests: XCTestCase {
         stream.finishPlay(MusicScriptError.notAuthorized)
 
         XCTAssertEqual(stream.played.count, 1)
-        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(player.status, .paused)
+        XCTAssertEqual(player.currentIndex, 0)
         XCTAssertNotNil(player.message)
     }
 
