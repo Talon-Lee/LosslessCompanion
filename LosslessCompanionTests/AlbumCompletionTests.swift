@@ -10,11 +10,11 @@ import XCTest
 
 final class AlbumCompletionTests: XCTestCase {
     /// 走一遍 App 的流程：配對、分組，再補上本地的歌
-    private func completed(_ tracks: [LibraryTrack], _ entries: [MusicPlaylistEntry], merged: Bool = false) -> [String: [AlbumSong]] {
+    private func completed(_ tracks: [LibraryTrack], _ entries: [MusicPlaylistEntry], merges: AlbumMerges = AlbumMerges()) -> [String: [AlbumSong]] {
         let resolution = MatchResolver.resolve(tracks: tracks, entries: entries, decisions: MatchDecisions())
-        return AlbumCompletion.songs(albums: MusicRecents.allAlbums(from: entries),
-                                     localAlbums: LibraryBrowser.albums(from: tracks, addedAt: [:], apple: resolution.apple),
-                                     matches: resolution.matches, apple: resolution.apple) { _ in merged }
+        let index = LibraryIndex.build(tracks: tracks, addedAt: [:], apple: resolution.apple, merges: merges)
+        return AlbumCompletion.songs(albums: MusicRecents.allAlbums(from: entries), localAlbums: index.albums,
+                                     matches: resolution.matches, apple: resolution.apple) { merges.lookup.merge(for: $0.id) != nil }
     }
 
     private func summary(_ songs: [AlbumSong]?) -> [String] {
@@ -103,12 +103,17 @@ final class AlbumCompletionTests: XCTestCase {
     }
 
     /// 一個資料夾放了好幾張單曲時，只算這張專輯的；使用者自己合併的專輯則全部都算
-    func testLooseSinglesInOneFolderStayApart() {
+    func testLooseSinglesInOneFolderStayApart() throws {
         let tracks = [makeTrack(title: "One", album: "One", number: 1, seconds: 200, path: "/m/singles/1.flac"),
                       makeTrack(title: "Two", album: "Two", number: 1, seconds: 210, path: "/m/singles/2.flac")]
         let entries = [makeEntry(0, title: "One", album: "One - Single", number: 1, seconds: 200)]
         XCTAssertTrue(completed(tracks, entries).isEmpty)
-        XCTAssertEqual(completed(tracks, entries, merged: true).values.first?.count, 2)
+
+        let albums = LibraryIndex.build(tracks: tracks, addedAt: [:], apple: [:]).albumsByPath
+        let ids = try tracks.map { try XCTUnwrap(albums[$0.path]?.id) }
+        var merges = AlbumMerges()
+        merges.merge(target: ids[0], sources: [ids[1]], title: nil, contents: MergedContents(tracks: tracks))
+        XCTAssertEqual(completed(tracks, entries, merges: merges).values.first?.count, 2)
     }
 
     // MARK: Queue
