@@ -676,10 +676,17 @@ final class StreamBridgeClient {
         if running { send(BridgeCommand(kind: .mute, muted: muted)) }
     }
 
-    /// 阻塞到 configure 之後相位鎖定、緩衝開始流動。逾時回傳 false。請勿在主執行緒呼叫
-    func waitUntilFlowing(timeout: TimeInterval) -> Bool {
+    /// 相位已鎖定，送進 Bridge 的聲音會到 DAC。在那之前 DAC 只收到靜音
+    var isReady: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return process != nil && !stopping && isFlowing
+    }
+
+    /// 阻塞到 configure 之後相位鎖定、緩衝開始流動。逾時或 isCancelled 時回傳 false。請勿在主執行緒呼叫
+    func waitUntilFlowing(timeout: TimeInterval, isCancelled: () -> Bool = { false }) -> Bool {
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end {
+        while Date() < end, !isCancelled() {
             lock.lock()
             let flowing = isFlowing, alive = process != nil
             lock.unlock()
@@ -739,6 +746,12 @@ final class StreamBridgeClient {
         send(BridgeCommand(kind: .stop, restoreUID: uid ?? restoreUID()))
         if exited.wait(timeout: .now() + Self.stopTimeout) == .timedOut {
             process.terminate()
+            guard exited.wait(timeout: .now() + Self.stopTimeout) == .timedOut else { return }
+            // 完全沒反應就強制結束，格式與預設輸出改由 helperExited 還原，否則 DAC 會一直被它佔著
+            lock.lock()
+            stopping = false
+            lock.unlock()
+            kill(process.processIdentifier, SIGKILL)
             _ = exited.wait(timeout: .now() + Self.stopTimeout)
         }
     }

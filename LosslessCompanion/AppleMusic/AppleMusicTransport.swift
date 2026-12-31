@@ -21,6 +21,7 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     /// 每要求播一首就加一，等橋接時被取代的指令就不送了
     private var playRequest = 0
     private var playerState: String?
+    private var loadedTrackID: String?
     private var pollTimer: Timer?
     private var isPolling = false
 
@@ -49,14 +50,16 @@ final class AppleMusicTransport: NSObject, StreamTransport {
         pollTimer?.invalidate()
     }
 
-    /// Music 開始播放前呼叫，做完再呼叫參數。Hog 模式用來先把橋接開好
-    var prepare: ((@escaping () -> Void) -> Void)?
+    /// Music 開始播放前呼叫，做完再呼叫第二個參數。Hog 模式用來先把橋接開好。
+    /// 第一個參數代表歌已經載入，指令一到就會出聲；換別首要載入，會慢一秒左右
+    var prepare: ((Bool, @escaping () -> Void) -> Void)?
 
     func play(_ reference: StreamReference, completion: @escaping (Error?) -> Void) {
         playRequest &+= 1
         let request = playRequest
         guard let prepare else { return start(reference, completion: completion) }
-        prepare { [weak self] in
+        // 不知道載入的是哪一首時（還沒收過通知，或通知沒帶歌曲），當成就是這首
+        prepare(!isStopped && (loadedTrackID == nil || loadedTrackID == reference.trackID)) { [weak self] in
             guard let self, self.playRequest == request else { return }
             self.start(reference, completion: completion)
         }
@@ -80,11 +83,13 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     func resume() {
         let request = playRequest
         guard let prepare else { return send(MusicScripts.resume) { _ in } }
-        prepare { [weak self] in
+        prepare(true) { [weak self] in
             guard let self, self.playRequest == request else { return }
             self.send(MusicScripts.resume) { _ in }
         }
     }
+
+    func cancelPendingPlay() { playRequest &+= 1 }
 
     /// 換取樣率的橋接重設完成後接回播放；橋接已經就緒，不需要再 prepare
     func resumeFromStart(completion: @escaping () -> Void) {
@@ -210,10 +215,14 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     }
 
     @objc private func playerInfoChanged(_ notification: Notification) {
-        let info = notification.userInfo ?? [:]
+        playerChanged(notification.userInfo ?? [:])
+    }
+
+    func playerChanged(_ info: [AnyHashable: Any]) {
         let state = info["Player State"] as? String
         playerState = state
         let trackID = (info["PersistentID"] as? NSNumber).map(MusicScripts.hexIdentifier(from:))
+        loadedTrackID = trackID
         switch state {
         case "Playing":
             onEvent?(.playing(trackID: trackID))

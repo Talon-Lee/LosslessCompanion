@@ -287,6 +287,8 @@ protocol StreamTransport: AnyObject {
 
     func play(_ reference: StreamReference, completion: @escaping (Error?) -> Void)
     func resume()
+    /// 還在等橋接或 DAC 的播放指令不送了
+    func cancelPendingPlay()
     /// 確定 Music 已停止輸出才回呼，之後才能接手 DAC
     func pauseIfPlaying(completion: @escaping () -> Void)
     func seek(to seconds: TimeInterval)

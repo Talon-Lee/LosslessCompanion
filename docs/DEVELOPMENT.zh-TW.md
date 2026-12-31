@@ -13,7 +13,11 @@ Bundle ID 是 `com.talonlee.LosslessCompanionHog`，資料放在 `~/Library/Appl
 - 橋接在獨立的輔助程序（`--stream-bridge-helper`）裡執行，和本地獨佔一樣：App 被強制結束時輔助程序也會還原 DAC 與預設輸出。
 - 從 App 播放 Apple Music 時先開好橋接再叫 Music 播；Music 自己開始播放時偵測到後才接手，開頭約 0.4 秒會直接送到 DAC。
 - 每首歌依 Music 日誌的規格切換 Bridge 與 DAC 的取樣率，並四捨五入到來源位元深度（有損或未知時 24-bit）。
-- 本地獨佔開始前先交還 DAC；回到串流時再開。Music 停止 10 分鐘後交還 DAC。
+- 本地獨佔開始前先交還 DAC；回到串流時再開。
+- Music 停止 10 分鐘後交還 DAC（`Playback/StreamRelease.swift`），按停止和暫停都一樣。這段期間使用者換了系統輸出、Music 結束，或改播本地檔案，就立刻交還。不在停止時馬上交還的理由（2027-01-01 實測，錄下送進 DAC 的樣本比對）：重開橋接要 2 秒多才鎖定相位，馬上重播同一首會少掉開頭 1.2 到 1.4 秒，橋接一直開著則是 0；換別首時 Music 自己要載入，兩種都是 0。
+- 橋接剛開好、歌又已經載入時（停止後重播同一首、從暫停接回），等相位鎖定才叫 Music 播，開頭不會少，但要等約 4 秒。
+- 歌與歌之間（自然換歌、下一首、換取樣率的暫停）一律不收橋接：`StreamRelease` 看的是這裡的播放狀態，不是 Music 有沒有停。
+- 保險：每 2 秒檢查一次，橋接沒開、系統輸出卻是 Bridge，連續兩次就改回使用者的裝置（`OutputRouting.rescueFromBridge`）。所以沒有橋接時手動選 Bridge 當系統輸出，幾秒後會被改回。
 - 實測：App 播〈大風吹〉，第 1 秒（Music 開頭）以外和本地 FLAC 逐樣本相同；下一首 48 kHz/24-bit 自動切換；串流 → 本地 → 串流交接都正常，0 underrun。
 - 訊號路徑的「末端」顯示橋接狀態；「混音」改檢查 Bridge 上的其他 App。
 

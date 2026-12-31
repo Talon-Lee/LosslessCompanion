@@ -180,16 +180,7 @@ final class AppModel: ObservableObject {
     private var musicTransport: AppleMusicTransport?
     private var engineTransport: EngineTransport?
     let streamBridge = StreamBridgeClient()
-    private var bridgeIdleTimer: Timer?
-    /// Music 停下來這麼久就交還 DAC，其他 App 才能直接使用
-    private static let bridgeIdleRelease: TimeInterval = 600
-    /// 按停止後 Music 還會再送幾秒聲音，等它停下才還原預設輸出，最多等這麼久
-    private static let windDownLimit: TimeInterval = 6
-    private var streamEndedAt = Date.distantPast
-    /// 暫停太久，已經交還 DAC
-    private var hasStreamIdled = false
-    /// 這裡播過串流，停下來時要把橋接一起收掉
-    private var needsStreamRelease = false
+    private var streamRelease = StreamRelease()
     private var strayUID: String?
     private var strayingSince: Date?
     /// 換裝置的過程不算
@@ -283,6 +274,7 @@ final class AppModel: ObservableObject {
         routing.isMusicOutputRunning = MusicAudioProcess.isOutputRunning
         routing.onUserChoice = { [streamBridge] _ in streamBridge.updateRestore() }
         routing.onHoldChanged = { [weak self] in self?.refreshStrayDevice() }
+        routing.onBridgeLeft = { [weak self] in self?.updateStreamOutput() }
         streamBridge.restoreUID = { [routing] in routing.userUID }
         routing.startListening()
         inbox.start()
@@ -301,9 +293,9 @@ final class AppModel: ObservableObject {
             matcher?.stopBridgeForExclusive()
             routing.releaseNow()
         }
-        musicTransport?.prepare = { [weak matcher, routing] start in
+        musicTransport?.prepare = { [weak matcher, routing] startsAtOnce, start in
             guard let matcher else { return start() }
-            matcher.ensureBridge { routing.prepareForStream(start) }
+            matcher.ensureBridge(waitsForLock: startsAtOnce) { routing.prepareForStream(start) }
         }
         matcher.holdMusic = { [weak self] done in
             guard let transport = self?.musicTransport else { return done() }
@@ -314,6 +306,7 @@ final class AppModel: ObservableObject {
             transport.resumeFromStart(completion: done)
         }
         matcher.onSwitchHold = { [weak self] active in self?.player.setRateSwitchHold(active) }
+        matcher.isStreamEnding = { [player] in player.isEndingStream }
         streamBridge.onStatus = { [weak self] status in self?.bridgeReported(status) }
         streamBridge.onEnded = { [weak self] reason in
             self?.bridgeProblem = reason
@@ -339,18 +332,7 @@ final class AppModel: ObservableObject {
         matcher.onPlaybackChanged = { [weak self, weak matcher] playing in
             if playing { self?.stallMonitor.musicStartedPlaying() }
             else { self?.stallMonitor.musicStoppedPlaying() }
-            self?.bridgeIdleTimer?.invalidate()
-            self?.bridgeIdleTimer = nil
             if playing { matcher?.ensureBridge() }
-            else {
-                self?.bridgeIdleTimer = Timer.scheduledTimer(withTimeInterval: Self.bridgeIdleRelease, repeats: false) { [weak self] _ in
-                    guard matcher?.isMusicPlaying == false else { return }
-                    self?.hasStreamIdled = true
-                    matcher?.stopBridge()
-                    self?.updateStreamOutput()
-                }
-            }
-            if playing { self?.hasStreamIdled = false }
             self?.updateStreamOutput()
             self?.updateStreamVolume()
             self?.updateSampling(isMusicPlaying: playing)
@@ -376,6 +358,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in
                 self?.updateStreamOutput()
                 self?.routing.settle()
+                self?.routing.rescueFromBridge()
                 self?.watchStream()
             }
             .store(in: &cancellables)
@@ -428,6 +411,14 @@ final class AppModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // 停止的時間要在當下記住：下面等到下一輪的時候，Music 的通知可能已經先到了
+        player.$status
+            .removeDuplicates()
+            .dropFirst()
+            .filter { $0 == .idle }
+            .sink { [weak self] _ in self?.streamRelease.ended(at: ProcessInfo.processInfo.systemUptime) }
+            .store(in: &cancellables)
+
         player.$status
             .removeDuplicates()
             .filter { $0 == .idle }
@@ -439,7 +430,6 @@ final class AppModel: ObservableObject {
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
-                if status == .idle { self?.streamEndedAt = Date() }
                 self?.updateStreamOutput()
                 self?.updateStreamVolume()
                 // 交還 DAC 給 Music 時輔助程序還沒退出，等它放手再看一次
@@ -1053,29 +1043,24 @@ final class AppModel: ObservableObject {
         StreamOutputSituation(playback: streamPlayback, bridge: rateMatcher?.bridgePhase ?? .off, selectedUID: routing.selectedUID)
     }
 
+    private var streamPlayer: StreamRelease.Player {
+        guard player.status != .idle else { return .idle }
+        guard player.activeRoute == .appleMusic else { return .local }
+        return player.status == .paused ? .paused : .playing
+    }
+
     private var streamPlayback: StreamOutputSituation.Playback {
-        guard player.activeRoute == .appleMusic else {
-            let isWindingDown = player.status == .idle && rateMatcher?.isMusicPlaying == true
-                && Date().timeIntervalSince(streamEndedAt) < Self.windDownLimit
-            return isWindingDown ? .paused : .stopped
-        }
-        guard player.status == .paused else { return .playing }
-        return hasStreamIdled ? .stopped : .paused
+        streamRelease.playback(streamPlayer, isMusicPlaying: rateMatcher?.isMusicPlaying == true, at: ProcessInfo.processInfo.systemUptime)
     }
 
     /// 播放串流時讓 Music 的聲音留在所選的 DAC，停下來就把系統輸出還給使用者
     private func updateStreamOutput() {
         guard AppRuntime.current.isLive else { return }
-        switch streamPlayback {
-        case .playing:
-            needsStreamRelease = true
-        case .stopped where needsStreamRelease:
-            needsStreamRelease = false
-            // Music 自己還在播的歌照樣走橋接
-            if rateMatcher?.isMusicPlaying != true { rateMatcher?.stopBridge() }
-        case .paused, .stopped:
-            break
-        }
+        let bridge = rateMatcher?.bridgePhase ?? .off
+        let situation = StreamRelease.Situation(player: streamPlayer, isMusicPlaying: rateMatcher?.isMusicPlaying == true, bridge: bridge,
+                                                isOutputTaken: routing.isBridgeLeft,
+                                                isMusicOpen: bridge != .running || MusicProcess.current != nil)
+        if streamRelease.update(situation, at: ProcessInfo.processInfo.systemUptime) { rateMatcher?.stopBridge() }
         routing.update()
         refreshStrayDevice()
     }
@@ -1352,6 +1337,7 @@ final class InertStreamTransport: StreamTransport {
 
     func play(_ reference: StreamReference, completion: @escaping (Error?) -> Void) { completion(nil) }
     func resume() {}
+    func cancelPendingPlay() {}
     func pauseIfPlaying(completion: @escaping () -> Void) { completion() }
     func seek(to seconds: TimeInterval) {}
     func setPositionPolling(_ enabled: Bool) {}

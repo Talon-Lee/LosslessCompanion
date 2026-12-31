@@ -11,16 +11,21 @@ import XCTest
 final class AppleMusicTransportTests: XCTestCase {
     private var scripts: [String]!
     private var waiting: [() -> Void]!
+    private var startsAtOnce: [Bool]!
     private var transport: AppleMusicTransport!
 
     override func setUp() {
         scripts = []
         waiting = []
+        startsAtOnce = []
         transport = AppleMusicTransport(send: { [unowned self] script, completion in
             self.scripts.append(script)
             completion(.success(NSAppleEventDescriptor.null()))
         })
-        transport.prepare = { [unowned self] start in self.waiting.append(start) }
+        transport.prepare = { [unowned self] startsAtOnce, start in
+            self.startsAtOnce.append(startsAtOnce)
+            self.waiting.append(start)
+        }
     }
 
     private func bridgeIsReady() {
@@ -39,6 +44,31 @@ final class AppleMusicTransportTests: XCTestCase {
         bridgeIsReady()
 
         XCTAssertEqual(scripts, [try MusicScripts.play(playlistID: "AA", trackID: "4E")])
+    }
+
+    /// 已經載入的歌一接到指令就出聲，橋接要先鎖定好；換別首時 Music 自己要載入，不用多等
+    func testOnlyALoadedSongWaitsForTheLock() {
+        play("4E")
+        XCTAssertEqual(startsAtOnce, [true], "還不知道 Music 載入了哪一首")
+        transport.playerChanged(["Player State": "Playing", "PersistentID": NSNumber(value: 0x4E)])
+        play("000000000000004E")
+        play("000000000000005F")
+        transport.resume()
+        XCTAssertEqual(startsAtOnce, [true, true, false, true])
+        transport.playerChanged(["Player State": "Stopped"])
+        play("000000000000004E")
+        XCTAssertEqual(startsAtOnce.last, false)
+    }
+
+    func testStopWhileTheBridgeOpensDropsThePlay() {
+        play("4E")
+        transport.cancelPendingPlay()
+        bridgeIsReady()
+        transport.resume()
+        transport.cancelPendingPlay()
+        bridgeIsReady()
+
+        XCTAssertEqual(scripts, [])
     }
 
     func testOnlyTheLastTrackChosenWhileTheBridgeOpensIsPlayed() throws {

@@ -277,10 +277,10 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 
 ### Which device streams play on
 
-Music only plays to the macOS system output. Once you choose a DAC in Settings › Playback and Output, the app therefore makes that DAC (or the Bridge, in Hog mode) the system output while it plays Apple Music. When you stop playback or quit, it switches back to the output you last chose yourself.
+Music only plays to the macOS system output. Once you choose a DAC in Settings › Playback and Output, the app therefore makes that DAC (or the Bridge, in Hog mode) the system output while it plays Apple Music. When you stop playback or quit, it switches back to the output you last chose yourself. In Hog mode it waits until Music has been stopped for 10 minutes, or until you change the output.
 
 - If you change the output in System Settings or Control Center during playback, the app remembers your new choice and moves the sound back to the DAC. If the output is taken away more than 3 times in 30 seconds, the app stops trying: the play bar shows the device that is really playing, with a warning, and the app tries again the next time you press play.
-- A change you make while paused is left alone until you resume. After 10 minutes of pause the output is switched back too.
+- A change you make while paused is left alone until you resume. In Hog mode, changing the output while paused or stopped also releases the DAC right away. After 10 minutes of pause the output is switched back too.
 - During playback, sound from other apps comes out of the same DAC.
 - If the DAC is not connected, or you chose to follow the system default, the app never changes the system output.
 
@@ -303,7 +303,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 - If you press play in Music itself, about the first 0.4 seconds go straight to the DAC before the bridge takes over. Songs started from the app do not have this problem.
 - While bridging, sounds from other apps are mixed into the Bridge too.
 - During local exclusive playback macOS may move the default output to the Bridge, so alert sounds are not heard during that time.
-- Stopping playback in the app releases the DAC at once. After a pause, or when you play in Music itself, the DAC is released once Music has been stopped for 10 minutes.
+- The app releases the DAC after Music has been stopped for 10 minutes. It does not do so at once because reopening the Bridge takes a few seconds before a song can start. To free the DAC sooner, change the system output, play a local file, turn off Hog mode or quit the app.
 
 ## Development
 

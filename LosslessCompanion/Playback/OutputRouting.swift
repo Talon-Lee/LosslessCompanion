@@ -150,6 +150,8 @@ final class OutputRouting {
     var onUserChoice: ((String?) -> Void)?
     /// 接管的狀態變了，主執行緒回呼
     var onHoldChanged: (() -> Void)?
+    /// 橋接開著，系統輸出卻被換到別台。主執行緒回呼
+    var onBridgeLeft: (() -> Void)?
 
     /// 主執行緒讀取
     var situation: () -> StreamOutputSituation = { StreamOutputSituation() }
@@ -184,6 +186,9 @@ final class OutputRouting {
     /// 剛由這裡設定、還沒收到通知的裝置
     private var expectedUID: String?
     private var unsettledUID: String?
+    private(set) var isBridgeLeft = false
+    /// 上次檢查時，輸出停在沒有人讀的 Bridge
+    private var isStranded = false
     private var record: Record?
     private var claimTimer: DispatchSourceTimer?
     private var listener: AudioObjectPropertyListenerBlock?
@@ -228,9 +233,11 @@ final class OutputRouting {
 
     func defaultDeviceChanged() {
         let uid = system.defaultUID()
-        let isBridgeChanging = situation().bridge == .changing
+        let bridge = situation().bridge
+        let isBridgeChanging = bridge == .changing
         lock.lock()
         let isRepeated = uid == lastSeenUID
+        let wasOnBridge = lastSeenUID == Self.bridgeUID
         lastSeenUID = uid
         let isOurs = uid != nil && uid == expectedUID
         if isOurs { expectedUID = nil }
@@ -241,11 +248,15 @@ final class OutputRouting {
         if isChanged { saveRecord() }
         lock.unlock()
 
+        if uid == Self.bridgeUID || bridge == .off { isBridgeLeft = false }
+        // 換回原本就記著的那一台也算，所以不能只看 isChanged
+        else if !isRepeated, wasOnBridge, !isMoved { isBridgeLeft = true }
         if isChanged {
             onUserChoice?(uid)
             onDeviceChanged?()
         }
         update()
+        if isBridgeLeft { onBridgeLeft?() }
     }
 
     /// 本地獨佔期間換的輸出當下分不出是誰換的。都放開之後還停在別台，就當成使用者選的，之後才不會改回舊的那台。
@@ -265,6 +276,20 @@ final class OutputRouting {
         lock.unlock()
         onUserChoice?(uid)
         onDeviceChanged?()
+    }
+
+    /// 最後一道保險：橋接沒開、系統輸出卻是 Bridge，所有聲音都會不見，不管怎麼發生的都改回來。
+    /// 定期呼叫，連續兩次才算，開關橋接途中不會誤判
+    func rescueFromBridge() {
+        let isUnread = situation().bridge == .off && !isExclusive() && system.defaultUID() == Self.bridgeUID
+        defer { isStranded = isUnread && !isStranded }
+        guard isUnread, isStranded else { return }
+        lock.withLock {
+            hold = OutputHold()
+            restore()
+            saveRecord()
+        }
+        onHoldChanged?()
     }
 
     // MARK: - 接管

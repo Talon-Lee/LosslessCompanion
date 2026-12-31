@@ -104,6 +104,14 @@ final class PlaybackCoordinator: ObservableObject {
     /// Music 確定停止了。位置留在這一首，按播放要請它從頭載入，不能只叫它接回
     private var isHalted = false
 
+    /// 按停止之後 Music 停下來的過程。暫停時它會先回報一次播放、再回報暫停，第一個不是使用者按的
+    private enum Ending { case none, waiting, settled }
+    private var ending = Ending.none
+    private var endingUntil = Date.distantPast
+    private var isMusicReportedPlaying = false
+    /// 停止時歌還在載入，當下的暫停沒有作用，它開始播時要再暫停一次
+    private var pausesLateStart = false
+
     /// 佇列剛播完的這幾秒內，Music 開始播別首就是它接上的自動播放
     private struct AutoplayWatch {
         let finishedTrackID: String?
@@ -133,6 +141,8 @@ final class PlaybackCoordinator: ObservableObject {
     private static let pauseLead: TimeInterval = 0.25
     /// 串流可能要緩衝幾秒才開始，自動播放接上的歌在這段時間內出現
     private static let autoplayWatchTime: TimeInterval = 8
+    /// 按停止後最多這麼久，Music 的動靜還算是停下來的過程
+    private static let endingTime: TimeInterval = 6
     /// 位置超過這裡才算 Music 真的開始播放
     private static let confirmedPosition: TimeInterval = 1
     /// Music 剛啟動時要載入資料庫，這段時間內的停止通知不算數
@@ -365,15 +375,24 @@ final class PlaybackCoordinator: ObservableObject {
     /// 暫停期間使用者按了暫停或停止，就不能擅自接回；Music 不是由這裡在播時照常接回
     var canResumeAfterRateSwitch: Bool {
         // 不跟隨自動播放時，佇列播完後才開始的歌不能被接回去播
-        if isBlockingAutoplay { return false }
+        if isBlockingAutoplay || isEndingStream { return false }
         guard holdWasOurs else { return !(isFollowingMusic && status == .paused && isPausedHere) }
         return musicActive && status != .paused && status != .idle
     }
+
+    /// 剛在這裡按了停止，Music 還沒自己再播別的
+    var isEndingStream: Bool { ending != .none && now() < endingUntil }
 
     func stop() {
         generation &+= 1
         cancelTimers()
         ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
+        stream.cancelPendingPlay()
+        if musicActive {
+            ending = isMusicReportedPlaying ? .waiting : .settled
+            endingUntil = now().addingTimeInterval(Self.endingTime)
+            pausesLateStart = !musicConfirmed && !isHalted && status != .paused
+        }
         if engineActive {
             engineActive = false
             local.stop {}
@@ -410,6 +429,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// position：Music 確實開始播之後才跳到這裡。只有串流用得到
     private func start(at index: Int, from position: TimeInterval? = nil) {
+        ending = .none
         let index = dropAutoplayItems(keeping: index)
         let source = currentSource(queue[index])
         if source != queue[index] { queue[index] = source }
@@ -472,6 +492,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
         ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
         musicActive = false
+        stream.cancelPendingPlay()
         stream.setPositionPolling(false)
         localRun = run
         engineOffset = run.lowerBound
@@ -764,7 +785,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func handleStream(_ event: StreamEvent) {
         noteReported(event.trackID)
-        if handleAutoplayWatch(event) { return }
+        if handleEnding(event) || handleAutoplayWatch(event) { return }
         guard now() >= ignoreMusicUntil, !isHoldingMusic else {
             if isFollowingMusic || (status == .idle && event.isPlaying) { armFollowCheck(after: event) }
             return
@@ -824,6 +845,28 @@ final class PlaybackCoordinator: ObservableObject {
                 armStopCheck()
             }
         }
+    }
+
+    /// 回傳 true 代表已經處理完
+    private func handleEnding(_ event: StreamEvent) -> Bool {
+        isMusicReportedPlaying = event.isPlaying
+        guard isEndingStream else {
+            ending = .none
+            return false
+        }
+        guard event.isPlaying else {
+            ending = .settled
+            return false
+        }
+        if pausesLateStart, event.trackID == nil || event.trackID == requestedTrackID {
+            pausesLateStart = false
+            ending = .waiting
+            stream.pauseIfPlaying {}
+            return true
+        }
+        // 已經停下來又開始播，就是使用者在 Music 按的
+        if ending == .settled { ending = .none }
+        return false
     }
 
     // MARK: - Checking a stop

@@ -255,12 +255,16 @@ final class MusicFormatWatcher: NSObject {
             self, selector: #selector(playerInfoChanged(_:)),
             name: Notification.Name("com.apple.Music.playerInfo"), object: nil, suspensionBehavior: .deliverImmediately
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(appTerminated(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil
+        )
         startLogStream()
     }
 
     func stop() {
         isStopping = true
         DistributedNotificationCenter.default().removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         logStream?.terminate()
         logStream = nil
     }
@@ -285,6 +289,14 @@ final class MusicFormatWatcher: NSObject {
             tracker.playerPaused()
             onPlaybackChanged?(false)
         }
+    }
+
+    /// 播放中被強制結束的 Music 來不及回報停止，不補上的話會一直以為它還在播，DAC 就不會交還
+    @objc private func appTerminated(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        guard app?.bundleIdentifier == MusicProcess.bundleID, tracker.isPlaying else { return }
+        tracker.playerStopped(at: Date())
+        onPlaybackChanged?(false)
     }
 
     private func deliver(_ format: StreamFormat?) {

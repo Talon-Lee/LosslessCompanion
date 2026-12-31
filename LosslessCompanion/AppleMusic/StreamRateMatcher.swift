@@ -39,6 +39,8 @@ final class StreamRateMatcher {
     private let bridgeQueue = DispatchQueue(label: "StreamRateMatcher.bridge", qos: .userInitiated)
     /// 本地獨佔要用 DAC 時暫停橋接，直到串流再次開始
     private let bridgeHeld = Atomic<Bool>(false)
+    /// 要關橋接時加一，還在等相位鎖定的就不等了，DAC 才能馬上交還
+    private let flowWait = Atomic<Int>(0)
     /// 排在 bridgeQueue 上還沒做完的開關，主執行緒讀寫
     private var pendingBridgeWork = 0
     private var isBridgeStopping = false
@@ -87,31 +89,49 @@ final class StreamRateMatcher {
     // MARK: - Hog bridge
 
     /// Music 開始輸出前先把橋接開好，Music 一開始就輸出到 Bridge。
-    /// 規格還不知道時先用上一首或 DAC 目前的取樣率，日誌出現後再調整
-    func ensureBridge(completion: (() -> Void)? = nil) {
+    /// 規格還不知道時先用上一首或 DAC 目前的取樣率，日誌出現後再調整。
+    /// waitsForLock：剛開好的橋接前兩秒多只送靜音。歌已經載入時 Music 一接到指令就出聲，要等鎖定才能播，
+    /// 否則會少掉一秒多；換別首時 Music 自己要載入，實測不會少
+    func ensureBridge(waitsForLock: Bool = false, completion: (() -> Void)? = nil) {
         bridgeHeld.store(false, ordering: .relaxed)
         guard usesBridge(), let bridge, !BitPerfectClient.isExclusive, let uid = deviceUID(),
               let device = AudioDeviceLookup.device(forUID: uid),
-              // 已經開好就不用動；正要關掉，或開在別台 DAC 上的不算
-              !bridge.isRunning || isBridgeStopping || bridge.activeDeviceUID != uid else {
-            completion?()
+              // 已經開好就不用動；正要關掉、開在別台 DAC 上，或停止時才認出規格而還沒換的不算
+              !bridge.isRunning || isBridgeStopping || bridge.activeDeviceUID != uid || completion != nil && isRateOutdated(on: device) else {
+            guard let completion else { return }
+            guard waitsForLock, usesBridge(), let bridge, bridge.isRunning, !bridge.isReady, !BitPerfectClient.isExclusive else { return completion() }
+            // 剛才為了上一首打開的橋接還沒鎖定
+            let token = flowWait.load(ordering: .relaxed)
+            bridgeQueue.async { [weak self] in
+                self?.waitForFlow(token)
+                DispatchQueue.main.async(execute: completion)
+            }
             return
         }
         let format = watcher.currentFormat
         let rate = DeviceRate.closestSupported(to: format?.sampleRate ?? DeviceRate.nominal(of: device), device: device)
             ?? DeviceRate.nominal(of: device)
-        configureBridge(uid: uid, rate: rate, bits: Self.gridBits(format), since: Date(), completion: completion)
+        configureBridge(uid: uid, rate: rate, bits: Self.gridBits(format), since: Date(), waitsForLock: waitsForLock, completion: completion)
+    }
+
+    /// Music 沒在播，橋接也沒在換，取樣率卻和最近認出的規格不同
+    private func isRateOutdated(on device: AudioDeviceID) -> Bool {
+        guard !watcher.isMusicPlaying, !switchGate.isBusy, pendingBridgeWork == 0, let format = watcher.currentFormat,
+              let configured = bridge?.configuredRate else { return false }
+        return DeviceRate.closestSupported(to: format.sampleRate, device: device).map { $0 != configured } ?? false
     }
 
     /// 本地獨佔開始前呼叫，返回時 DAC 已交還。會等排隊中的設定做完，避免它在交還後又把橋接開起來
     func stopBridgeForExclusive() {
         bridgeHeld.store(true, ordering: .relaxed)
+        flowWait.add(1, ordering: .relaxed)
         bridgeQueue.sync { bridge?.stop() }
     }
 
     /// 閒置或結束時交還 DAC。uid：預設輸出改交給這一台，而不是還給使用者
     func stopBridge(wait: Bool = false, handingDefaultTo uid: String? = nil) {
         guard let bridge else { return }
+        flowWait.add(1, ordering: .relaxed)
         if wait { return bridgeQueue.sync { bridge.stop() } }
         guard bridge.isRunning || pendingBridgeWork > 0 else { return }
         isBridgeStopping = true
@@ -188,7 +208,13 @@ final class StreamRateMatcher {
         timer.schedule(deadline: .now(), repeating: .milliseconds(5))
         timer.setEventHandler { [weak self, weak timer] in
             guard let self else { return }
-            if MusicAudioProcess.isOutputRunning() != false {
+            if self.isStreamEnding() {
+                timer?.cancel()
+                self.pendingSwitch = nil
+                self.switchGate.abandon()
+                self.bridge?.setMuted(false)
+            }
+            else if MusicAudioProcess.isOutputRunning() != false {
                 timer?.cancel()
                 self.pendingSwitch = nil
                 guard let current = self.switchGate.outputStarted() else { return }
@@ -209,13 +235,14 @@ final class StreamRateMatcher {
         onSwitchHold?(true)
         let reconfigure = { [weak self] in
             guard let self, let bridge = self.bridge else { return }
+            let token = self.flowWait.load(ordering: .relaxed)
             self.bridgeQueue.async {
                 var failure: Error?
                 var aborted = self.bridgeHeld.load(ordering: .relaxed) || BitPerfectClient.isExclusive
                 if !aborted {
                     do {
                         try bridge.configure(deviceUID: target.deviceUID, rate: target.rate, sourceBits: target.bits)
-                        _ = bridge.waitUntilFlowing(timeout: RateSwitchTiming.flowTimeout)
+                        self.waitForFlow(token)
                     }
                     catch { failure = error }
                     aborted = failure != nil || self.bridgeHeld.load(ordering: .relaxed) || BitPerfectClient.isExclusive
@@ -243,19 +270,24 @@ final class StreamRateMatcher {
         else { done() }
     }
 
+    /// 剛在這裡按了停止，Music 正要停下來。這時才認出的規格不用換：換取樣率要先暫停再接回 Music，會讓它又播起來
+    var isStreamEnding: () -> Bool = { false }
+
     /// 橋接切換期間 Music 被暫停，由 App 決定是否真的接回（使用者可能在這段時間按了暫停）
     var holdMusic: ((@escaping () -> Void) -> Void)?
     var releaseMusic: ((@escaping () -> Void) -> Void)?
     var onSwitchHold: ((Bool) -> Void)?
     private var switchGate = RateSwitchGate()
 
-    private func configureBridge(uid: String, rate: Double, bits: Int, since start: Date, completion: (() -> Void)? = nil) {
+    private func configureBridge(uid: String, rate: Double, bits: Int, since start: Date, waitsForLock: Bool = false,
+                                 completion: (() -> Void)? = nil) {
         guard let bridge else {
             completion?()
             return
         }
         pendingBridgeWork += 1
         isBridgeStopping = false
+        let token = flowWait.load(ordering: .relaxed)
         bridgeQueue.async { [weak self] in
             guard let self, !self.bridgeHeld.load(ordering: .relaxed), !BitPerfectClient.isExclusive else {
                 DispatchQueue.main.async {
@@ -269,6 +301,7 @@ final class StreamRateMatcher {
             do { try bridge.configure(deviceUID: uid, rate: rate, sourceBits: bits) }
             catch { failure = error }
             let elapsed = Date().timeIntervalSince(start)
+            if failure == nil, waitsForLock { self.waitForFlow(token) }
             DispatchQueue.main.async {
                 if failure == nil, wasRate != rate { self.onRateSwitched?(elapsed) }
                 if let failure { self.onBridgeFailed?(failure.localizedDescription) }
@@ -276,6 +309,11 @@ final class StreamRateMatcher {
                 completion?()
             }
         }
+    }
+
+    /// 在 bridgeQueue 上呼叫。token 是排進佇列時的 flowWait
+    private func waitForFlow(_ token: Int) {
+        _ = bridge?.waitUntilFlowing(timeout: RateSwitchTiming.flowTimeout) { self.flowWait.load(ordering: .relaxed) != token }
     }
 
     /// 橋接開不起來時通知 App，主執行緒回呼
@@ -286,6 +324,7 @@ final class StreamRateMatcher {
     }
 
     private func apply(_ format: StreamFormat) {
+        guard !isStreamEnding() else { return }
         pendingSwitch?.cancel()
         pendingSwitch = nil
         if usesBridge() {

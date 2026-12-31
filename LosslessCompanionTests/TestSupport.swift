@@ -102,6 +102,8 @@ final class FakeStream: StreamTransport {
         playCompletion = completion
     }
     func resume() { resumes += 1 }
+    var pendingPlayCancels = 0
+    func cancelPendingPlay() { pendingPlayCancels += 1 }
     func pauseIfPlaying(completion: @escaping () -> Void) {
         log("stream.pause")
         if completesPauseImmediately { completion() }
