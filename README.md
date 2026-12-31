@@ -251,7 +251,7 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 
 ### Apple Music (normal mode)
 
-The DAC's sample rate follows each song, and macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
+The DAC's sample rate follows each song. If the DAC is set to fewer bits than a lossless song has, the app switches it to a deeper format; it never lowers the bit depth, and it does not change the format back when you quit. macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
 
 ### Apple Music (Hog mode)
 

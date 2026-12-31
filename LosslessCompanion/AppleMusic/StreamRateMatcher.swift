@@ -2,7 +2,7 @@
 //  StreamRateMatcher.swift
 //  LosslessCompanion
 //
-//  串流走系統音訊，能做的只有讓 DAC 跟上 Music 輸出的取樣率。
+//  串流走系統音訊，能做的只有讓 DAC 跟上歌曲的取樣率，並補足位元深度（見 StreamFormatSwitch）。
 //  LosslessSwitcher 正在執行時完全不動作，避免兩個 App 同時切換同一台 DAC。
 //
 
@@ -15,11 +15,14 @@ final class StreamRateMatcher {
     private let watcher = MusicFormatWatcher()
     private let deviceUID: () -> String?
     private var pendingSwitch: DispatchSourceTimer?
-    private var rateWatch: DispatchSourceTimer?
+    private var formatSwitch: StreamFormatSwitch?
+    /// 換不了位元深度的裝置，重新接上會拿到新的 ID，到時再試一次
+    private var depthRefusingDevice: AudioDeviceID?
+    private var switchingDevice: AudioDeviceID?
+    private var switchWatch: DispatchSourceTimer?
 
     /// Music 遲遲沒有開始輸出時就放棄這次切換，下一次播放會重新判斷
     private static let outputStartTimeout: TimeInterval = 6
-    private static let rateChangeTimeout: TimeInterval = 3
     private static let losslessSwitcherBundleID = "com.vincent-neo.LosslessSwitcher"
 
     /// 主執行緒回呼
@@ -27,7 +30,7 @@ final class StreamRateMatcher {
     var onPlaybackChanged: ((Bool) -> Void)?
     var onSignal: ((MusicLogSignal) -> Void)?
     var onTrackChanged: ((String?) -> Void)?
-    /// DAC 換好取樣率花的時間
+    /// DAC 換好取樣率或位元深度花的時間
     var onRateSwitched: ((TimeInterval) -> Void)?
 
     /// Hog 模式：串流經由 Bridge 橋接到獨佔的 DAC，換歌時改的是橋接的取樣率與格點
@@ -60,6 +63,7 @@ final class StreamRateMatcher {
         switchGate.abandon()
         pendingSwitch?.cancel()
         pendingSwitch = nil
+        endSwitch()
         watcher.stop()
     }
 
@@ -246,11 +250,19 @@ final class StreamRateMatcher {
     private func apply(_ format: StreamFormat) {
         pendingSwitch?.cancel()
         pendingSwitch = nil
-        if usesBridge() { return applyBridge(format) }
+        if usesBridge() {
+            endSwitch()
+            return applyBridge(format)
+        }
         guard !Self.isLosslessSwitcherRunning, !BitPerfectClient.isExclusive,
               let uid = deviceUID(), let device = AudioDeviceLookup.device(forUID: uid),
-              let rate = DeviceRate.closestSupported(to: format.sampleRate, device: device),
-              DeviceRate.nominal(of: device) != rate else { return }
+              let rate = DeviceRate.closestSupported(to: format.sampleRate, device: device) else { return endSwitch() }
+        let next = StreamFormatSwitch(song: format, rate: rate, device: HALStreamOutput(device: device),
+                                      raisesDepth: device != depthRefusingDevice)
+        // 正在換成同樣的規格就讓它換完
+        if let formatSwitch, switchingDevice == device, formatSwitch.song == format, formatSwitch.rate == rate { return }
+        endSwitch()
+        guard next.isNeeded else { return }
 
         // 切換撞上 Music 正在啟動輸出時，Music 有機率卡死到重開為止，所以一定等它的輸出跑起來才切。
         // 此時歌曲才剛開始，Music 會等裝置就緒再繼續，開頭不會被切掉
@@ -263,8 +275,7 @@ final class StreamRateMatcher {
                 timer?.cancel()
                 self.pendingSwitch = nil
                 guard !BitPerfectClient.isExclusive, !Self.isLosslessSwitcherRunning else { return }
-                self.waitForRate(rate, device: device, since: Date())
-                DeviceRate.set(rate, device: device)
+                self.run(next, on: device)
             }
             else if Date() >= deadline {
                 timer?.cancel()
@@ -275,23 +286,33 @@ final class StreamRateMatcher {
         timer.resume()
     }
 
-    private func waitForRate(_ rate: Double, device: AudioDeviceID, since start: Date) {
+    private func run(_ formatSwitch: StreamFormatSwitch, on device: AudioDeviceID) {
+        let start = Date()
+        self.formatSwitch = formatSwitch
+        switchingDevice = device
+        formatSwitch.begin(at: start)
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: .milliseconds(5))
-        timer.setEventHandler { [weak self, weak timer] in
-            let elapsed = Date().timeIntervalSince(start)
-            if DeviceRate.nominal(of: device) == rate {
-                timer?.cancel()
-                self?.rateWatch = nil
-                self?.onRateSwitched?(elapsed)
-            }
-            else if elapsed >= Self.rateChangeTimeout {
-                timer?.cancel()
-                self?.rateWatch = nil
-            }
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            // 本地播放接手後 DAC 就不歸這裡管
+            guard !BitPerfectClient.isExclusive else { return self.endSwitch() }
+            let now = Date()
+            let state = formatSwitch.advance(at: now)
+            if state == .inProgress { return }
+            if formatSwitch.isDepthRefused { self.depthRefusingDevice = device }
+            self.endSwitch()
+            if state == .switched { self.onRateSwitched?(now.timeIntervalSince(start)) }
         }
-        rateWatch = timer
+        switchWatch = timer
         timer.resume()
+    }
+
+    private func endSwitch() {
+        switchWatch?.cancel()
+        switchWatch = nil
+        formatSwitch = nil
+        switchingDevice = nil
     }
 }
 
