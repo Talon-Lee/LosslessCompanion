@@ -3,6 +3,7 @@
 //  LosslessCompanion
 //
 //  找出一首歌的封面：先看檔案本身，再看資料夾裡的圖檔，最後向同一張專輯的其他檔案借。
+//  資料夾混放不同專輯時，圖檔只屬於其中一張，所以先向同一張專輯借。
 //  只讀中繼資料，不解碼音訊。
 //
 
@@ -16,7 +17,9 @@ enum TrackArtwork {
         let files = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: track.folder),
                                                                   includingPropertiesForKeys: nil,
                                                                   options: [.skipsHiddenFiles])) ?? []
-        return embedded(in: track.url) ?? folderImage(in: files) ?? borrowedPicture(for: track, files: files)
+        if let picture = embedded(in: track.url) { return picture }
+        guard let image = folderImage(in: files) else { return borrowedPicture(for: track, files: files) }
+        return hasOtherAlbums(than: track, files: files) ? borrowedPicture(for: track, files: files) ?? image : image
     }
 
     static func embedded(in url: URL) -> Data? {
@@ -38,13 +41,22 @@ enum TrackArtwork {
 
     /// 有些專輯只有部分檔案內嵌封面。專輯標籤要相同，資料夾混放不同專輯時才不會借錯
     private static func borrowedPicture(for track: LibraryTrack, files: [URL]) -> Data? {
-        let siblings = files
-            .filter { LibraryInspector.candidateExtensions.contains($0.pathExtension.lowercased()) && $0.path != track.path }
-            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        for file in siblings where TrackMetadata.tags(for: file).album == track.album {
+        for file in siblings(of: track, files: files) where TrackMetadata.tags(for: file).album == track.album {
             if let picture = embedded(in: file) { return picture }
         }
         return nil
+    }
+
+    private static func hasOtherAlbums(than track: LibraryTrack, files: [URL]) -> Bool {
+        siblings(of: track, files: files).contains { file in
+            let album = TrackMetadata.tags(for: file).album
+            return !album.isEmpty && album != track.album
+        }
+    }
+
+    private static func siblings(of track: LibraryTrack, files: [URL]) -> [URL] {
+        files.filter { LibraryInspector.candidateExtensions.contains($0.pathExtension.lowercased()) && $0.path != track.path }
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 }
 

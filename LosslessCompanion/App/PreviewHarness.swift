@@ -183,7 +183,7 @@ enum PreviewHarness {
         case "folder":
             // 隔離的假家目錄裡音樂庫根目錄不同，這裡直接取專輯的上一層
             if let index = Int(argument), model.albums.indices.contains(index) {
-                model.openFolderPlaylist(for: URL(fileURLWithPath: model.albums[index].id).deletingLastPathComponent().path)
+                model.openFolderPlaylist(for: URL(fileURLWithPath: model.albums[index].folder).deletingLastPathComponent().path)
             }
         case "organize", "merge", "export":
             guard let album = album(named: argument, in: model) else { break }

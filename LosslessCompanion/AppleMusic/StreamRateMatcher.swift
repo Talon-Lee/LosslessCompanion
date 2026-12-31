@@ -39,6 +39,16 @@ final class StreamRateMatcher {
     private let bridgeQueue = DispatchQueue(label: "StreamRateMatcher.bridge", qos: .userInitiated)
     /// 本地獨佔要用 DAC 時暫停橋接，直到串流再次開始
     private let bridgeHeld = Atomic<Bool>(false)
+    /// 排在 bridgeQueue 上還沒做完的開關，主執行緒讀寫
+    private var pendingBridgeWork = 0
+    private var isBridgeStopping = false
+
+    /// 主執行緒讀取
+    var bridgePhase: StreamOutputSituation.Bridge {
+        pendingBridgeWork > 0 ? .changing : bridge?.phase ?? .off
+    }
+    /// 橋接開好、關好或失敗之後，主執行緒回呼
+    var onBridgeSettled: (() -> Void)?
 
     var currentFormat: StreamFormat? { watcher.currentFormat }
     var currentTrackFormat: StreamFormat? { watcher.currentTrackFormat }
@@ -80,8 +90,10 @@ final class StreamRateMatcher {
     /// 規格還不知道時先用上一首或 DAC 目前的取樣率，日誌出現後再調整
     func ensureBridge(completion: (() -> Void)? = nil) {
         bridgeHeld.store(false, ordering: .relaxed)
-        guard usesBridge(), let bridge, !bridge.isRunning, !BitPerfectClient.isExclusive,
-              let uid = deviceUID(), let device = AudioDeviceLookup.device(forUID: uid) else {
+        guard usesBridge(), let bridge, !BitPerfectClient.isExclusive, let uid = deviceUID(),
+              let device = AudioDeviceLookup.device(forUID: uid),
+              // 已經開好就不用動；正要關掉，或開在別台 DAC 上的不算
+              !bridge.isRunning || isBridgeStopping || bridge.activeDeviceUID != uid else {
             completion?()
             return
         }
@@ -97,11 +109,31 @@ final class StreamRateMatcher {
         bridgeQueue.sync { bridge?.stop() }
     }
 
-    /// 閒置或結束時交還 DAC
-    func stopBridge(wait: Bool = false) {
+    /// 閒置或結束時交還 DAC。uid：預設輸出改交給這一台，而不是還給使用者
+    func stopBridge(wait: Bool = false, handingDefaultTo uid: String? = nil) {
         guard let bridge else { return }
-        if wait { bridgeQueue.sync { bridge.stop() } }
-        else { bridgeQueue.async { bridge.stop() } }
+        if wait { return bridgeQueue.sync { bridge.stop() } }
+        guard bridge.isRunning || pendingBridgeWork > 0 else { return }
+        isBridgeStopping = true
+        pendingBridgeWork += 1
+        bridgeQueue.async { [weak self] in
+            bridge.stop(handingDefaultTo: uid)
+            DispatchQueue.main.async {
+                self?.isBridgeStopping = false
+                self?.bridgeWorkDone()
+            }
+        }
+    }
+
+    /// 設定裡換了輸出裝置：播放中就把橋接與取樣率換過去，沒在播就先交還原本的 DAC
+    func outputDeviceChanged() {
+        if watcher.isMusicPlaying { reapply() }
+        else if let active = bridge?.activeDeviceUID, active != deviceUID() { stopBridge() }
+    }
+
+    private func bridgeWorkDone() {
+        pendingBridgeWork -= 1
+        onBridgeSettled?()
     }
 
     /// 有損或不知道位元深度時四捨五入到 24-bit，對 Float32 來說等於原樣
@@ -222,9 +254,14 @@ final class StreamRateMatcher {
             completion?()
             return
         }
+        pendingBridgeWork += 1
+        isBridgeStopping = false
         bridgeQueue.async { [weak self] in
             guard let self, !self.bridgeHeld.load(ordering: .relaxed), !BitPerfectClient.isExclusive else {
-                DispatchQueue.main.async { completion?() }
+                DispatchQueue.main.async {
+                    self?.bridgeWorkDone()
+                    completion?()
+                }
                 return
             }
             let wasRate = bridge.configuredRate
@@ -235,6 +272,7 @@ final class StreamRateMatcher {
             DispatchQueue.main.async {
                 if failure == nil, wasRate != rate { self.onRateSwitched?(elapsed) }
                 if let failure { self.onBridgeFailed?(failure.localizedDescription) }
+                self.bridgeWorkDone()
                 completion?()
             }
         }

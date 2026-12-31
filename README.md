@@ -98,7 +98,7 @@ Tick LosslessCompanion Bridge in the installer. You do not have to restart the M
 1. Open LosslessCompanion. When it asks for the microphone, click Allow: the app only reads the input side of the Bridge. It never uses a real microphone and saves no audio.
 2. Choose your DAC under Settings › Playback and Output › Exclusive Output Device, then check that Hog mode is on under Settings › Apple Music (it is on by default). While a stream plays, the text below Hog mode says "Bridging" and shows the sample rate.
 
-Installing the Bridge does not change your default output, and it never receives alert sounds. Hog mode makes it the default output only while bridging and switches back afterwards.
+Installing the Bridge does not change your default output, and it never receives alert sounds. Hog mode makes it the default output only while bridging and then switches back to the output you last chose yourself.
 
 **If it does not work**
 
@@ -275,6 +275,15 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 - Each playback session runs in a separate helper process, so the DAC is restored even if the app is force-quit.
 - After every track the output samples are checked against an MD5, and FLAC files are also checked against their embedded MD5.
 
+### Which device streams play on
+
+Music only plays to the macOS system output. Once you choose a DAC in Settings › Playback and Output, the app therefore makes that DAC (or the Bridge, in Hog mode) the system output while it plays Apple Music. When you stop playback or quit, it switches back to the output you last chose yourself.
+
+- If you change the output in System Settings or Control Center during playback, the app remembers your new choice and moves the sound back to the DAC. If the output is taken away more than 3 times in 30 seconds, the app stops trying: the play bar shows the device that is really playing, with a warning, and the app tries again the next time you press play.
+- A change you make while paused is left alone until you resume. After 10 minutes of pause the output is switched back too.
+- During playback, sound from other apps comes out of the same DAC.
+- If the DAC is not connected, or you chose to follow the system default, the app never changes the system output.
+
 ### Apple Music (normal mode)
 
 The DAC's sample rate follows each song. If the DAC is set to fewer bits than a lossless song has, the app switches it to a deeper format; it never lowers the bit depth, and it does not change the format back when you quit. If the DAC refuses, its format stays as it was and the play bar shows a warning. Raising the bit depth has only been tested with a simulated DAC so far, not yet with a real one. macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
@@ -294,7 +303,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 - If you press play in Music itself, about the first 0.4 seconds go straight to the DAC before the bridge takes over. Songs started from the app do not have this problem.
 - While bridging, sounds from other apps are mixed into the Bridge too.
 - During local exclusive playback macOS may move the default output to the Bridge, so alert sounds are not heard during that time.
-- The app releases the DAC after Music has been stopped for 10 minutes.
+- Stopping playback in the app releases the DAC at once. After a pause, or when you play in Music itself, the DAC is released once Music has been stopped for 10 minutes.
 
 ## Development
 

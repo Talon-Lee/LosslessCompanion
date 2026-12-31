@@ -18,7 +18,7 @@ import Synchronization
 // MARK: - Protocol
 
 private struct BridgeCommand: Codable {
-    enum Kind: String, Codable { case configure, stop, mute }
+    enum Kind: String, Codable { case configure, stop, mute, restore }
 
     let kind: Kind
     /// mute 專用：true 時 DAC 只送靜音（Music 的輸出照常收進緩衝），configure 換取樣率時自動解除
@@ -26,6 +26,8 @@ private struct BridgeCommand: Codable {
     var deviceUID: String?
     var sampleRate: Double?
     var sourceBits: Int?
+    /// 結束時預設輸出要改成哪一台：使用者自己最後選的那台，中途換了就用 restore 更新。填 Bridge 代表維持原狀
+    var restoreUID: String?
 }
 
 private struct BridgeEvent: Codable {
@@ -145,7 +147,8 @@ private final class StreamBridgeCore {
     private let dacStream: AudioStreamID
     private let originalDacRate: Double
     private let originalPhysical: AudioStreamBasicDescription
-    private let originalDefault: AudioDeviceID
+    /// 結束時預設輸出要改成的裝置
+    var restoreUID: String?
     private let ring = BridgeRing()
     private var procs = [(AudioDeviceID, AudioDeviceIOProcID)]()
     private var ownsHog = false
@@ -162,7 +165,7 @@ private final class StreamBridgeCore {
         return justLocked
     }
 
-    init(dacUID: String) throws {
+    init(dacUID: String, restoreUID: String?) throws {
         guard let bridge = AudioDeviceLookup.device(forUID: StreamBridgeConstants.bridgeUID) else { throw BridgeError("找不到 LosslessCompanion Bridge") }
         var follow = bridgeAddress(StreamBridgeConstants.clockFollow)
         guard AudioObjectHasProperty(bridge, &follow) else { throw BridgeError("Bridge 驅動版本太舊") }
@@ -174,9 +177,7 @@ private final class StreamBridgeCore {
         dacStream = stream
         originalDacRate = DeviceRate.nominal(of: dac)
         originalPhysical = physical
-        let current = getProperty(AudioObjectID(kAudioObjectSystemObject), bridgeAddress(kAudioHardwarePropertyDefaultOutputDevice), AudioDeviceID(0)) ?? 0
-        // 上次沒還原時預設輸出還停在 Bridge，結束時要改回 DAC
-        originalDefault = current == bridge || current == 0 ? dac : current
+        self.restoreUID = restoreUID
 
         guard hogOwner() == -1 else { throw BridgeError("輸出裝置正被其他程式獨佔") }
         guard setProperty(dac, bridgeAddress(kAudioDevicePropertyHogMode), getpid()) == noErr, hogOwner() == getpid() else {
@@ -237,13 +238,16 @@ private final class StreamBridgeCore {
                                   underruns: ring.underruns.load(ordering: .relaxed), gaps: ring.gaps.load(ordering: .relaxed))
     }
 
+    /// 拔掉再接上會拿到新的 ID，所以連 ID 一起比
+    var isDACGone: Bool { AudioDeviceLookup.device(forUID: dacUID) != dac }
+
     /// 依序停止、還原 DAC 的取樣率與格式、交還獨佔，最後才改回預設輸出：獨佔中的裝置不能設成預設
     func shutdown() {
         stopIO()
         #if DEBUG
         ring.writeCapture()
         #endif
-        if ownsHog {
+        if ownsHog, !isDACGone {
             _ = setRate(originalDacRate, on: dac)
             if changedFormat {
                 var restored = originalPhysical
@@ -255,12 +259,22 @@ private final class StreamBridgeCore {
             if hogOwner() == getpid() { setProperty(dac, bridgeAddress(kAudioDevicePropertyHogMode), getpid()) }
             ownsHog = false
         }
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        _ = waitFor {
-            if currentDefault() != originalDefault { setProperty(system, bridgeAddress(kAudioHardwarePropertyDefaultOutputDevice), originalDefault) }
-            return currentDefault() == originalDefault
-        }
+        restoreDefault()
         configuration = nil
+    }
+
+    /// 使用者選的裝置不在就用 DAC，再不然用內建喇叭，不能把預設輸出留在沒有人在讀的 Bridge
+    private func restoreDefault() {
+        guard restoreUID != StreamBridgeConstants.bridgeUID else { return }
+        let candidates = [restoreUID, dacUID].compactMap { $0 }
+        guard let target = candidates.lazy.compactMap(AudioDeviceLookup.device(forUID:)).first
+            ?? AudioDeviceLookup.fallbackOutputUID().flatMap(AudioDeviceLookup.device(forUID:)) else { return }
+        _ = waitFor {
+            if currentDefault() != target {
+                setProperty(AudioObjectID(kAudioObjectSystemObject), bridgeAddress(kAudioHardwarePropertyDefaultOutputDevice), target)
+            }
+            return currentDefault() == target
+        }
     }
 
     // MARK: IO
@@ -489,6 +503,7 @@ enum StreamBridgeHelper {
         let queue = DispatchQueue(label: "StreamBridge.helper")
         var core: StreamBridgeCore?
         var ticks = 0
+        var missingTicks = 0
 
         func finish() -> Never {
             core?.shutdown()
@@ -504,6 +519,12 @@ enum StreamBridgeHelper {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + tickInterval, repeating: tickInterval)
         timer.setEventHandler {
+            // DAC 拔掉後沒有人在讀 Bridge，聲音會憑空消失。連續兩次都找不到才算
+            missingTicks = core?.isDACGone == true ? missingTicks + 1 : 0
+            if missingTicks >= 2 {
+                send(BridgeEvent(kind: .failed, message: String(localized: "DAC 已中斷連線")))
+                finish()
+            }
             guard let status = core?.tick() else { return }
             if core?.consumeLocked() == true { send(BridgeEvent(kind: .flowing)) }
             ticks += 1
@@ -520,12 +541,15 @@ enum StreamBridgeHelper {
                 queue.async {
                     switch command.kind {
                     case .stop:
+                        if let restoreUID = command.restoreUID { core?.restoreUID = restoreUID }
                         finish()
+                    case .restore:
+                        core?.restoreUID = command.restoreUID
                     case .mute:
                         core?.setMuted(command.muted ?? false)
                     case .configure:
                         do {
-                            if core == nil { core = try StreamBridgeCore(dacUID: command.deviceUID ?? "") }
+                            if core == nil { core = try StreamBridgeCore(dacUID: command.deviceUID ?? "", restoreUID: command.restoreUID) }
                             try core?.configure(rate: command.sampleRate ?? 44100, sourceBits: command.sourceBits ?? 24)
                             send(BridgeEvent(kind: .configured, sampleRate: core?.configuration?.rate, sourceBits: core?.configuration?.bits))
                         }
@@ -582,15 +606,18 @@ final class StreamBridgeClient {
     }
 
     /// 上次橋接沒有正常結束時，預設輸出可能還停在 Bridge
-    static func recoverDefaultOutput(to uid: String?) {
+    private static func recoverDefaultOutput(to candidates: [String?]) {
         guard !isActive, AudioDeviceLookup.defaultOutputUID() == StreamBridgeConstants.bridgeUID,
-              let uid, let device = AudioDeviceLookup.device(forUID: uid) else { return }
-        setProperty(AudioObjectID(kAudioObjectSystemObject), bridgeAddress(kAudioHardwarePropertyDefaultOutputDevice), device)
+              let uid = candidates.compactMap({ $0 }).first(where: { AudioDeviceLookup.device(forUID: $0) != nil }) else { return }
+        AudioDeviceLookup.setDefaultOutput(uid: uid)
     }
 
     var onStatus: ((StreamBridgeStatus?) -> Void)?
     /// 輔助程序自己結束（失敗或意外）時通知 App，參數是原因
     var onEnded: ((String?) -> Void)?
+
+    /// 使用者自己選的系統輸出，橋接結束時還原成這一台。會在背景佇列呼叫
+    var restoreUID: () -> String? = { nil }
 
     private static let startTimeout: TimeInterval = 10
     private static let stopTimeout: TimeInterval = 4
@@ -619,6 +646,26 @@ final class StreamBridgeClient {
         lock.lock()
         defer { lock.unlock() }
         return process != nil
+    }
+
+    /// 正在獨佔哪一台 DAC，沒在執行時是 nil
+    var activeDeviceUID: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return process == nil ? nil : deviceUID
+    }
+
+    /// 開好了、也沒有要結束，預設輸出這時才該停在 Bridge
+    var phase: StreamOutputSituation.Bridge {
+        lock.lock()
+        defer { lock.unlock() }
+        guard process != nil else { return .off }
+        return configuration == nil || stopping || replyError != nil ? .changing : .running
+    }
+
+    /// 使用者在橋接途中換了系統輸出，結束時改還原成新的這一台
+    func updateRestore() {
+        if isRunning { send(BridgeCommand(kind: .restore, restoreUID: restoreUID())) }
     }
 
     /// 立即讓 DAC 只送靜音，不阻塞；下一次換取樣率的 configure 會自動解除
@@ -654,7 +701,8 @@ final class StreamBridgeClient {
         lock.lock()
         let otherDevice = process != nil && self.deviceUID != deviceUID
         lock.unlock()
-        if otherDevice { stop() }
+        // 換 DAC 時預設輸出留在 Bridge，Music 才不會中途跳到別的裝置
+        if otherDevice { stop(handingDefaultTo: StreamBridgeConstants.bridgeUID) }
 
         try launchIfNeeded(deviceUID: deviceUID)
         let reply = DispatchSemaphore(value: 0)
@@ -664,7 +712,7 @@ final class StreamBridgeClient {
         // 同取樣率的 configure 不會重新鎖定，維持原狀；換取樣率則要等下一次 flowing
         if self.configuration?.rate != rate { isFlowing = false }
         lock.unlock()
-        send(BridgeCommand(kind: .configure, deviceUID: deviceUID, sampleRate: rate, sourceBits: sourceBits))
+        send(BridgeCommand(kind: .configure, deviceUID: deviceUID, sampleRate: rate, sourceBits: sourceBits, restoreUID: restoreUID()))
         guard reply.wait(timeout: .now() + Self.startTimeout) == .success else {
             stop()
             throw BridgeError("橋接輔助程序沒有回應")
@@ -676,8 +724,8 @@ final class StreamBridgeClient {
         if let failure { throw BridgeError(failure) }
     }
 
-    /// 同步完成，返回時 DAC 已交還、預設輸出已改回
-    func stop() {
+    /// 同步完成，返回時 DAC 已交還、預設輸出已改回。uid：預設輸出改交給這一台，而不是還給使用者
+    func stop(handingDefaultTo uid: String? = nil) {
         lock.lock()
         guard let process else {
             lock.unlock()
@@ -688,7 +736,7 @@ final class StreamBridgeClient {
         exitSignal = exited
         lock.unlock()
 
-        send(BridgeCommand(kind: .stop))
+        send(BridgeCommand(kind: .stop, restoreUID: uid ?? restoreUID()))
         if exited.wait(timeout: .now() + Self.stopTimeout) == .timedOut {
             process.terminate()
             _ = exited.wait(timeout: .now() + Self.stopTimeout)
@@ -717,12 +765,14 @@ final class StreamBridgeClient {
 
         Self.activeFlag.store(true, ordering: .sequentiallyConsistent)
         stopping = false
+        replyError = nil
         pendingLine.removeAll()
         do {
             try helper.run()
         }
         catch {
             Self.activeFlag.store(false, ordering: .sequentiallyConsistent)
+            Self.recoverDefaultOutput(to: [restoreUID(), deviceUID])
             throw BridgeError("無法啟動橋接輔助程序：\(error.localizedDescription)")
         }
         process = helper
@@ -787,6 +837,7 @@ final class StreamBridgeClient {
         let signal = exitSignal
         let reply = replySignal
         let uid = deviceUID
+        deviceUID = nil
         exitSignal = nil
         replySignal = nil
         lock.unlock()
@@ -795,7 +846,7 @@ final class StreamBridgeClient {
         if !clean {
             // 輔助程序被殺掉時系統會收回獨佔，但格式與預設輸出要自己改回
             ExclusiveOutput.recoverStrandedDevices()
-            Self.recoverDefaultOutput(to: uid)
+            Self.recoverDefaultOutput(to: [restoreUID(), uid, AudioDeviceLookup.fallbackOutputUID()])
         }
         reply?.signal()
         signal?.signal()

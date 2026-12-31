@@ -48,7 +48,8 @@ struct CompanionApp: App {
         }
         .defaultSize(width: 1280, height: 860)
         .windowStyle(.hiddenTitleBar)
-        .windowBackgroundDragBehavior(.enabled)
+        // 打開的話，按住任何沒有控制項的地方都會拖動視窗，調音量時差一點就拖走了。可以拖的地方見 WindowDrag
+        .windowBackgroundDragBehavior(.disabled)
         .commands {
             SidebarCommands()
             PlayerCommands(player: model.player, navigation: model.navigation)

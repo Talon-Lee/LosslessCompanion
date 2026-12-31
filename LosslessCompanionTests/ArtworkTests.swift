@@ -293,6 +293,27 @@ final class EmbeddedArtworkTests: XCTestCase {
         let track = makeTrack(title: "A", album: "Another Album", path: plain.path)
         XCTAssertNil(TrackArtwork.data(for: track))
     }
+
+    /// 同一個資料夾放了兩張專輯，圖檔是其中一張的
+    func testEachAlbumOfASharedFolderKeepsItsOwnCover() throws {
+        func text(_ id: String, _ value: String) -> [UInt8] { frame(id, [3] + Array(value.utf8)) }
+        let busCover = picture, gardenCover = [UInt8](picture.reversed())
+        func add(_ title: String, album: String, artist: String, number: Int, cover: [UInt8]? = nil) throws -> LibraryTrack {
+            let frames = text("TIT2", title) + text("TPE1", artist) + text("TALB", album) + text("TRCK", "\(number)")
+                + (cover.map { frame("APIC", apic($0)) } ?? [])
+            return try LibraryInspector.inspect(url: write(wavFile(chunk("id3 ", [UInt8](tag(frames)))), "\(number).wav"))
+        }
+        _ = try write(Data(busCover), "cover.jpg")
+        let tracks = try [add("Neon", album: "Night Bus", artist: "Paper Lanterns", number: 1),
+                          add("Neon (Duet)", album: "Night Bus", artist: "Paper Lanterns x Glass Harbour", number: 2, cover: busCover),
+                          add("Moon", album: "Garden", artist: "Velvet Orbit", number: 3),
+                          add("Tide", album: "Garden", artist: "Velvet Orbit", number: 4, cover: gardenCover)]
+        let index = LibraryIndex.build(tracks: tracks, addedAt: [:], apple: [:])
+
+        XCTAssertEqual(index.albums.map(\.title), ["Garden", "Night Bus"])
+        XCTAssertEqual(index.albums.map(\.artist), ["Velvet Orbit", "Paper Lanterns"])
+        XCTAssertEqual(index.albums.map { TrackArtwork.data(for: $0.representative) }, [Data(gardenCover), Data(busCover)])
+    }
 }
 
 final class LibraryScanTests: XCTestCase {

@@ -827,10 +827,12 @@ private struct SettingsAnchor: ViewModifier {
     }
 }
 
-/// Debug 預覽用：LC_PREVIEW_SETTINGS_QUERY 預先填入設定搜尋，LC_PREVIEW_SETTINGS_REVEAL 捲到並標出某一項。正式版沒有作用
+/// Debug 預覽用：LC_PREVIEW_SETTINGS_QUERY 預先填入設定搜尋，LC_PREVIEW_SETTINGS_REVEAL 捲到並標出某一項，
+/// LC_PREVIEW_SETTINGS_ALLHISTORY 直接展開全部的整理紀錄。正式版沒有作用
 enum PreviewSettings {
     static var query: String { value("LC_PREVIEW_SETTINGS_QUERY") ?? "" }
     static var revealed: String? { value("LC_PREVIEW_SETTINGS_REVEAL") }
+    static var showsAllHistory: Bool { value("LC_PREVIEW_SETTINGS_ALLHISTORY") != nil }
     /// 截圖要在標記淡出前拍到
     static var keepsHighlight: Bool { revealed != nil }
 

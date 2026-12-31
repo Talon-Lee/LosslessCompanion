@@ -30,6 +30,8 @@ struct LibraryTrack: Codable, Hashable, Identifiable {
     var composer: String? = nil
     var year: Int? = nil
     var isCompilation: Bool? = nil
+    /// 檔案裡真的有專輯標籤，不是用資料夾名稱補的
+    var hasAlbumTag: Bool? = nil
     /// 舊索引沒有上面這些標籤，版本不同時只重讀標籤，不必重新檢查音訊
     var tagVersion: Int? = nil
 
@@ -54,6 +56,7 @@ struct LibraryTrack: Codable, Hashable, Identifiable {
         copy.composer = tags.composer.isEmpty ? nil : tags.composer
         copy.year = tags.year == 0 ? nil : tags.year
         copy.isCompilation = tags.isCompilation
+        copy.hasAlbumTag = tags.hasAlbumTag
         copy.tagVersion = TrackMetadata.version
         return copy
     }
@@ -123,10 +126,12 @@ struct TrackTags {
     var composer = ""
     var year = 0
     var isCompilation = false
+    /// 補空白之前就有專輯名稱
+    var hasAlbumTag = false
 }
 
 enum TrackMetadata {
-    static let version = 4
+    static let version = 5
 
     /// fillingGaps 為 false 時只回傳檔案裡真的有的標籤，不從檔名與資料夾推測
     static func tags(for url: URL, fillingGaps: Bool = true) -> TrackTags {
@@ -140,6 +145,7 @@ enum TrackMetadata {
             if let tag = AudioChunks.id3Tag(in: url) { apply(id3: ID3Tag.text(in: tag), to: &tags) }
             if fileExtension == "m4a", let mp4 = MP4Atoms.tags(in: url) { apply(mp4: mp4, to: &tags) }
         }
+        tags.hasAlbumTag = !tags.album.isEmpty
         if fillingGaps { fillGaps(in: &tags, from: url) }
         return tags
     }

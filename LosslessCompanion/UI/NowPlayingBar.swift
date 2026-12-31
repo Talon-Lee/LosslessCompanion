@@ -36,14 +36,11 @@ struct NowPlayingBar: View {
         .modifier(SignalGlide())
         // 兩端都是 28 點的圖示鍵，邊距一樣
         .padding(.leading, showsSidebar == nil ? 12 : 14)
-        .modifier(WindowButtonsInset(detail: detail))
         .padding(.trailing, 14)
         .frame(height: Self.height)
-        .background {
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(WindowDragGesture())
-        }
+        // 控制項與它們之間都不拖動視窗，只留最上面一條。側欄收起時，視窗按鈕那一塊空白也還可以拖
+        .holdsWindow(top: WindowDrag.stripHeight)
+        .modifier(WindowButtonsInset(detail: detail))
     }
 }
 
@@ -160,7 +157,7 @@ private struct SignalGlide: ViewModifier {
     func body(content: Content) -> some View {
         let item = player.currentItem
         content.animation(Motion.moving(Motion.swap),
-                          value: Key(route: item?.route, quality: model.signalQuality, device: model.outputDeviceName,
+                          value: Key(route: item?.route, quality: model.signalQuality, device: model.playingDeviceName,
                                      isWarning: model.isDeviceAttenuated || model.streamWarning != nil, isEmpty: item == nil))
     }
 }
@@ -500,7 +497,7 @@ struct SignalStatus: View {
                 } panel: {
                     SignalPathView()
                 }
-                .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(model.signalQuality)，\(model.outputDeviceName)")
+                .accessibilityValue("\(item.route == .local ? String(localized: "本地") : String(localized: "串流"))，\(model.signalQuality)，\(model.playingDeviceName)")
                 .barTip(verbatim: tip(for: item), radius: Self.radius)
                 Rectangle()
                     .fill(Theme.ink.opacity(0.14))
@@ -530,7 +527,7 @@ private struct SignalChip: View {
 
     var body: some View {
         if let item = player.currentItem {
-            SignalStatusLabel(route: item.route, quality: model.signalQuality, device: model.outputDeviceName,
+            SignalStatusLabel(route: item.route, quality: model.signalQuality, device: model.playingDeviceName,
                               attenuated: item.route == .local && model.isDeviceAttenuated,
                               streamWarning: item.route == .appleMusic ? model.streamWarning : nil)
                 .equatable()
@@ -951,7 +948,7 @@ struct SignalPathView: View {
                 step(2, String(localized: "解碼"), player.currentItem?.local.map { Format.codec(of: $0.url) } ?? "PCM")
                 step(3, String(localized: "輸出"), player.outputPath == .directInteger ? String(localized: "非混音整數格式，直接交給驅動程式") : String(localized: "32 位元浮點，由 HAL 轉為硬體格式"))
                 step(4, String(localized: "系統混音"), String(localized: "已略過"))
-                step(5, String(localized: "裝置"), model.outputDeviceName)
+                step(5, String(localized: "裝置"), model.playingDeviceName)
                 step(6, String(localized: "DAC 音量"), model.isDeviceAttenuated ? String(localized: "\(Format.deviceVolume(model.deviceVolume))，DAC 可能會縮放訊號") : Format.deviceVolume(model.deviceVolume))
             }
             else {

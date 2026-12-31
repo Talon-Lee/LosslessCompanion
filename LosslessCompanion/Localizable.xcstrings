@@ -238,6 +238,22 @@
         }
       }
     },
+    "%@，不是所選的 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, not the selected %2$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@，不是所選的 %2$@"
+          }
+        }
+      }
+    },
     "%lld / %lld 首有 Apple Music 資料": {
       "localizations": {
         "en": {
@@ -2609,6 +2625,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "This only changes how albums appear in the app. Files stay where they are, and you can undo the merge anytime."
+          }
+        }
+      }
+    },
+    "這個資料夾裡還有別張專輯，所以只合併 App 裡的顯示，檔案留在原位。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This folder also holds other albums, so only the view in the app is merged. The files stay where they are."
           }
         }
       }
@@ -6317,6 +6343,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "No Files Organized Yet"
+          }
+        }
+      }
+    },
+    "更多": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More"
+          }
+        }
+      }
+    },
+    "還有 %lld 筆": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld more"
           }
         }
       }

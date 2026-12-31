@@ -13,8 +13,38 @@ struct AlbumMerge: Codable, Equatable {
     /// 第一個資料夾是主專輯，順序就是播放順序
     var folders: [String]
     var title: String?
+    /// 合併時裡面有哪些歌。資料夾之後換放別的專輯，才不會也被併進來。舊的紀錄沒有
+    var contents: MergedContents? = nil
 
     var target: String { folders[0] }
+}
+
+/// 使用者合併的是哪些歌
+struct MergedContents: Codable, Equatable {
+    private(set) var album = AlbumIdentity()
+    /// 改過標籤之後名稱與歌手可能都不一樣，檔案還是同一個
+    private(set) var files = Set<String>()
+
+    init(tracks: [LibraryTrack]) {
+        album = AlbumIdentity(tracks: tracks)
+        files = Set(tracks.map(\.path))
+    }
+
+    /// 合併之後才放進資料夾，名稱與歌手又都無關的專輯
+    func isStray(_ tracks: [LibraryTrack]) -> Bool {
+        !tracks.contains { files.contains($0.path) } && AlbumIdentity(tracks: tracks).isUnrelated(to: album)
+    }
+
+    func union(_ other: Self) -> Self {
+        var result = self
+        result.album.formUnion(other.album)
+        result.files.formUnion(other.files)
+        return result
+    }
+
+    mutating func apply(_ moves: [FileMove]) {
+        for move in moves where files.contains(move.from) { files.insert(move.to) }
+    }
 }
 
 struct AlbumMerges: Codable, Equatable {
@@ -36,13 +66,45 @@ struct AlbumMerges: Codable, Equatable {
     }
 
     /// 來源本身已經是合併過的專輯時，它的資料夾全部併進來
-    mutating func merge(target: String, sources: [String], title: String?) {
+    mutating func merge(target: String, sources: [String], title: String?, contents: MergedContents? = nil) {
         var folders = merges[target]?.folders ?? [target]
+        var known = merges[target]?.contents
         for source in sources where source != target {
-            let group = merges.removeValue(forKey: source)?.folders ?? [source]
-            folders += group.filter { !folders.contains($0) }
+            let merged = merges.removeValue(forKey: source)
+            if let more = merged?.contents { known = known.map { $0.union(more) } ?? more }
+            folders += (merged?.folders ?? [source]).filter { !folders.contains($0) }
         }
-        merges[target] = AlbumMerge(folders: folders, title: title)
+        merges[target] = AlbumMerge(folders: folders, title: title, contents: contents.map { known?.union($0) ?? $0 })
+    }
+
+    /// 舊的紀錄沒有記下合併了哪些專輯，照現在的內容補上。
+    /// 檔案由本 App 搬走的資料夾，裡面現在的歌是後來才放的，不能算進去
+    mutating func learnContents(from albums: [String: AlbumGroup], history: [OrganizeRecord]) {
+        for (target, merge) in merges where merge.contents == nil {
+            guard let album = albums[target] else { continue }
+            let emptied = Self.emptiedFolders(of: merge, history: history)
+            let tracks = album.tracks.filter { !emptied.contains(LibraryBrowser.albumFolder(of: $0)) }
+            // 有資料夾還讀不到（硬碟沒接上）就等下次，不然會把那裡面的專輯當成不相干
+            let present = Set(tracks.map(LibraryBrowser.albumFolder))
+            guard merge.folders.map(AlbumGrouping.folder(ofID:)).allSatisfy({ emptied.contains($0) || present.contains($0) }) else { continue }
+            merges[target]?.contents = MergedContents(tracks: tracks)
+        }
+    }
+
+    mutating func apply(_ moves: [FileMove]) {
+        for target in merges.keys { merges[target]?.contents?.apply(moves) }
+    }
+
+    /// 以最近一次合併為準：之後又把同一個資料夾併進來而沒有搬檔案，就是要合併裡面現在的歌
+    private static func emptiedFolders(of merge: AlbumMerge, history: [OrganizeRecord]) -> Set<String> {
+        var emptied = Set<String>()
+        for record in history.sorted(by: { $0.date < $1.date }) where record.mergedAlbum == merge.target {
+            let sources = Set(record.moves.map { LibraryBrowser.albumFolder(ofPath: $0.from) })
+            for folder in record.mergedFolders ?? [] {
+                if sources.contains(folder) { emptied.insert(folder) } else { emptied.remove(folder) }
+            }
+        }
+        return emptied.subtracting([merge.target])
     }
 
     mutating func split(target: String) {
@@ -65,8 +127,16 @@ struct AlbumMergeLookup {
         owners[folder] ?? folder
     }
 
+    func contains(_ folder: String) -> Bool {
+        owners[folder] != nil
+    }
+
     func merge(for group: String) -> AlbumMerge? {
         merges[group]
+    }
+
+    func contents(of folder: String) -> MergedContents? {
+        merges[group(of: folder)]?.contents
     }
 }
 
@@ -84,8 +154,23 @@ final class AlbumMergeStore: ObservableObject {
         }
     }
 
-    func merge(target: String, sources: [String], title: String?) {
-        merges.merge(target: target, sources: sources, title: title)
+    func merge(target: String, sources: [String], title: String?, contents: MergedContents? = nil) {
+        merges.merge(target: target, sources: sources, title: title, contents: contents)
+    }
+
+    func learnContents(from albums: [String: AlbumGroup], history: [OrganizeRecord]) {
+        update { $0.learnContents(from: albums, history: history) }
+    }
+
+    func apply(_ moves: [FileMove]) {
+        update { $0.apply(moves) }
+    }
+
+    /// 沒有改變時不動，免得又重新整理一次
+    private func update(_ change: (inout AlbumMerges) -> Void) {
+        var changed = merges
+        change(&changed)
+        if changed != merges { merges = changed }
     }
 
     func split(target: String) {
@@ -114,12 +199,13 @@ enum AlbumMergePlanner {
         var moves = [FileMove]()
 
         for source in sources {
-            let folders = Dictionary(grouping: source.tracks, by: \.folder)
+            // 本來就在同一個資料夾裡的不用搬
+            let folders = Dictionary(grouping: source.tracks.filter { LibraryBrowser.albumFolder(of: $0) != target.folder }, by: \.folder)
             for name in folders.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
                 let tracks = folders[name] ?? []
                 let trackNames = tracks.map { FileNamer.identity($0.url.lastPathComponent) }
                 let trackNumbers = tracks.filter { $0.trackNumber > 0 }.map { [$0.discNumber, $0.trackNumber] }
-                var folder = URL(fileURLWithPath: target.id)
+                var folder = URL(fileURLWithPath: target.folder)
                 if trackNames.contains(where: names.contains) || trackNumbers.contains(where: numbers.contains) {
                     while exists(folder.appendingPathComponent("Disc \(disc)").path) { disc += 1 }
                     folder.appendPathComponent("Disc \(disc)")

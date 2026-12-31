@@ -18,6 +18,10 @@ struct AlbumGroup: Identifiable, Hashable {
     var year = 0
     var isCompilation = false
 
+    /// 同一個資料夾有好幾張專輯時，id 後面還接著專輯名稱，要路徑時用這個
+    var folder: String { AlbumGrouping.folder(ofID: id) }
+    /// 資料夾裡還有別張專輯
+    var sharesFolder: Bool { folder != id }
     var representative: LibraryTrack { tracks[0] }
     var totalDuration: TimeInterval { tracks.reduce(0) { $0 + $1.duration } }
     /// 由小到大，混合專輯會有好幾個
@@ -175,6 +179,8 @@ struct FormatFilter: Hashable {
 
 /// 介面需要的所有本地分類，在背景算好一次發布
 struct LibraryIndex {
+    /// 用完整的音樂庫算好的分組。只列出部分歌曲的頁面也用這一份，專輯的 ID 才會一致
+    var grouping = AlbumGrouping(tracks: [])
     var albums = [AlbumGroup]()
     /// 本地檔案所在的專輯，Apple Music 的歌曲用來跳到本地專輯
     var albumsByPath = [String: AlbumGroup]()
@@ -206,11 +212,17 @@ struct LibraryIndex {
                       decisions: MatchDecisions = MatchDecisions(), merges: AlbumMerges = AlbumMerges()) -> LibraryIndex {
         var index = LibraryIndex()
         let lookup = merges.lookup
-        index.albums = LibraryBrowser.albums(from: tracks, addedAt: addedAt, apple: apple, merges: lookup)
+        let grouping = AlbumGrouping(tracks: tracks, merges: lookup)
+        index.grouping = grouping
+        index.albums = LibraryBrowser.albums(from: tracks, addedAt: addedAt, apple: apple, grouping: grouping)
         for album in index.albums {
             for track in album.tracks { index.albumsByPath[track.path] = album }
             index.albumsByID[album.id] = album
             lookup.merge(for: album.id)?.folders.forEach { index.albumsByID[$0] = album }
+        }
+        // 資料夾被拆成好幾張專輯時，只知道資料夾的頁面看最大的那一張
+        for album in index.albums where album.folder != album.id && album.tracks.count > (index.albumsByID[album.folder]?.tracks.count ?? 0) {
+            index.albumsByID[album.folder] = album
         }
         index.artists = LibraryBrowser.artists(from: index.albums)
         index.artistsByName = Dictionary(index.artists.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
@@ -219,7 +231,7 @@ struct LibraryIndex {
         index.compilations = index.albums.filter(\.isCompilation)
         index.recent = Array(index.albums.sorted { $0.addedAt > $1.addedAt }.prefix(recentLimit))
         index.unmatchedTracks = tracks.filter { apple[$0.path] == nil && !decisions.localOnly.contains($0.path) }
-        index.unmatchedAlbums = LibraryBrowser.albums(from: index.unmatchedTracks, addedAt: addedAt, apple: apple, merges: lookup)
+        index.unmatchedAlbums = LibraryBrowser.albums(from: index.unmatchedTracks, addedAt: addedAt, apple: apple, grouping: grouping)
         index.unmatchedPaths = Set(index.unmatchedTracks.map(\.path))
         index.linkedTracks = tracks.filter { decisions.links[$0.path] != nil }
         index.localOnlyTracks = tracks.filter { decisions.localOnly.contains($0.path) }
@@ -235,16 +247,18 @@ enum LibraryBrowser {
     private static let compilationArtistCount = 4
     private static let compilationDisplayName = String(localized: "群星")
 
+    /// grouping 不給時，tracks 就是完整的音樂庫
     static func albums(from tracks: [LibraryTrack], addedAt: [String: Double], apple: [String: MusicPlaylistEntry] = [:],
-                       merges: AlbumMergeLookup = AlbumMergeLookup()) -> [AlbumGroup] {
-        var groups = [String: [(track: LibraryTrack, folder: String)]]()
+                       grouping: AlbumGrouping? = nil) -> [AlbumGroup] {
+        let grouping = grouping ?? AlbumGrouping(tracks: tracks)
+        var groups = [String: [(track: LibraryTrack, part: String)]]()
         for track in tracks {
-            let folder = albumFolder(of: track)
-            groups[merges.group(of: folder), default: []].append((track, folder))
+            let part = grouping.part(of: track)
+            groups[grouping.group(of: part), default: []].append((track, part))
         }
 
         return groups.map { group, members in
-            let merge = merges.merge(for: group)
+            let merge = grouping.merge(for: group)
             let ordered = ordered(members, merge: merge)
             let matched = ordered.compactMap { apple[$0.path] }
             let isCompilation = isCompilation(ordered, matched: matched)
@@ -324,12 +338,12 @@ enum LibraryBrowser {
     }
 
     /// 專輯跨資料夾時先依資料夾分開，碟號又相同的話，兩邊的第 1 軌才不會排在一起
-    private static func ordered(_ members: [(track: LibraryTrack, folder: String)], merge: AlbumMerge?) -> [LibraryTrack] {
+    private static func ordered(_ members: [(track: LibraryTrack, part: String)], merge: AlbumMerge?) -> [LibraryTrack] {
         let folders = Set(members.map { $0.track.folder })
         guard folders.count > 1 else { return members.map(\.track).sorted(by: playOrder) }
         let names = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let ranks = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($0.element, $0.offset) })
-        let decorated = members.map { (track: $0.track, merged: merge?.folders.firstIndex(of: $0.folder) ?? 0, folder: ranks[$0.track.folder] ?? 0) }
+        let decorated = members.map { (track: $0.track, merged: merge?.folders.firstIndex(of: $0.part) ?? 0, folder: ranks[$0.track.folder] ?? 0) }
         return decorated.sorted { lhs, rhs in
             if lhs.merged != rhs.merged { return lhs.merged < rhs.merged }
             if lhs.track.discNumber != rhs.track.discNumber { return lhs.track.discNumber < rhs.track.discNumber }
@@ -340,7 +354,11 @@ enum LibraryBrowser {
 
     /// 分碟放在子資料夾時仍算同一張專輯
     static func albumFolder(of track: LibraryTrack) -> String {
-        let folder = URL(fileURLWithPath: track.folder)
+        albumFolder(ofPath: track.path)
+    }
+
+    static func albumFolder(ofPath path: String) -> String {
+        let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
         let name = folder.lastPathComponent
         let isDisc = discFolderPattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
         return isDisc ? folder.deletingLastPathComponent().path : folder.path

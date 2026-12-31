@@ -68,7 +68,7 @@ enum ExportPlanner {
                 let files = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source), includingPropertiesForKeys: nil,
                                                                           options: .skipsHiddenFiles)) ?? []
                 for file in files.sorted(by: { $0.path < $1.path }) where sidecarExtensions.contains(file.pathExtension.lowercased()) {
-                    let relative = source.hasPrefix(album.id + "/") ? String(source.dropFirst(album.id.count + 1)) + "/" : ""
+                    let relative = source.hasPrefix(album.folder + "/") ? String(source.dropFirst(album.folder.count + 1)) + "/" : ""
                     let path = uniqueName(folder + "/" + relative + file.lastPathComponent, in: &names)
                     entries.append(ExportEntry(path: path, item: .file(file), size: fileSize(file)))
                 }
@@ -84,7 +84,7 @@ enum ExportPlanner {
 
     /// 專輯資料夾底下保留原本的子資料夾，合併來的其他資料夾放在自己的名稱底下
     private static func relativePath(of track: LibraryTrack, in album: AlbumGroup) -> String {
-        if track.path.hasPrefix(album.id + "/") { return String(track.path.dropFirst(album.id.count + 1)) }
+        if track.path.hasPrefix(album.folder + "/") { return String(track.path.dropFirst(album.folder.count + 1)) }
         return URL(fileURLWithPath: track.folder).lastPathComponent + "/" + track.url.lastPathComponent
     }
 

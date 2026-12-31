@@ -551,7 +551,7 @@ struct DestinationPage: View {
     private var page: some View {
         Group {
             switch destination {
-            case .album(let album): AlbumDetailView(album: model.index.albumsByID[album.id] ?? album)
+            case .album(let album): AlbumDetailView(album: model.index.albumsByID[album.id] ?? model.index.albumsByID[album.folder] ?? album)
             case .artist(let artist): ArtistDetailView(artist: model.index.artistsByName[artist.name] ?? artist)
             case .category(let category):
                 let category = current(category)

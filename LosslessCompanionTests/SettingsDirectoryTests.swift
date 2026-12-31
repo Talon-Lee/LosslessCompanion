@@ -94,3 +94,34 @@ final class SettingsDirectoryTests: XCTestCase {
         }
     }
 }
+
+final class OrganizeHistoryListTests: XCTestCase {
+    private func records(_ count: Int) -> [OrganizeRecord] {
+        (0..<count).map { OrganizeRecord(id: UUID(), date: Date(timeIntervalSince1970: Double($0) * 60), title: "Record \($0)", moves: [], tags: []) }
+    }
+
+    func testOnlyTheLatestSixShowAtFirst() {
+        let history = Array(records(30).reversed())
+
+        XCTAssertEqual(OrganizeHistoryList.visible(history, showsAll: false).map(\.title), (24...29).reversed().map { "Record \($0)" })
+        XCTAssertEqual(OrganizeHistoryList.visible(history, showsAll: true), history)
+    }
+
+    func testNothingIsHiddenUpToSix() {
+        for count in 0...6 {
+            let history = records(count)
+            XCTAssertEqual(OrganizeHistoryList.visible(history, showsAll: false), history)
+        }
+        XCTAssertEqual(OrganizeHistoryList.visible(records(7), showsAll: false).count, 6)
+    }
+
+    func testNewestRecordComesFirst() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let organizer = LibraryOrganizer(directory: directory)
+        records(9).forEach { organizer.finish($0) }
+
+        XCTAssertEqual(OrganizeHistoryList.visible(organizer.history, showsAll: false).first?.title, "Record 8")
+        XCTAssertEqual(LibraryOrganizer(directory: directory).history.map(\.title), organizer.history.map(\.title))
+    }
+}

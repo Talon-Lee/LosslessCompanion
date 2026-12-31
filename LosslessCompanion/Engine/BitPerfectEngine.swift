@@ -822,6 +822,28 @@ enum AudioDeviceLookup {
         }
         return status == noErr && device != kAudioObjectUnknown ? device : nil
     }
+
+    @discardableResult
+    static func setDefaultOutput(uid: String) -> Bool {
+        guard var device = device(forUID: uid) else { return false }
+        var address = propertyAddress(kAudioHardwarePropertyDefaultOutputDevice)
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+                                          UInt32(MemoryLayout<AudioDeviceID>.size), &device) == noErr
+    }
+
+    /// 原本的輸出不在了、預設輸出又停在 Bridge 時改用的裝置，內建喇叭優先
+    static func fallbackOutputUID() -> String? {
+        let devices = OutputDeviceInfo.all().filter { $0.uid != StreamBridgeConstants.bridgeUID }
+        let builtIn = devices.first { info in
+            var address = propertyAddress(kAudioDevicePropertyTransportType)
+            var transport: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            guard let device = device(forUID: info.uid),
+                  AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
+            return transport == kAudioDeviceTransportTypeBuiltIn
+        }
+        return (builtIn ?? devices.first)?.uid
+    }
 }
 
 private func propertyAddress(_ selector: AudioObjectPropertySelector,

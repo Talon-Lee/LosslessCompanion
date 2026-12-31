@@ -60,6 +60,8 @@ struct PlayerPage: View {
                             .contextMenu { NowPlayingMenu() }
                         info(for: item)
                             .frame(width: Self.infoWidth, alignment: .leading)
+                            // 空白的地方可以拖動視窗，控制項旁邊不行
+                            .holdsWindow(margin: WindowDrag.controlMargin)
                     }
                 }
             }
@@ -79,6 +81,7 @@ struct PlayerPage: View {
             .accessibilityLabel("關閉播放視窗")
             .barTip("回到音樂庫", shortcut: "Esc", resting: 0.08)
             .padding(22)
+            .holdsWindow(top: WindowDrag.stripHeight)
         }
         .environment(\.liftedStyle, tint.map { LiftedStyle.over($0, opacity: scheme == .dark ? 0.42 : 0.34, isDark: scheme == .dark) })
         .task(id: player.currentItem.map { ArtworkRequest(source: $0.artworkSource, generation: artwork.generation) }) {

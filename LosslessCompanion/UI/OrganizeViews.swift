@@ -40,7 +40,7 @@ struct AlbumFileActions: View {
             Button("取消合併") { model.albumMerges.split(target: album.id) }
         }
         Button("輸出打包…") { navigation.exportRequest = ExportSheetRequest(title: album.title, albums: [album]) }
-        FolderPlaylistMenu(folder: album.id)
+        FolderPlaylistMenu(folder: album.folder)
     }
 }
 
@@ -380,7 +380,7 @@ struct AlbumMergeSheet: View {
         let tokens = SearchText.tokens(of: query)
         guard !tokens.isEmpty else { return Array(all.prefix(Self.rowLimit)) }
         return Array(all.filter { album in
-            let key = SearchText.normalize(album.title + "\n" + album.artist + "\n" + album.id)
+            let key = SearchText.normalize(album.title + "\n" + album.artist + "\n" + album.folder)
             return tokens.allSatisfy(key.contains)
         }.prefix(Self.rowLimit))
     }
@@ -396,7 +396,7 @@ struct AlbumMergeSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                SheetHeader(title: String(localized: "合併專輯"), subtitle: request.album.id)
+                SheetHeader(title: String(localized: "合併專輯"), subtitle: request.album.folder)
                 LabeledContent("合併後的名稱") {
                     TextField("專輯名稱", text: $title)
                         .textFieldStyle(.roundedBorder)
@@ -433,7 +433,7 @@ struct AlbumMergeSheet: View {
                     Text(album.title)
                         .font(.system(size: 13))
                         .lineLimit(1)
-                    Text("\(album.artist)，\(album.tracks.count) 首，\(URL(fileURLWithPath: album.id).lastPathComponent)")
+                    Text("\(album.artist)，\(album.tracks.count) 首，\(URL(fileURLWithPath: album.folder).lastPathComponent)")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1)
@@ -460,7 +460,10 @@ struct AlbumMergeSheet: View {
             Toggle("同時把檔案搬到這張專輯的資料夾", isOn: $movesFiles)
                 .toggleStyle(DrawnCheckboxStyle())
                 .font(.system(size: 13))
-            Text(movesFiles ? "音軌或檔名重複時會放進 Disc 2 這類子資料夾，封面圖留在原處，不會刪除任何檔案。"
+                // 搬進去的檔案會和資料夾裡的其他專輯混在一起
+                .disabled(request.album.sharesFolder)
+            Text(request.album.sharesFolder ? "這個資料夾裡還有別張專輯，所以只合併 App 裡的顯示，檔案留在原位。"
+                 : movesFiles ? "音軌或檔名重複時會放進 Disc 2 這類子資料夾，封面圖留在原處，不會刪除任何檔案。"
                             : "只改變 App 裡的顯示，檔案留在原位，隨時可以取消合併。")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondaryInk)
@@ -687,13 +690,26 @@ struct OrganizeBanner: View {
     }
 }
 
+/// 整理紀錄先列最近的幾筆。紀錄最多保留 30 筆，所以按一次「更多」就全部列出來
+enum OrganizeHistoryList {
+    static let recentCount = 6
+
+    static func visible(_ history: [OrganizeRecord], showsAll: Bool) -> [OrganizeRecord] {
+        showsAll ? history : Array(history.prefix(recentCount))
+    }
+}
+
 /// 設定頁的整理紀錄，提示關掉之後還能從這裡復原
 struct OrganizeHistorySection: View {
     @EnvironmentObject private var organizer: LibraryOrganizer
     @EnvironmentObject private var model: AppModel
     @State private var errorMessage: String?
+    /// 離開這個分類再回來時又從最近的幾筆開始
+    @State private var showsAll = PreviewSettings.showsAllHistory
 
     var body: some View {
+        let records = OrganizeHistoryList.visible(organizer.history, showsAll: showsAll)
+        let hiddenCount = organizer.history.count - records.count
         Section(SettingsItem.organizeHistory.title) {
             if organizer.history.isEmpty {
                 Text("還沒有整理過檔案")
@@ -701,7 +717,7 @@ struct OrganizeHistorySection: View {
                     .foregroundStyle(Theme.secondaryInk)
                     .settingsAnchor(.organizeHistory)
             }
-            ForEach(organizer.history) { record in
+            ForEach(records) { record in
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(record.title)
@@ -717,6 +733,17 @@ struct OrganizeHistorySection: View {
                 }
                 // 搜尋「檔案整理紀錄」時捲到第一筆
                 .settingsAnchor(record.id == organizer.history.first?.id ? SettingsItem.organizeHistory.rawValue : "organize.\(record.id)")
+            }
+            if hiddenCount > 0 {
+                ControlRow {
+                    Button("更多") {
+                        withAnimation(Motion.unlessKeyboard(Motion.reveal).flatMap(Motion.moving)) { showsAll = true }
+                    }
+                } trailing: {
+                    Text("還有 \(hiddenCount) 筆")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryInk)
+                }
             }
             if let errorMessage {
                 Text(errorMessage)

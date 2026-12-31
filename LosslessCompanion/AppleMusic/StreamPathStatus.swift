@@ -72,6 +72,8 @@ struct StreamPathStatus: Equatable {
     var soundEnhancer: Bool?
     var overloads = 0
     var switchTime: TimeInterval?
+    /// 聲音沒有從所選的 DAC 出來時，原本該用的那一台
+    var missedDevice: String?
 
     /// 路徑本身的檢查。其他 App 的混音、樣本與末端不顯示：串流本來就改不了系統混音，本地播放也不會經過
     func pathRows(deviceName: String) -> [StreamCheckRow] {
@@ -80,7 +82,12 @@ struct StreamPathStatus: Equatable {
 
     /// 第一個有問題的項目，給播放列的警告用
     func firstProblem(deviceName: String, sampling: StreamSamplingState) -> String? {
-        pathRows(deviceName: deviceName).first { $0.state == .warning }.map { "\($0.title)：\($0.value)" }
+        // 聲音跑到別台時，其他項目說的都是那一台，先講這件事
+        if missedDevice != nil {
+            let row = outputRow(deviceName: deviceName)
+            return "\(row.title)：\(row.value)"
+        }
+        return pathRows(deviceName: deviceName).first { $0.state == .warning }.map { "\($0.title)：\($0.value)" }
     }
 
     func verdict(deviceName: String, sampling: StreamSamplingState) -> StreamVerdict {
@@ -140,6 +147,9 @@ struct StreamPathStatus: Equatable {
 
     private func outputRow(deviceName: String) -> StreamCheckRow {
         let title = String(localized: "裝置")
+        if let missedDevice {
+            return StreamCheckRow(title: title, value: String(localized: "\(deviceName)，不是所選的 \(missedDevice)"), state: .warning)
+        }
         if music?.isAirPlay == true { return StreamCheckRow(title: title, value: "AirPlay", state: .warning) }
         guard let device else { return StreamCheckRow(title: title, value: deviceName, state: .unknown) }
         return StreamCheckRow(title: title, value: "\(deviceName) · \(device.transport)", state: device.isPhysical ? .ok : .warning)

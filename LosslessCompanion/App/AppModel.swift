@@ -115,6 +115,8 @@ final class AppModel: ObservableObject {
     /// Music 裡的喜好歌曲，串流沒有本地檔案時用這個判斷
     @Published private(set) var favoriteTrackIDs = Set<String>()
     @Published private(set) var outputDeviceName = ""
+    /// Music 的聲音沒有從所選的 DAC 出來時，實際出聲的裝置
+    @Published private(set) var strayDeviceName: String?
     /// 輸出裝置自己的音量；沒有音量控制的裝置是 nil
     @Published private(set) var deviceVolume: Float?
     @Published private(set) var isMusicStalled = false
@@ -181,6 +183,17 @@ final class AppModel: ObservableObject {
     private var bridgeIdleTimer: Timer?
     /// Music 停下來這麼久就交還 DAC，其他 App 才能直接使用
     private static let bridgeIdleRelease: TimeInterval = 600
+    /// 按停止後 Music 還會再送幾秒聲音，等它停下才還原預設輸出，最多等這麼久
+    private static let windDownLimit: TimeInterval = 6
+    private var streamEndedAt = Date.distantPast
+    /// 暫停太久，已經交還 DAC
+    private var hasStreamIdled = false
+    /// 這裡播過串流，停下來時要把橋接一起收掉
+    private var needsStreamRelease = false
+    private var strayUID: String?
+    private var strayingSince: Date?
+    /// 換裝置的過程不算
+    private static let strayTolerance: TimeInterval = 1.5
     private var streamTrackID: String?
     private var soundCheckSignal: Bool?
     private var lossyStart = LossyStartTracker()
@@ -196,7 +209,7 @@ final class AppModel: ObservableObject {
         library = LocalLibrary()
         playlists = PlaylistStore()
 
-        let routing = OutputRouting(settings: settings)
+        let routing = OutputRouting { [settings] in settings.deviceUID }
         self.routing = routing
         let volumeHold = StreamVolumeHold()
         self.volumeHold = volumeHold
@@ -257,7 +270,8 @@ final class AppModel: ObservableObject {
 
     private func startLiveServices(deviceUID: @escaping () -> String?) {
         ExclusiveOutput.recoverStrandedDevices()
-        StreamBridgeClient.recoverDefaultOutput(to: deviceUID())
+        routing.recover(fallback: settings.deviceUID)
+        refreshOutputDevice()
         library.updateCapabilities(deviceUID().flatMap(ExclusiveOutput.capabilities(deviceUID:)))
         routing.onDeviceChanged = { [weak self] in
             self?.library.updateCapabilities(deviceUID().flatMap(ExclusiveOutput.capabilities(deviceUID:)))
@@ -265,6 +279,11 @@ final class AppModel: ObservableObject {
             self?.refreshOutputDevice()
             self?.updateStreamVolume()
         }
+        routing.situation = { [weak self] in self?.streamSituation ?? StreamOutputSituation() }
+        routing.isMusicOutputRunning = MusicAudioProcess.isOutputRunning
+        routing.onUserChoice = { [streamBridge] _ in streamBridge.updateRestore() }
+        routing.onHoldChanged = { [weak self] in self?.refreshStrayDevice() }
+        streamBridge.restoreUID = { [routing] in routing.userUID }
         routing.startListening()
         inbox.start()
         library.refreshIfStale()
@@ -277,10 +296,14 @@ final class AppModel: ObservableObject {
             settings.usesHogBridge && StreamBridgeClient.isInstalled && StreamBridgeClient.hasMicrophoneAccess
         }
         matcher.onBridgeFailed = { [weak self] reason in self?.bridgeProblem = reason }
-        engineTransport?.beforeExclusive = { [weak matcher] in matcher?.stopBridgeForExclusive() }
-        musicTransport?.prepare = { [weak matcher] start in
+        matcher.onBridgeSettled = { [weak self] in self?.updateStreamOutput() }
+        engineTransport?.beforeExclusive = { [weak matcher, routing] in
+            matcher?.stopBridgeForExclusive()
+            routing.releaseNow()
+        }
+        musicTransport?.prepare = { [weak matcher, routing] start in
             guard let matcher else { return start() }
-            matcher.ensureBridge(completion: start)
+            matcher.ensureBridge { routing.prepareForStream(start) }
         }
         matcher.holdMusic = { [weak self] done in
             guard let transport = self?.musicTransport else { return done() }
@@ -292,13 +315,17 @@ final class AppModel: ObservableObject {
         }
         matcher.onSwitchHold = { [weak self] active in self?.player.setRateSwitchHold(active) }
         streamBridge.onStatus = { [weak self] status in self?.bridgeReported(status) }
-        streamBridge.onEnded = { [weak self] reason in self?.bridgeProblem = reason }
+        streamBridge.onEnded = { [weak self] reason in
+            self?.bridgeProblem = reason
+            self?.updateStreamOutput()
+        }
         settings.$usesHogBridge
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak matcher] enabled in
                 if enabled { self?.requestBridgeAccess() }
-                else { matcher?.stopBridge() }
+                // 播到一半關掉時直接交給 DAC，聲音不會先跑到別的裝置
+                else { matcher?.stopBridge(handingDefaultTo: self?.streamPlayback == .playing ? self?.routing.selectedUID : nil) }
             }
             .store(in: &cancellables)
         requestBridgeAccess()
@@ -316,11 +343,15 @@ final class AppModel: ObservableObject {
             self?.bridgeIdleTimer = nil
             if playing { matcher?.ensureBridge() }
             else {
-                self?.bridgeIdleTimer = Timer.scheduledTimer(withTimeInterval: Self.bridgeIdleRelease, repeats: false) { _ in
+                self?.bridgeIdleTimer = Timer.scheduledTimer(withTimeInterval: Self.bridgeIdleRelease, repeats: false) { [weak self] _ in
                     guard matcher?.isMusicPlaying == false else { return }
+                    self?.hasStreamIdled = true
                     matcher?.stopBridge()
+                    self?.updateStreamOutput()
                 }
             }
+            if playing { self?.hasStreamIdled = false }
+            self?.updateStreamOutput()
             self?.updateStreamVolume()
             self?.updateSampling(isMusicPlaying: playing)
         }
@@ -342,7 +373,11 @@ final class AppModel: ObservableObject {
         sampleMonitor.onState = { [weak self] state in self?.streamSampling = state }
         Timer.publish(every: Self.streamWatchInterval, on: .main, in: .common)
             .autoconnect()
-            .sink { [weak self] _ in self?.watchStream() }
+            .sink { [weak self] _ in
+                self?.updateStreamOutput()
+                self?.routing.settle()
+                self?.watchStream()
+            }
             .store(in: &cancellables)
         // @Published 在新值寫入前就發出，延到下一輪才讀得到新設定
         settings.$verifiesStreamSamples
@@ -385,7 +420,12 @@ final class AppModel: ObservableObject {
         settings.$deviceUID
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshOutputDevice() }
+            .sink { [weak self] _ in
+                self?.refreshOutputDevice()
+                self?.rateMatcher?.outputDeviceChanged()
+                self?.updateStreamOutput()
+                self?.updateStreamVolume()
+            }
             .store(in: &cancellables)
 
         player.$status
@@ -399,6 +439,8 @@ final class AppModel: ObservableObject {
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
+                if status == .idle { self?.streamEndedAt = Date() }
+                self?.updateStreamOutput()
                 self?.updateStreamVolume()
                 // 交還 DAC 給 Music 時輔助程序還沒退出，等它放手再看一次
                 if status == .idle {
@@ -870,6 +912,7 @@ final class AppModel: ObservableObject {
         rateMatcher?.stopBridge(wait: true)
         player.stopForTermination()
         volumeHold.release()
+        routing.releaseNow()
     }
 
     /// 等這個程序結束、DAC 交還後才開新的，兩邊才不會同時搶輸出
@@ -972,7 +1015,8 @@ final class AppModel: ObservableObject {
         request.mergedAlbum = target.id
         request.mergedFolders = sources.flatMap { albumMerges.merges.merge(containing: $0.id)?.folders ?? [$0.id] }
         if movesFiles { request.moves = AlbumMergePlanner.moves(into: target, from: sources) }
-        albumMerges.merge(target: target.id, sources: sources.map(\.id), title: title)
+        albumMerges.merge(target: target.id, sources: sources.map(\.id), title: title,
+                          contents: MergedContents(tracks: target.tracks + sources.flatMap(\.tracks)))
         organize(request, progress: progress) { [weak self] result in
             if case .failure = result { self?.albumMerges.remove(folders: request.mergedFolders ?? [], from: target.id) }
             completion(result)
@@ -991,6 +1035,7 @@ final class AppModel: ObservableObject {
     private func applyMoves(_ moves: [FileMove]) {
         guard !moves.isEmpty else { return }
         library.applyMoves(moves)
+        albumMerges.apply(moves)
         review.apply(moves)
         playCounts.apply(moves)
     }
@@ -1002,14 +1047,65 @@ final class AppModel: ObservableObject {
         refreshDeviceVolume()
     }
 
+    // MARK: - 串流的輸出
+
+    private var streamSituation: StreamOutputSituation {
+        StreamOutputSituation(playback: streamPlayback, bridge: rateMatcher?.bridgePhase ?? .off, selectedUID: routing.selectedUID)
+    }
+
+    private var streamPlayback: StreamOutputSituation.Playback {
+        guard player.activeRoute == .appleMusic else {
+            let isWindingDown = player.status == .idle && rateMatcher?.isMusicPlaying == true
+                && Date().timeIntervalSince(streamEndedAt) < Self.windDownLimit
+            return isWindingDown ? .paused : .stopped
+        }
+        guard player.status == .paused else { return .playing }
+        return hasStreamIdled ? .stopped : .paused
+    }
+
+    /// 播放串流時讓 Music 的聲音留在所選的 DAC，停下來就把系統輸出還給使用者
+    private func updateStreamOutput() {
+        guard AppRuntime.current.isLive else { return }
+        switch streamPlayback {
+        case .playing:
+            needsStreamRelease = true
+        case .stopped where needsStreamRelease:
+            needsStreamRelease = false
+            // Music 自己還在播的歌照樣走橋接
+            if rateMatcher?.isMusicPlaying != true { rateMatcher?.stopBridge() }
+        case .paused, .stopped:
+            break
+        }
+        routing.update()
+        refreshStrayDevice()
+    }
+
+    /// 播放列與訊號路徑顯示的裝置：聲音真正從哪裡出來就顯示哪裡
+    var playingDeviceName: String { strayDeviceName ?? outputDeviceName }
+
+    private func refreshStrayDevice() {
+        guard AppRuntime.current.isLive else { return }
+        let actual = routing.actualUID(bridgedTo: streamBridge.activeDeviceUID)
+        let isStray = streamPlayback == .playing && rateMatcher?.isMusicPlaying == true && rateMatcher?.bridgePhase != .changing
+            && actual != nil && actual != routing.currentUID
+        strayingSince = isStray ? strayingSince ?? Date() : nil
+        let isLasting = routing.hasYielded || strayingSince.map { Date().timeIntervalSince($0) >= Self.strayTolerance } ?? false
+        let uid = isStray && isLasting ? actual : nil
+        guard uid != strayUID else { return }
+        strayUID = uid
+        strayDeviceName = uid.map { OutputDeviceInfo.name(uid: $0) ?? String(localized: "未知裝置") }
+        refreshStreamPath()
+    }
+
     func refreshDeviceVolume() {
         let volume = routing.currentUID.flatMap(ExclusiveOutput.volume(deviceUID:))
         if volume != deviceVolume { deviceVolume = volume }
     }
 
     func refreshStreamPath() {
-        guard AppRuntime.current.isLive, let uid = routing.currentUID else { return }
+        guard AppRuntime.current.isLive, let uid = strayUID ?? routing.currentUID else { return }
         var path = streamPath
+        path.missedDevice = strayUID == nil ? nil : outputDeviceName
         path.format = streamFormat
         path.device = StreamPathProbe.device(uid: uid)
         path.soundCheck = StreamPathProbe.musicPreference("optimizeSongVolume") ?? soundCheckSignal
@@ -1019,11 +1115,11 @@ final class AppModel: ObservableObject {
     }
 
     var streamRows: [StreamCheckRow] {
-        streamPath.pathRows(deviceName: outputDeviceName)
+        streamPath.pathRows(deviceName: playingDeviceName)
     }
 
     var streamVerdict: StreamVerdict {
-        streamPath.verdict(deviceName: outputDeviceName, sampling: streamSampling)
+        streamPath.verdict(deviceName: playingDeviceName, sampling: streamSampling)
     }
 
     #if DEBUG
@@ -1083,7 +1179,7 @@ final class AppModel: ObservableObject {
             return
         }
         refreshStreamPath()
-        warningFilter.update(streamPath.firstProblem(deviceName: outputDeviceName, sampling: streamSampling))
+        warningFilter.update(streamPath.firstProblem(deviceName: playingDeviceName, sampling: streamSampling))
         if streamWarning != warningFilter.warning { streamWarning = warningFilter.warning }
     }
 
@@ -1180,9 +1276,9 @@ final class AppModel: ObservableObject {
             if !localOnlyPaths.isEmpty {
                 index.unmatchedTracks = index.unmatchedTracks.filter { !localOnlyPaths.contains($0.path) }
                 index.unmatchedAlbums = LibraryBrowser.albums(from: index.unmatchedTracks, addedAt: addedAt,
-                                                              apple: resolution.apple, merges: merges.lookup)
+                                                              apple: resolution.apple, grouping: index.grouping)
             }
-            let localOnlyAlbums = LibraryBrowser.albums(from: localOnly, addedAt: addedAt, apple: resolution.apple, merges: merges.lookup)
+            let localOnlyAlbums = LibraryBrowser.albums(from: localOnly, addedAt: addedAt, apple: resolution.apple, grouping: index.grouping)
             DispatchQueue.main.async {
                 guard let self, self.matchToken == token else { return }
                 self.artistAliases = resolution.aliases
@@ -1201,6 +1297,7 @@ final class AppModel: ObservableObject {
                 self.localOnlyAlbums = localOnlyAlbums
                 self.isMatching = false
                 self.player.refreshSources()
+                if !self.library.isScanning { self.albumMerges.learnContents(from: index.albumsByID, history: self.organizer.history) }
             }
         }
     }
