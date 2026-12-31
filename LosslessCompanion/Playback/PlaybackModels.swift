@@ -39,18 +39,24 @@ enum RoutePreference: String, Codable, CaseIterable, Identifiable {
 }
 
 enum RepeatMode: String, CaseIterable {
-    case off, all, one
+    case off, all, album, one
 
     var next: RepeatMode {
         switch self {
         case .off: return .all
-        case .all: return .one
+        case .all: return .album
+        case .album: return .one
         case .one: return .off
         }
     }
 
+    /// 專輯的外圈像一張唱片，小圖示也能一眼和全部、單曲分開
     var symbol: String {
-        self == .one ? "repeat.1" : "repeat"
+        switch self {
+        case .off, .all: return "repeat"
+        case .album: return "repeat.circle"
+        case .one: return "repeat.1"
+        }
     }
 }
 

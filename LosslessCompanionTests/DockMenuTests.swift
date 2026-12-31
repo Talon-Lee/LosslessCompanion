@@ -72,6 +72,7 @@ final class DockMenuTests: XCTestCase {
             String(localized: "重複"),
             "    ✓ " + RepeatMode.off.dockTitle,
             "    " + RepeatMode.all.dockTitle,
+            "    " + RepeatMode.album.dockTitle,
             "    " + RepeatMode.one.dockTitle,
             "----",
             String(localized: "播放") + " (disabled)",
@@ -93,6 +94,7 @@ final class DockMenuTests: XCTestCase {
             String(localized: "重複"),
             "    ✓ " + RepeatMode.off.dockTitle,
             "    " + RepeatMode.all.dockTitle,
+            "    " + RepeatMode.album.dockTitle,
             "    " + RepeatMode.one.dockTitle,
             "----",
             String(localized: "暫停"),
@@ -115,8 +117,10 @@ final class DockMenuTests: XCTestCase {
         XCTAssertFalse(try item(String(localized: "下一首"), in: actions.menu()).isEnabled)
         XCTAssertTrue(try item(String(localized: "上一首"), in: actions.menu()).isEnabled)
 
-        player.repeatMode = .all
-        XCTAssertTrue(try item(String(localized: "下一首"), in: actions.menu()).isEnabled)
+        for mode in [RepeatMode.all, .album] {
+            player.repeatMode = mode
+            XCTAssertTrue(try item(String(localized: "下一首"), in: actions.menu()).isEnabled)
+        }
     }
 
     func testMenuItemsCallThePlayer() throws {

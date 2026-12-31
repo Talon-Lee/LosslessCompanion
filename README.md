@@ -194,6 +194,7 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 
 - Double-click a song, or use Play or Shuffle in the page header. A single click selects a song: ↑ and ↓ move the selection, Return plays it and Esc clears it.
 - **Playback source**: each playlist can be set to Prefer Local, Local Only or Apple Music Only. Right-click a song to play it from the other source just this once.
+- **Repeat**: the repeat button (⌘R) goes through Off, All, Album and One. Album returns to the first song after the last song of the current album and leaves the other songs in the queue alone. "Play Album on Repeat", in the ⋯ menu of an album page and in the right-click menu of an album, starts from the first song.
 - Drag the progress bar to seek, and hold Option while dragging to move in finer steps. Local songs show a loudness waveform there once they have been analyzed. Right-click the play bar to show or hide the waveform and the VU meter.
 - The status next to the volume slider shows the current source (Local or Stream), the format and the output device. Click it to open the signal path.
 - When you play a song directly in Apple Music, the play bar, the player and the Dock menu show it too. The app only mirrors it, and Next and Previous are passed to Music. Your earlier queue stays in the queue list so you can go back to it, and songs you add meanwhile start after Music's current song ends.

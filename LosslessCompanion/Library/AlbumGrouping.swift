@@ -208,6 +208,11 @@ enum AlbumFolderSplit {
         options: .caseInsensitive)
     private static let releasePattern = try! NSRegularExpression(pattern: #"\s+-\s+(?:single|ep)\s*$"#, options: .caseInsensitive)
 
+    static func withoutDisc(_ album: String) -> String {
+        let name = discPattern.stringByReplacingMatches(in: album, range: NSRange(album.startIndex..., in: album), withTemplate: "")
+        return name.isEmpty ? album : name
+    }
+
     /// 去掉碟號與 Single、EP 這些結尾。整個名稱都是符號時保留原文
     static func key(of album: String) -> String {
         var name = album

@@ -42,6 +42,23 @@ enum AlbumCompletion {
     /// apple：本地檔案對應到的 Apple Music 歌曲；merged：使用者自己合併的本地專輯，裡面的歌不管標籤都算同一張
     static func songs(albums: [MusicAlbum], localAlbums: [AlbumGroup], matches: [String: LocalMatch],
                       apple: [String: MusicPlaylistEntry], merged: (AlbumGroup) -> Bool = { _ in false }) -> [String: [AlbumSong]] {
+        songs(albums: albums, localAlbums: localAlbums, matches: matches, apple: apple, merged: merged,
+              owners: owners(albums: albums, localAlbums: localAlbums, matches: matches, apple: apple))
+    }
+
+    static func songs(albums: [MusicAlbum], localAlbums: [AlbumGroup], matches: [String: LocalMatch], apple: [String: MusicPlaylistEntry],
+                      merged: (AlbumGroup) -> Bool, owners: [Int: Int]) -> [String: [AlbumSong]] {
+        var result = [String: [AlbumSong]]()
+        for (album, groups) in Dictionary(grouping: owners.keys, by: { owners[$0]! }) {
+            let completed = complete(albums[album], with: groups.sorted().map { localAlbums[$0] }, matches: matches, apple: apple, merged: merged)
+            if completed.count > albums[album].playlist.entries.count { result[albums[album].id] = completed }
+        }
+        return result
+    }
+
+    /// 每張本地專輯是哪一張 Apple Music 專輯，都用位置表示。對不上的不在裡面
+    static func owners(albums: [MusicAlbum], localAlbums: [AlbumGroup], matches: [String: LocalMatch],
+                       apple: [String: MusicPlaylistEntry]) -> [Int: Int] {
         var groupByPath = [String: Int]()
         var siblings = [String: [Int]]()
         for (index, group) in localAlbums.enumerated() {
@@ -68,12 +85,7 @@ enum AlbumCompletion {
             }
         }
 
-        var result = [String: [AlbumSong]]()
-        for (album, groups) in Dictionary(grouping: owners.keys, by: { owners[$0]!.album }) {
-            let completed = complete(albums[album], with: groups.sorted().map { localAlbums[$0] }, matches: matches, apple: apple, merged: merged)
-            if completed.count > albums[album].playlist.entries.count { result[albums[album].id] = completed }
-        }
-        return result
+        return owners.mapValues(\.album)
     }
 
     private typealias Shift = (disc: Int, number: Int)

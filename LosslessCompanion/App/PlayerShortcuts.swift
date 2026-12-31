@@ -20,11 +20,12 @@ extension PlaybackCoordinator {
         repeatMode = repeatMode.next
     }
 
-    /// 「下一首」有地方可去：佇列後面還有歌、重複全部，正在播的自動播放歌曲可以請 Music 換歌，或是跟隨中由 Music 換歌。和 next() 的判斷相同
+    /// 「下一首」有地方可去：佇列後面還有歌、重複全部或專輯，正在播的自動播放歌曲可以請 Music 換歌，或是跟隨中由 Music 換歌。和 next() 的判斷相同
     var canGoNext: Bool {
         guard status != .idle, let currentIndex else { return false }
         return currentIndex + 1 < queue.count
             || (repeatMode == .all && !queue.isEmpty)
+            || loopsAlbum
             || (currentItem?.isAutoplay == true && status == .playing)
             || isFollowingMusic
     }
@@ -36,6 +37,7 @@ extension RepeatMode {
         switch self {
         case .off: return String(localized: "重複：關閉")
         case .all: return String(localized: "重複：全部")
+        case .album: return String(localized: "重複：專輯")
         case .one: return String(localized: "重複：單曲")
         }
     }

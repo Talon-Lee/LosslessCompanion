@@ -167,7 +167,7 @@ final class MusicFollowingTests: XCTestCase {
 
     /// 播到結尾、開著重複播放，都由 Music 自己決定接什麼
     func testReachingTheEndNeverPausesOrRestartsMusic() {
-        for mode in [RepeatMode.off, .all, .one] {
+        for mode in [RepeatMode.off, .all, .album, .one] {
             player.repeatMode = mode
             pick("M" + mode.rawValue.description)
             let id = player.currentItem?.stream?.trackID

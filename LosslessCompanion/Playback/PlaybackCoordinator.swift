@@ -24,7 +24,12 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var message: String?
     /// 本地播放因為沒有資料夾讀取權限而失敗（照常改用串流，另外通知 App 顯示提示）
     var onFolderAccessDenied: (() -> Void)?
-    @Published var repeatMode = RepeatMode.off
+    @Published var repeatMode = RepeatMode.off {
+        // 引擎可能已經排好接下來的歌，換模式要重新排
+        didSet { if repeatMode != oldValue { updateUpcoming() } }
+    }
+    /// 一首歌屬於哪一張專輯，重複專輯時用。可能不只一張，認不出來時是空的
+    var albumIDs: (QueueItem) -> [String] = { $0.album.isEmpty ? [] : [$0.album + "\n" + $0.artist] }
 
     let clock = PlaybackClock()
 
@@ -62,9 +67,11 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// 每次換歌或停止都會遞增，較慢回來的回呼據此判斷自己是否已過期
     private var generation = 0
-    private var localRun: Range<Int>?
-    /// 引擎的曲目索引加上這個值就是佇列位置。移除已播放的歌之後，它和 localRun 的起點就不一定相同
-    private var engineOffset = 0
+    /// 引擎手上的每一首在佇列的位置，空的代表沒有交給引擎。重複專輯時同一首會出現好幾次。
+    /// nil 是佇列已經改變、對不上的歌，要跳過去時由 start 重新開始
+    private var engineTracks = [Int?]()
+    /// 引擎正在播 engineTracks 的哪一首
+    private var enginePosition = 0
     private var engineActive = false
     private var musicActive = false
     private var ignoreMusicUntil = Date.distantPast
@@ -154,6 +161,8 @@ final class PlaybackCoordinator: ObservableObject {
     private static let maxStreamFailures = 3
     /// 聽完一半或四分鐘算一次播放，和 Last.fm 的算法相同
     private static let playCountFraction = 0.5
+    /// 重複很短的專輯時，至少先排這麼多首，引擎解碼到結尾之前才來得及補上
+    private static let minimumLap = 3
     private static let playCountLimit: TimeInterval = 240
     /// 位置回報的間隔遠小於這個值，跳得比這遠就是拖動進度條
     private static let maxPositionStep: TimeInterval = 3
@@ -173,7 +182,7 @@ final class PlaybackCoordinator: ObservableObject {
     func play(items: [QueueItem], startIndex: Int) {
         guard items.indices.contains(startIndex) else { return }
         queue = items
-        localRun = nil
+        engineTracks = []
         streamFailures = 0
         start(at: startIndex)
     }
@@ -222,7 +231,8 @@ final class PlaybackCoordinator: ObservableObject {
         }
         else {
             self.currentIndex = currentIndex - 1
-            shiftLocalRun(afterRemoving: index)
+            shiftEngineTracks(afterRemoving: index)
+            updateUpcoming()
         }
     }
 
@@ -241,11 +251,10 @@ final class PlaybackCoordinator: ObservableObject {
         guard let last = changed.last else { return }
         queue = updated
         guard let currentIndex else { return }
-        // 引擎手上還是舊的檔案，已播放的那幾首移出這段播放，跳回去時才會重新開始
-        if let run = localRun, let stale = changed.last(where: { $0 < currentIndex }), run.contains(stale) {
-            localRun = (stale + 1)..<run.upperBound
-        }
-        if last > currentIndex { syncLocalRun() }
+        // 引擎手上還是舊的檔案，已播放的那幾首不能再跳回去，跳的時候才會重新開始
+        let isNextLapStale = engineTracks.dropFirst(enginePosition + 1).contains { $0.map(changed.contains) ?? false }
+        if let stale = engineTracks.prefix(enginePosition).lastIndex(where: { $0.map(changed.contains) ?? false }) { forgetTracks(through: stale) }
+        if last > currentIndex || isNextLapStale { syncLocalRun() }
     }
 
     func togglePause() {
@@ -258,7 +267,10 @@ final class PlaybackCoordinator: ObservableObject {
 
     func next() {
         guard let currentIndex else { return }
-        if currentIndex + 1 < queue.count {
+        if let next = nextInAlbum(after: currentIndex) {
+            jump(to: next)
+        }
+        else if currentIndex + 1 < queue.count {
             jump(to: currentIndex + 1)
         }
         else if isFollowingMusic {
@@ -290,12 +302,14 @@ final class PlaybackCoordinator: ObservableObject {
 
     func jump(to index: Int) {
         guard queue.indices.contains(index) else { return }
-        if engineActive, let localRun, localRun.contains(index), currentSource(queue[index]) == queue[index] {
+        if engineActive, let position = enginePosition(of: index), currentSource(queue[index]) == queue[index] {
             generation &+= 1
+            enginePosition = position
             select(index)
             status = .playing
             local.setPaused(false)
-            local.skip(toIndex: index - engineOffset)
+            local.skip(toIndex: position)
+            updateUpcoming()
             return
         }
         start(at: index)
@@ -485,8 +499,8 @@ final class PlaybackCoordinator: ObservableObject {
             reset(message: BitPerfectError.deviceNotFound.errorDescription)
             return
         }
-        let run = repeatMode == .one ? index..<(index + 1) : localRun(from: index)
-        guard queue[run].allSatisfy({ $0.local != nil }) else {
+        let run = [index] + upcomingRun(after: index)
+        guard run.allSatisfy({ queue[$0].local != nil }) else {
             reset(message: String(localized: "找不到本地檔案"))
             return
         }
@@ -494,14 +508,14 @@ final class PlaybackCoordinator: ObservableObject {
         musicActive = false
         stream.cancelPendingPlay()
         stream.setPositionPolling(false)
-        localRun = run
-        engineOffset = run.lowerBound
+        engineTracks = run
+        enginePosition = 0
 
         stream.pauseIfPlaying { [weak self] in
-            guard let self, self.generation == token, let run = self.localRun else { return }
+            guard let self, self.generation == token, !self.engineTracks.isEmpty else { return }
             self.engineActive = true
             // 等 Music 放手的這段時間，佇列可能已經改變
-            self.local.play(tracks: self.queue[run].compactMap(\.local), deviceUID: uid) { [weak self] error in
+            self.local.play(tracks: self.engineTracks.compactMap { $0.flatMap { self.queue[$0].local } }, deviceUID: uid) { [weak self] error in
                 guard let self, self.generation == token else { return }
                 if let error {
                     self.engineActive = false
@@ -535,7 +549,7 @@ final class PlaybackCoordinator: ObservableObject {
             self.sendPlay(reference, token: token)
         }
 
-        localRun = nil
+        engineTracks = []
         if engineActive {
             // 要等輔助程序退出、DAC 還原，Music 才能接手
             engineActive = false
@@ -581,31 +595,80 @@ final class PlaybackCoordinator: ObservableObject {
         schedule(Self.startCheckDelay, check)
     }
 
-    /// 從這首開始連續的本地歌曲，同一段引擎播放才能無縫
-    private func localRun(from index: Int) -> Range<Int> {
-        var end = index
-        while end < queue.count, queue[end].route == .local { end += 1 }
-        return index..<end
+    /// 這首之後連續的本地歌曲，同一段引擎播放才能無縫。
+    /// 重複專輯時只排這張專輯的歌，繞回第一首也先排好，引擎才能無縫接上，也不會預先解碼到別張
+    private func upcomingRun(after index: Int) -> [Int] {
+        if repeatMode == .one { return [] }
+        var run = [Int]()
+        if let members = albumMembers(around: index) {
+            var next = AlbumLoop.next(after: index, in: members)
+            // 每換一首就補上一首，隨時有一整圈排在後面
+            while run.count < max(members.count, Self.minimumLap), queue[next].route == .local {
+                run.append(next)
+                next = AlbumLoop.next(after: next, in: members)
+            }
+        }
+        else {
+            var next = index + 1
+            while next < queue.count, queue[next].route == .local {
+                run.append(next)
+                next += 1
+            }
+        }
+        return run
     }
 
     /// 佇列改變後，把目前這首之後連續的本地歌曲重新交給引擎，新歌才能接在同一段播放裡
     private func syncLocalRun() {
-        guard let run = localRun, let currentIndex, run.contains(currentIndex) else { return }
-        let next = currentIndex + 1
-        let upcoming = repeatMode == .one ? next..<next : localRun(from: next)
-        localRun = run.lowerBound..<upcoming.upperBound
+        guard let currentIndex, engineTracks.indices.contains(enginePosition), engineTracks[enginePosition] == currentIndex else { return }
+        let upcoming = upcomingRun(after: currentIndex)
+        // 上一圈播過、在清單裡排在後面的歌，位置可能已經變了
+        for position in 0..<enginePosition where engineTracks[position].map({ $0 > currentIndex }) == true { engineTracks[position] = nil }
+        engineTracks = engineTracks[...enginePosition] + upcoming
         if engineActive {
-            local.replaceUpcoming(after: currentIndex - engineOffset, with: queue[upcoming].compactMap(\.local))
+            local.replaceUpcoming(after: enginePosition, with: upcoming.compactMap { queue[$0].local })
         }
     }
 
-    /// 引擎手上的曲目沒有變，只是佇列位置往前一格。被移除的歌前面那些對不上引擎的索引了，
-    /// 移出這段播放，之後跳回去時由 start 重新開始
-    private func shiftLocalRun(afterRemoving index: Int) {
-        guard let run = localRun else { return }
-        engineOffset -= 1
-        localRun = max(run.lowerBound - 1, index)..<(run.upperBound - 1)
+    /// 接下來該播的歌和引擎手上的不同時才重新交給它
+    private func updateUpcoming() {
+        guard let currentIndex, !engineTracks.isEmpty,
+              Array(engineTracks.dropFirst(enginePosition + 1)) != upcomingRun(after: currentIndex) else { return }
+        syncLocalRun()
     }
+
+    /// 先找還沒播到的，重複專輯時才會往下一圈走
+    private func enginePosition(of index: Int) -> Int? {
+        engineTracks.indices.dropFirst(enginePosition + 1).first { engineTracks[$0] == index }
+            ?? engineTracks.prefix(enginePosition + 1).lastIndex { $0 == index }
+    }
+
+    /// 引擎手上的曲目沒有變，只是佇列位置往前一格。被移除的歌和它前面那些不能再跳回去，之後由 start 重新開始
+    private func shiftEngineTracks(afterRemoving index: Int) {
+        if let removed = engineTracks.prefix(enginePosition).lastIndex(of: index) { forgetTracks(through: removed) }
+        engineTracks = engineTracks.map { track in
+            guard let track, track != index else { return nil }
+            return track > index ? track - 1 : track
+        }
+    }
+
+    private func forgetTracks(through position: Int) {
+        for position in 0...position { engineTracks[position] = nil }
+    }
+
+    /// 重複專輯時，待播清單裡和 index 同一張專輯的歌。沒有在重複專輯時是 nil。
+    /// 使用者在 Music 播的歌與自動播放不套用
+    private func albumMembers(around index: Int) -> [Int]? {
+        guard repeatMode == .album, !isFollowingMusic, !queue[index].isAutoplay else { return nil }
+        return AlbumLoop.members(around: index, in: queue.map(albumIDs))
+    }
+
+    private func nextInAlbum(after index: Int) -> Int? {
+        albumMembers(around: index).map { AlbumLoop.next(after: index, in: $0) }
+    }
+
+    /// 目前這首正在重複專輯
+    var loopsAlbum: Bool { repeatMode == .album && !isFollowingMusic && currentItem?.isAutoplay == false }
 
     private func setPaused(_ paused: Bool) {
         guard let item = currentItem else { return }
@@ -647,6 +710,9 @@ final class PlaybackCoordinator: ObservableObject {
         if repeatMode == .one, !isFollowingMusic {
             start(at: index)
         }
+        else if let next = nextInAlbum(after: index) {
+            start(at: next)
+        }
         else if index + 1 < queue.count {
             start(at: index + 1)
         }
@@ -684,7 +750,7 @@ final class PlaybackCoordinator: ObservableObject {
         status = .idle
         currentIndex = nil
         isHalted = false
-        localRun = nil
+        engineTracks = []
         isRestartingMusic = false
         resumePosition = nil
         sourceFormat = nil
@@ -730,26 +796,33 @@ final class PlaybackCoordinator: ObservableObject {
     private func handleStreamFailure(_ error: Error) {
         streamFailures += 1
         let isPermanent = (error as? MusicScriptError) == .notAuthorized
-        guard !isPermanent, streamFailures < Self.maxStreamFailures, let index = currentIndex, index + 1 < queue.count else {
+        let index = currentIndex ?? 0
+        let next = currentIndex.flatMap(nextInAlbum) ?? index + 1
+        guard !isPermanent, streamFailures < Self.maxStreamFailures, currentIndex != nil, next != index, next < queue.count else {
             halt(message: error.localizedDescription)
             // 指令逾時的歌可能晚一點才開始播，那時要接上
             ignoreMusicUntil = now()
             return
         }
         musicActive = false
-        start(at: index + 1)
+        start(at: next)
         message = error.localizedDescription
     }
 
     // MARK: - Transport events
 
+    private func queueIndex(ofEngine index: Int) -> Int? {
+        engineTracks.indices.contains(index) ? engineTracks[index] : nil
+    }
+
     private func connectTransports() {
         local.onTrackStarted = { [weak self] index, format, path in
-            guard let self, let run = self.localRun, run.contains(self.engineOffset + index) else { return }
-            let queueIndex = self.engineOffset + index
-            if queueIndex != self.currentIndex {
-                self.select(queueIndex)
-            }
+            guard let self, let queueIndex = self.queueIndex(ofEngine: index) else { return }
+            // 只有一首的專輯重複時，佇列位置相同也是重新開始
+            let isNewStart = index != self.enginePosition || queueIndex != self.currentIndex
+            self.enginePosition = index
+            if isNewStart { self.select(queueIndex) }
+            self.updateUpcoming()
             self.sourceFormat = format
             // 引擎實際打開的檔案最準，索引可能是舊的
             if format.frameCount > 0, format.sampleRate > 0 { self.clock.duration = Double(format.frameCount) / format.sampleRate }
@@ -757,21 +830,21 @@ final class PlaybackCoordinator: ObservableObject {
             if self.status == .preparing { self.status = .playing }
         }
         local.onPosition = { [weak self] index, frame in
-            guard let self, self.localRun != nil, self.engineOffset + index == self.currentIndex,
+            guard let self, index == self.enginePosition, let queueIndex = self.queueIndex(ofEngine: index), queueIndex == self.currentIndex,
                   let format = self.sourceFormat else { return }
             self.clock.elapsed = Double(frame) / format.sampleRate
             if let item = self.currentItem { self.notePosition(self.clock.elapsed, of: item) }
         }
         local.onVerified = { [weak self] index, result in
-            guard let self, let run = self.localRun, run.contains(self.engineOffset + index) else { return }
-            self.lastVerification = TrackVerification(title: self.queue[self.engineOffset + index].title,
+            guard let self, let queueIndex = self.queueIndex(ofEngine: index) else { return }
+            self.lastVerification = TrackVerification(title: self.queue[queueIndex].title,
                                                       passed: result.passed, matchedFile: result.matchedFile)
         }
         local.onFinished = { [weak self] lastIndex in
-            guard let self, self.engineActive, let run = self.localRun else { return }
+            guard let self, self.engineActive, !self.engineTracks.isEmpty else { return }
             self.engineActive = false
             // 以引擎回報的為準：剛結束時才加入的歌它沒有收到，要從這裡接下去
-            self.currentIndex = min(self.engineOffset + lastIndex, run.upperBound - 1)
+            self.currentIndex = self.queueIndex(ofEngine: min(lastIndex, self.engineTracks.count - 1)) ?? self.currentIndex
             self.advance()
         }
         local.onInterrupted = { [weak self] reason in
@@ -1074,7 +1147,8 @@ final class PlaybackCoordinator: ObservableObject {
     /// 目前這首播完後，這裡還有沒有歌要播。使用者在 Music 播的歌不套用這裡的重複播放
     private var hasNext: Bool {
         guard let currentIndex else { return false }
-        return currentIndex + 1 < queue.count || (repeatMode != .off && !isFollowingMusic)
+        if currentIndex + 1 < queue.count || loopsAlbum { return true }
+        return (repeatMode == .all || repeatMode == .one) && !isFollowingMusic
     }
 
     private func cancelTimers() {
@@ -1160,7 +1234,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// Music 自己已經在播的歌：從它目前的位置開始顯示
     private func showMusicTrack(at index: Int, _ track: MusicCurrentTrack) {
-        localRun = nil
+        engineTracks = []
         autoplayWatch = nil
         select(index)
         clock.elapsed = track.position

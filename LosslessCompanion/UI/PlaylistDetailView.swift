@@ -147,6 +147,14 @@ struct PlaylistDetailView: View {
             .fixedSize()
 
             routePicker
+
+            if let album {
+                MoreMenu {
+                    Button("循環播放專輯") { model.loop(album) }
+                    Button("下一首播放") { model.playNext(album) }
+                    Button("加入待播清單") { model.enqueue(album) }
+                }
+            }
         } accessory: {
             if coverage.matched > 0 { CoverageRing(coverage: coverage) }
         }

@@ -6497,6 +6497,16 @@
         }
       }
     },
+    "循環播放專輯": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play Album on Repeat"
+          }
+        }
+      }
+    },
     "重複檔案": {
       "localizations": {
         "en": {
@@ -6513,6 +6523,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Repeat: All"
+          }
+        }
+      }
+    },
+    "重複：專輯": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeat: Album"
           }
         }
       }
@@ -6993,6 +7013,23 @@
           "stringUnit": {
             "state": "new",
             "value": "全部"
+          }
+        }
+      }
+    },
+    "dock.repeat.album": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Album"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "專輯"
           }
         }
       }

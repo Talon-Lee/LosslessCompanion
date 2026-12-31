@@ -159,6 +159,7 @@ extension RepeatMode {
         switch self {
         case .off: return String(localized: "dock.repeat.off", defaultValue: "關閉")
         case .all: return String(localized: "dock.repeat.all", defaultValue: "全部")
+        case .album: return String(localized: "dock.repeat.album", defaultValue: "專輯")
         case .one: return String(localized: "dock.repeat.one", defaultValue: "單曲")
         }
     }

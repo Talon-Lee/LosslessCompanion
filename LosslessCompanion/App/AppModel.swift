@@ -236,6 +236,7 @@ final class AppModel: ObservableObject {
         player.followsAutoplay = { [settings] in settings.followsMusicAutoplay }
         player.followsMusic = { [settings] in settings.showsMusicPlayback }
         player.currentSource = { [weak self] item in self?.currentSource(of: item) ?? item }
+        player.albumIDs = { [weak self] item in self?.index.queueAlbums.ids(for: item) ?? [] }
         inbox.libraryTracks = { [library] in library.tracks }
         inbox.musicLibrary = { [playlists] in playlists.library }
         inbox.isMusicLibraryReady = { [playlists] in playlists.lastSynced != nil || !playlists.library.isEmpty }
@@ -778,6 +779,18 @@ final class AppModel: ObservableObject {
         play(sorted(songs(of: album), for: album.playlist), in: album.playlist)
     }
 
+    /// 從第一首開始播整張，播完回到第一首。不管頁面目前怎麼排序，都照專輯的順序
+    func loop(_ album: MusicAlbum) {
+        guard !queueItems(songs(of: album), in: album.playlist).isEmpty else { return }
+        player.repeatMode = .album
+        play(songs(of: album), in: album.playlist)
+    }
+
+    func loop(_ album: AlbumGroup) {
+        player.repeatMode = .album
+        play(tracks: album.tracks)
+    }
+
     func playNext(_ album: MusicAlbum) {
         addToQueue(queueItems(songs(of: album), in: album.playlist), next: true)
     }
@@ -1241,8 +1254,11 @@ final class AppModel: ObservableObject {
             index.recentMusic = Array(musicAlbums.prefix(MusicRecents.albumLimit))
             index.musicAlbumsByTrack = MusicRecents.albumsByTrack(musicAlbums)
             let mergeLookup = merges.lookup
+            let owners = AlbumCompletion.owners(albums: musicAlbums, localAlbums: index.albums, matches: resolution.matches, apple: resolution.apple)
             index.completedAlbums = AlbumCompletion.songs(albums: musicAlbums, localAlbums: index.albums, matches: resolution.matches,
-                                                          apple: resolution.apple) { mergeLookup.merge(for: $0.id) != nil }
+                                                          apple: resolution.apple, merged: { mergeLookup.merge(for: $0.id) != nil }, owners: owners)
+            index.queueAlbums = QueueAlbums(localAlbums: index.albums, entries: entries, musicAlbums: musicAlbums, owners: owners,
+                                            completed: index.completedAlbums)
             let tracksByPath = Dictionary(tracks.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
             let aliases = ArtistAliases.learn(from: resolution.apple.compactMap { path, entry in tracksByPath[path].map { (entry, $0) } })
             let streamIndex = StreamIndex.build(playlists: playlists, localArtists: index.artists, musicAlbums: musicAlbums, aliases: aliases)

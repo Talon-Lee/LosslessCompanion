@@ -1712,9 +1712,10 @@ final class PlaylistCoverageTests: XCTestCase {
 }
 
 final class PlayerShortcutTests: XCTestCase {
-    func testRepeatModeCyclesOffAllOne() {
+    func testRepeatModeCyclesOffAllAlbumOne() {
         XCTAssertEqual(RepeatMode.off.next, .all)
-        XCTAssertEqual(RepeatMode.all.next, .one)
+        XCTAssertEqual(RepeatMode.all.next, .album)
+        XCTAssertEqual(RepeatMode.album.next, .one)
         XCTAssertEqual(RepeatMode.one.next, .off)
     }
 

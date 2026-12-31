@@ -22,6 +22,7 @@ struct AlbumCard: View {
             ArtistLink(name: album.artist)
         }
         .contextMenu {
+            Button("循環播放專輯") { model.loop(album) }
             Button("下一首播放") { model.playNext(tracks: album.tracks) }
             Button("加入待播清單") { model.enqueue(tracks: album.tracks) }
             let pending = album.tracks.filter { model.index.unmatchedPaths.contains($0.path) }
@@ -433,6 +434,7 @@ struct MusicAlbumCard: View {
             }
         }
         .contextMenu {
+            Button("循環播放專輯") { model.loop(album) }
             Button("下一首播放") { model.playNext(album) }
             Button("加入待播清單") { model.enqueue(album) }
             if let local {
@@ -937,6 +939,7 @@ struct AlbumDetailView: View {
                     .buttonStyle(SecondaryPillStyle())
                     .fixedSize()
                     MoreMenu {
+                        Button("循環播放專輯") { model.loop(album) }
                         Button("下一首播放") { model.playNext(tracks: album.tracks) }
                         Button("加入待播清單") { model.enqueue(tracks: album.tracks) }
                         if !pendingReview.isEmpty {
