@@ -28,6 +28,8 @@ Neither installer is signed by a developer registered with Apple or Microsoft, s
 - **macOS**: when it says the app was not opened, click Done. Then go to System Settings › Privacy & Security, scroll down to Security and click Open Anyway.
 - **Windows**: when SmartScreen appears, click More info, then Run anyway.
 
+The “Apple Music Library” albums on artist pages, and raising the DAC's bit depth when the Bridge is not used, were added after macOS version 0.1. For now you have to build the app yourself to get them.
+
 The macOS dmg does not include the Bridge virtual device that Hog mode needs. See [Install the Bridge virtual device](#2-install-the-bridge-virtual-device-only-for-hog-mode).
 
 Notes and SHA-256 checksums for every version are on the [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases) page. The Windows source and guide are on the [`windows` branch](https://github.com/Talon-Lee/LosslessCompanion/tree/windows); the rest of this page is about the Mac app.
@@ -161,6 +163,7 @@ Data is stored in `~/Library/Application Support/LosslessCompanionHog`.
 
 - **Local Library**: Recently Added, Artists, Albums, Songs, Genres, Composers, Compilations, Unmatched, Local Only and Inbox. Grouping matches Apple Music. Songs matched to Music use Music's metadata; the rest use file tags.
 - **Apple Music**: the 120 most recently added albums in your Music library, plus all your playlists. When Music has only part of an album and your drive has more of it, the album page lists the whole album and tags the songs that exist only as local files with Local Only.
+- **Artist pages**: besides the local albums, “Apple Music Library” lists the artist's albums in your Music library; click one to open its album page. Albums that are also on your drive say “Also on This Mac”. The section is hidden while a format filter is on.
 - **Search**: a switch on the results page chooses between Local (files on your drive) and Apple Music (your Music library plus the Apple Music catalog). Both match Traditional and Simplified Chinese. The catalog comes from Apple's public iTunes Search API, so this sends the search text to Apple; its results open in Music. Album, artist, song and playlist pages also have their own search field.
 - **The + next to Local Library**: creates a folder playlist. It only remembers the folder, so its contents follow your library.
 
@@ -251,7 +254,7 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 
 ### Apple Music (normal mode)
 
-The DAC's sample rate follows each song. If the DAC is set to fewer bits than a lossless song has, the app switches it to a deeper format; it never lowers the bit depth, and it does not change the format back when you quit. macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
+The DAC's sample rate follows each song. If the DAC is set to fewer bits than a lossless song has, the app switches it to a deeper format; it never lowers the bit depth, and it does not change the format back when you quit. If the DAC refuses, its format stays as it was and the play bar shows a warning. Raising the bit depth has only been tested with a simulated DAC so far. macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
 
 ### Apple Music (Hog mode)
 

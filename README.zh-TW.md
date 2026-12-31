@@ -28,6 +28,8 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 - **macOS**：顯示「未打開」時按「完成」，再到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」。
 - **Windows**：出現 SmartScreen 時按「其他資訊」，再按「仍要執行」。
 
+歌手頁的「Apple Music 資料庫」專輯，以及沒有 Bridge 時自動調高 DAC 位元深度，是 macOS 0.1 之後才加入的，目前要自己建置才有。
+
 macOS 的 dmg 不包含 Hog 模式需要的 Bridge 虛擬裝置，請看[安裝 Bridge 虛擬裝置](#2-安裝-bridge-虛擬裝置hog-模式才需要)。
 
 各版本的說明與 SHA-256 在 [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases)。Windows 版的原始碼與說明在 [`windows` 分支](https://github.com/Talon-Lee/LosslessCompanion/tree/windows)，以下是 Mac 版的說明。
@@ -161,6 +163,7 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 - **本地音樂庫**：最近加入、歌手、專輯、歌曲、類型、作曲者、合輯、「未匹配曲目／專輯」、「僅本地」與「收件匣」。分類方式和 Apple Music 相同。有配對到 Music 的歌曲用 Music 的資料，其餘用檔案標籤。
 - **Apple Music**：Music 資料庫最近加入的 120 張專輯，以及你所有的播放列表。Music 只收了專輯的一部分、硬碟上有其他歌時，專輯頁會列出整張，只有本地檔案的歌標示「僅本地」。
+- **歌手頁**：除了本地專輯，也會在「Apple Music 資料庫」列出這位歌手在你 Music 資料庫裡的專輯，點一下打開專輯頁。硬碟上也有的專輯會寫「本地也有」。使用規格篩選時不顯示這一段。
 - **搜尋**：結果頁可以切換「本地」（硬碟上的檔案）與「Apple Music」（Music 資料庫，加上 Apple Music 目錄），簡繁體都能找到。目錄來自 Apple 公開的 iTunes 搜尋 API，所以會把搜尋文字送給 Apple；目錄裡的結果會在 Music 打開。專輯、歌手、歌曲與播放列表頁也有各自的搜尋欄。
 - **側欄「本地音樂庫」旁的 +**：建立資料夾播放列表。播放列表只記住資料夾，內容會跟著音樂庫更新。
 
@@ -251,7 +254,7 @@ App 會在音樂資料夾（設定裡的第一個本地資料夾，預設 `~/Doc
 
 ### Apple Music（一般模式）
 
-DAC 的取樣率跟著每首歌切換。DAC 的位元深度低於無損歌曲時，App 會換成夠用的格式；只調高、不調低，結束 App 後也不會改回去。之後由系統把 Music 的浮點輸出轉成 DAC 的格式。這一段由 macOS 處理，App 無法驗證。
+DAC 的取樣率跟著每首歌切換。DAC 的位元深度低於無損歌曲時，App 會換成夠用的格式；只調高、不調低，結束 App 後也不會改回去；DAC 不接受時維持原狀，播放列會顯示警告。調高位元深度目前只用模擬的 DAC 測試過。之後由系統把 Music 的浮點輸出轉成 DAC 的格式。這一段由 macOS 處理，App 無法驗證。
 
 ### Apple Music（Hog 模式）
 
