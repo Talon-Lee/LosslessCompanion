@@ -134,6 +134,13 @@ final class StreamFormatSwitchTests: XCTestCase {
         XCTAssertEqual(dac.log, ["format 48000/24 in 8"])
     }
 
+    /// 本地播放結束後萬一沒有還原，DAC 會停在不可混音的 16-bit，一樣要補足並換回可混音
+    func testA16BitFormatLeftByLocalPlaybackIsReplaced() {
+        let dac = FakeDAC(list(Self.allRates, [(16, 32), (24, 32), (32, 32)]), current: format(44100, 16, container: 32, mixable: false))
+        XCTAssertEqual(play(song(48000, 24), on: dac).state, .switched)
+        assertDAC(dac, 48000, 24)
+    }
+
     func testRateAndDepthChangeInOneStep() {
         let dac = usbDAC(at: 44100, 16)
         XCTAssertEqual(play(song(192000, 24), on: dac).state, .switched)
