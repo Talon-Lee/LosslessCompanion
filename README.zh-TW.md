@@ -20,17 +20,15 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 
 | 系統 | 安裝檔 | 版本 | 需求 |
 |---|---|---|---|
-| macOS | [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg) | 0.1 | macOS 26 或更新版本 |
+| macOS | [LosslessCompanion-0.2.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.2/LosslessCompanion-0.2.dmg) | 0.2 | macOS 26 或更新版本 |
 | Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64 位元的 Windows 11 |
 
 兩個安裝檔都沒有經過 Apple 或 Microsoft 認可的開發者簽章，第一次打開時系統會警告：
 
-- **macOS**：顯示「未打開」時按「完成」，再到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」。
+- **macOS**：打開 dmg 裡的 `LosslessCompanion.pkg`，顯示「未打開」時按「完成」，再到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」。
 - **Windows**：出現 SmartScreen 時按「其他資訊」，再按「仍要執行」。
 
-歌手頁的「Apple Music 資料庫」專輯，以及沒有 Bridge 時自動調高 DAC 位元深度，是 macOS 0.1 之後才加入的，目前要自己建置才有。
-
-macOS 的 dmg 不包含 Hog 模式需要的 Bridge 虛擬裝置，請看[安裝 Bridge 虛擬裝置](#2-安裝-bridge-虛擬裝置hog-模式才需要)。
+macOS 的安裝程式會把 App 裝到「應用程式」，也可以一起安裝 Hog 模式需要的 Bridge 虛擬裝置。步驟見[安裝](#安裝)。
 
 各版本的說明與 SHA-256 在 [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases)。Windows 版的原始碼與說明在 [`windows` 分支](https://github.com/Talon-Lee/LosslessCompanion/tree/windows)，以下是 Mac 版的說明。
 
@@ -65,16 +63,21 @@ macOS 的 dmg 不包含 Hog 模式需要的 Bridge 虛擬裝置，請看[安裝 
 
 ## 系統需求
 
-- macOS 26 或更新版本（在 Apple Silicon 的 MacBook Air 上測試）
+- macOS 26 或更新版本（每天在 Apple Silicon 的 MacBook Air 上使用；安裝與打開也在全新的 Apple Silicon 與 Intel Mac 上測過，其中 Intel 只測過用指令安裝）
 - Apple Music App（串流需要 Apple Music 訂閱，並在 Music 的設定裡開啟無損音質）
 - 外接 USB DAC（建議；內建喇叭也能播放）
-- Xcode 26：只有自己建置 App，或安裝 Hog 模式需要的 Bridge 虛擬裝置時才需要
+- Xcode 26：只有自己建置 App 時才需要
 
 ## 安裝
 
 ### 1. 安裝 App
 
-下載 [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg)，打開後把 LosslessCompanion 拖到「應用程式」。第一次打開時，請依照[下載](#下載)一節的步驟按「強制打開」。
+1. 停止播放音樂。下載 [LosslessCompanion-0.2.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.2/LosslessCompanion-0.2.dmg)，打開後按兩下 `LosslessCompanion.pkg`。
+2. 安裝程式沒有經過 Apple 公證，所以第一次會被 macOS 擋下。按「完成」，到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」，再用密碼確認。
+3. 照安裝程式的步驟做，需要管理員密碼。App 會裝到「應用程式」。
+4. 途中會列出要安裝的項目。「LosslessCompanion Bridge」只有 Hog 模式才需要，不需要可以取消勾選，之後也能再執行一次安裝程式補上。安裝 Bridge 時，所有聲音會中斷幾秒。
+
+**從 0.1 更新**：先按 ⌘Q 結束 LosslessCompanion，再照上面的步驟安裝。「應用程式」裡的舊版和舊的 Bridge 會直接換新，設定與音樂庫資料都會留著。舊版如果放在別的地方，安裝後請把它刪掉。
 
 也可以自己建置：
 
@@ -88,11 +91,42 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 ### 2. 安裝 Bridge 虛擬裝置（Hog 模式才需要）
 
-想讓 Apple Music 的串流也獨佔 DAC，才需要安裝這個裝置。沒有它，本地檔案照樣獨佔播放，串流用一般方式播放。dmg 不包含它，要在「終端機」App 裡自己建置：
+想讓 Apple Music 的串流也獨佔 DAC，才需要這個裝置。沒有它，本地檔案照樣獨佔播放，串流用一般方式播放。
 
-1. 從 App Store 安裝 Xcode 26，打開一次並同意授權條款。只安裝比較小的 Command Line Tools（`xcode-select --install`）可能也夠，但還沒有試過。
+在安裝程式裡勾選「LosslessCompanion Bridge」就會裝好，不用重新開機。接著：
 
-2. 打開「終端機」，依序執行下面三行，下載原始碼並建置。最後一行出現 `built build/LosslessCompanionBridge.driver` 就是成功，中間的 warning 可以忽略。
+1. 打開 LosslessCompanion。詢問麥克風時按「允許」：App 只讀取 Bridge 的輸入端，不會用到真正的麥克風，也不儲存音訊。
+2. 在「設定 › 播放與輸出」的「獨佔輸出裝置」選擇你的 DAC，再確認「設定 › Apple Music」的「Hog 模式」是開啟的（預設就是開啟）。播放串流時，「Hog 模式」下方會顯示「橋接中」與取樣率。
+
+安裝不會改變預設輸出，Bridge 也不會接收系統提示音。只有 Hog 模式橋接時才會暫時設成預設輸出，結束後自動改回。
+
+**沒有作用時**
+
+- **「Hog 模式」是灰色的，下方顯示「需要先安裝 LosslessCompanion Bridge 虛擬裝置。」**：裝置沒有載入。請重新啟動 Mac；還是一樣的話，再執行一次安裝程式，確認有勾選 Bridge。
+- **顯示「橋接沒有啟動：沒有麥克風權限…」**：到「系統設定 › 隱私權與安全性 › 麥克風」打開 LosslessCompanion，再重新打開 App。
+
+**移除 Bridge**：先結束 LosslessCompanion，再到「終端機」執行下面兩行。需要輸入 Mac 的登入密碼（畫面不會顯示任何字），所有聲音會中斷幾秒。
+
+```bash
+sudo rm -rf /Library/Audio/Plug-Ins/HAL/LosslessCompanionBridge.driver
+```
+
+```bash
+sudo killall -9 coreaudiod
+```
+
+<details>
+<summary>進階：自己建置 Bridge</summary>
+
+用安裝程式裝好的人不需要做這些。
+
+1. 打開「終端機」，安裝 Apple 的 Command Line Tools，不需要 Xcode。跳出視窗時按「安裝」，等它完成。如果顯示已經安裝過，直接做下一步。
+
+   ```bash
+   xcode-select --install
+   ```
+
+2. 依序執行下面三行，下載原始碼並建置。最後一行出現 `built build/LosslessCompanionBridge.driver` 就是成功，中間的 warning 可以忽略。
 
    ```bash
    git clone https://github.com/Talon-Lee/LosslessCompanion.git
@@ -118,22 +152,11 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
    swiftc probe.swift -o probe && ./probe
    ```
 
-5. 按 ⌘Q 結束 LosslessCompanion，再重新打開。詢問麥克風時按「允許」：App 只讀取 Bridge 的輸入端，不會用到真正的麥克風，也不儲存音訊。
+5. 按 ⌘Q 結束 LosslessCompanion，再重新打開。
 
-6. 在「設定 › 播放與輸出」的「獨佔輸出裝置」選擇你的 DAC，再確認「設定 › Apple Music」的「Hog 模式」是開啟的（預設就是開啟）。播放串流時，「Hog 模式」下方會顯示「橋接中」與取樣率。
+要移除時，在同一個 `Driver` 資料夾執行 `./uninstall.sh`。
 
-安裝不會改變預設輸出，Bridge 也不會接收系統提示音。只有 Hog 模式橋接時才會暫時設成預設輸出，結束後自動改回。
-
-**沒有作用時**
-
-- **「Hog 模式」是灰色的，下方顯示「需要先安裝 LosslessCompanion Bridge 虛擬裝置。」**：裝置沒有載入。再執行一次 `./probe`，如果顯示 `NOT LOADED`，請重做第 3 步，或重新啟動 Mac。
-- **顯示「橋接沒有啟動：沒有麥克風權限…」**：到「系統設定 › 隱私權與安全性 › 麥克風」打開 LosslessCompanion，再重新打開 App。
-
-要移除時，在同一個 `Driver` 資料夾執行下面這行，所有聲音同樣會中斷幾秒：
-
-```bash
-./uninstall.sh
-```
+</details>
 
 這個裝置的運作方式見 [Driver/README.zh-TW.md](Driver/README.zh-TW.md)。
 
@@ -254,7 +277,7 @@ App 會在音樂資料夾（設定裡的第一個本地資料夾，預設 `~/Doc
 
 ### Apple Music（一般模式）
 
-DAC 的取樣率跟著每首歌切換。DAC 的位元深度低於無損歌曲時，App 會換成夠用的格式；只調高、不調低，結束 App 後也不會改回去；DAC 不接受時維持原狀，播放列會顯示警告。調高位元深度目前只用模擬的 DAC 測試過。之後由系統把 Music 的浮點輸出轉成 DAC 的格式。這一段由 macOS 處理，App 無法驗證。
+DAC 的取樣率跟著每首歌切換。DAC 的位元深度低於無損歌曲時，App 會換成夠用的格式；只調高、不調低，結束 App 後也不會改回去；DAC 不接受時維持原狀，播放列會顯示警告。調高位元深度目前只用模擬的 DAC 測試過，還沒有在實體的 DAC 上確認。之後由系統把 Music 的浮點輸出轉成 DAC 的格式。這一段由 macOS 處理，App 無法驗證。
 
 ### Apple Music（Hog 模式）
 
@@ -279,7 +302,7 @@ DAC 的取樣率跟著每首歌切換。DAC 的位元深度低於無損歌曲時
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-單元測試約 750 項，播放流程全部使用假的傳輸層，不會碰到 Music 或音訊裝置。
+單元測試約 800 項，播放流程全部使用假的傳輸層，不會碰到 Music 或音訊裝置。
 
 ```
 LosslessCompanion/
@@ -291,6 +314,7 @@ LosslessCompanion/
   UI/           介面
 LosslessCompanionTests/   單元測試
 Driver/         LosslessCompanion Bridge 虛擬音訊裝置（BlackHole 改寫）
+Installer/      做出 dmg 的腳本與安裝程式的內容
 Tools/          時脈漂移、時脈鎖定、橋接與逐樣本比對的量測工具，以及本機備份用的 checkpoint.sh
 docs/           說明文件圖片與開發紀錄
 ```

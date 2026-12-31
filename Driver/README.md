@@ -12,7 +12,7 @@ The virtual audio device used by Hog mode. Apple Music plays into it, and Lossle
 
 ## Usage
 
-Building needs Xcode 26. For all the steps, from downloading the source to turning on Hog mode in the app, see [the main README](../README.md#2-install-the-bridge-virtual-device-only-for-hog-mode).
+The macOS installer can install this device for you. Building it yourself only needs Apple's Command Line Tools (`xcode-select --install`), not Xcode. For all the steps, see [the main README](../README.md#2-install-the-bridge-virtual-device-only-for-hog-mode).
 
 ```bash
 ./build.sh                         # build and sign ad hoc into build/

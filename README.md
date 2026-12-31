@@ -20,17 +20,15 @@ You can download an installer or build the app yourself. No paid Apple Developer
 
 | System | Installer | Version | Requires |
 |---|---|---|---|
-| macOS | [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg) | 0.1 | macOS 26 or later |
+| macOS | [LosslessCompanion-0.2.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.2/LosslessCompanion-0.2.dmg) | 0.2 | macOS 26 or later |
 | Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64-bit Windows 11 |
 
 Neither installer is signed by a developer registered with Apple or Microsoft, so the system warns you the first time:
 
-- **macOS**: when it says the app was not opened, click Done. Then go to System Settings › Privacy & Security, scroll down to Security and click Open Anyway.
+- **macOS**: open `LosslessCompanion.pkg` in the dmg. When macOS says it was not opened, click Done. Then go to System Settings › Privacy & Security, scroll down to Security and click Open Anyway.
 - **Windows**: when SmartScreen appears, click More info, then Run anyway.
 
-The “Apple Music Library” albums on artist pages, and raising the DAC's bit depth when the Bridge is not used, were added after macOS version 0.1. For now you have to build the app yourself to get them.
-
-The macOS dmg does not include the Bridge virtual device that Hog mode needs. See [Install the Bridge virtual device](#2-install-the-bridge-virtual-device-only-for-hog-mode).
+The macOS installer puts the app in Applications and can also install the Bridge virtual device that Hog mode needs. See [Installation](#installation).
 
 Notes and SHA-256 checksums for every version are on the [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases) page. The Windows source and guide are on the [`windows` branch](https://github.com/Talon-Lee/LosslessCompanion/tree/windows); the rest of this page is about the Mac app.
 
@@ -65,16 +63,21 @@ During playback only the parts that change are updated (the status, the VU needl
 
 ## Requirements
 
-- macOS 26 or later (tested on an Apple Silicon MacBook Air)
+- macOS 26 or later (used every day on an Apple Silicon MacBook Air; installing and opening it was also checked on clean Apple Silicon and Intel Macs, on Intel only with the command line installer)
 - The Apple Music app (streaming needs an Apple Music subscription with Lossless enabled in Music's settings)
 - An external USB DAC (recommended; the built-in speakers work too)
-- Xcode 26, only if you build the app yourself or install the Bridge virtual device for Hog mode
+- Xcode 26, only if you build the app yourself
 
 ## Installation
 
 ### 1. Install the app
 
-Download [LosslessCompanion-0.1.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.1/LosslessCompanion-0.1.dmg), open it and drag LosslessCompanion to Applications. The first time you open it, follow the Open Anyway steps under [Download](#download).
+1. Stop any music. Download [LosslessCompanion-0.2.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.2/LosslessCompanion-0.2.dmg), open it and double-click `LosslessCompanion.pkg`.
+2. The installer is not notarized by Apple, so macOS blocks it the first time. Click Done, go to System Settings › Privacy & Security, scroll down to Security, click Open Anyway and confirm with your password.
+3. Follow the installer. It needs an administrator password and puts the app in Applications.
+4. On the way it lists what will be installed. You need LosslessCompanion Bridge only for Hog mode; untick it if you do not want it. You can run the installer again later to add it. Installing the Bridge stops all sound for a few seconds.
+
+**Updating from 0.1**: quit LosslessCompanion with ⌘Q, then install as above. The old version in Applications and an old Bridge are replaced, and your settings and library data stay. If your old version is somewhere else, delete it afterwards.
 
 You can also build it yourself:
 
@@ -88,11 +91,42 @@ Keep `-derivedDataPath` outside your Documents folder. Putting it inside the pro
 
 ### 2. Install the Bridge virtual device (only for Hog mode)
 
-You only need this device if you want Apple Music streams to hold the DAC exclusively too. Without it, local files still play exclusively and streams play the usual way. The dmg does not include it, so you build it yourself in the Terminal app:
+You only need this device if you want Apple Music streams to hold the DAC exclusively too. Without it, local files still play exclusively and streams play the usual way.
 
-1. Install Xcode 26 from the App Store, open it once and accept the license. The smaller Command Line Tools (`xcode-select --install`) may be enough, but that has not been tried.
+Tick LosslessCompanion Bridge in the installer. You do not have to restart the Mac. Then:
 
-2. Open Terminal and run these three lines in order to download the source code and build the device. It worked if the last line is `built build/LosslessCompanionBridge.driver`. You can ignore the warnings before it.
+1. Open LosslessCompanion. When it asks for the microphone, click Allow: the app only reads the input side of the Bridge. It never uses a real microphone and saves no audio.
+2. Choose your DAC under Settings › Playback and Output › Exclusive Output Device, then check that Hog mode is on under Settings › Apple Music (it is on by default). While a stream plays, the text below Hog mode says "Bridging" and shows the sample rate.
+
+Installing the Bridge does not change your default output, and it never receives alert sounds. Hog mode makes it the default output only while bridging and switches back afterwards.
+
+**If it does not work**
+
+- **Hog mode is grayed out and says "Install the LosslessCompanion Bridge virtual device first."**: the device is not loaded. Restart the Mac. If that does not help, run the installer again and make sure the Bridge is ticked.
+- **It says "The bridge did not start: No microphone permission…"**: turn on LosslessCompanion in System Settings › Privacy & Security › Microphone, then reopen the app.
+
+**To remove the Bridge**, quit LosslessCompanion and run these two lines in Terminal. Enter your Mac login password (nothing appears while you type). All sound stops for a few seconds.
+
+```bash
+sudo rm -rf /Library/Audio/Plug-Ins/HAL/LosslessCompanionBridge.driver
+```
+
+```bash
+sudo killall -9 coreaudiod
+```
+
+<details>
+<summary>Advanced: build the Bridge yourself</summary>
+
+You do not need this if you used the installer.
+
+1. Open Terminal and install Apple's Command Line Tools. You do not need Xcode. Click Install in the window that appears and wait for it to finish. If it says the tools are already installed, go on to the next step.
+
+   ```bash
+   xcode-select --install
+   ```
+
+2. Run these three lines in order to download the source code and build the device. It worked if the last line is `built build/LosslessCompanionBridge.driver`. You can ignore the warnings before it.
 
    ```bash
    git clone https://github.com/Talon-Lee/LosslessCompanion.git
@@ -118,22 +152,11 @@ You only need this device if you want Apple Music streams to hold the DAC exclus
    swiftc probe.swift -o probe && ./probe
    ```
 
-5. Quit LosslessCompanion with ⌘Q and open it again. When it asks for the microphone, click Allow: the app only reads the input side of the Bridge. It never uses a real microphone and saves no audio.
+5. Quit LosslessCompanion with ⌘Q and open it again.
 
-6. Choose your DAC under Settings › Playback and Output › Exclusive Output Device, then check that Hog mode is on under Settings › Apple Music (it is on by default). While a stream plays, the text below Hog mode says "Bridging" and shows the sample rate.
+To remove it, run `./uninstall.sh` in the same `Driver` folder.
 
-Installing the Bridge does not change your default output, and it never receives alert sounds. Hog mode makes it the default output only while bridging and switches back afterwards.
-
-**If it does not work**
-
-- **Hog mode is grayed out and says "Install the LosslessCompanion Bridge virtual device first."**: the device is not loaded. Run `./probe` again. If it says `NOT LOADED`, repeat step 3 or restart the Mac.
-- **It says "The bridge did not start: No microphone permission…"**: turn on LosslessCompanion in System Settings › Privacy & Security › Microphone, then reopen the app.
-
-To remove the device, run this in the same `Driver` folder. All sound stops for a few seconds again:
-
-```bash
-./uninstall.sh
-```
+</details>
 
 See [Driver/README.md](Driver/README.md) for how the device works.
 
@@ -254,7 +277,7 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 
 ### Apple Music (normal mode)
 
-The DAC's sample rate follows each song. If the DAC is set to fewer bits than a lossless song has, the app switches it to a deeper format; it never lowers the bit depth, and it does not change the format back when you quit. If the DAC refuses, its format stays as it was and the play bar shows a warning. Raising the bit depth has only been tested with a simulated DAC so far. macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
+The DAC's sample rate follows each song. If the DAC is set to fewer bits than a lossless song has, the app switches it to a deeper format; it never lowers the bit depth, and it does not change the format back when you quit. If the DAC refuses, its format stays as it was and the play bar shows a warning. Raising the bit depth has only been tested with a simulated DAC so far, not yet with a real one. macOS converts Music's floating-point output to the DAC's format. That last step is done by the system and cannot be verified by the app.
 
 ### Apple Music (Hog mode)
 
@@ -279,7 +302,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-There are about 750 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
+There are about 800 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
 
 ```
 LosslessCompanion/
@@ -291,6 +314,7 @@ LosslessCompanion/
   UI/           interface
 LosslessCompanionTests/   unit tests
 Driver/         LosslessCompanion Bridge virtual audio device (adapted from BlackHole)
+Installer/      scripts and contents of the dmg
 Tools/          measurement tools for clock drift, clock locking, bridging and sample comparison, and checkpoint.sh for local backups
 docs/           documentation images and development notes
 ```
