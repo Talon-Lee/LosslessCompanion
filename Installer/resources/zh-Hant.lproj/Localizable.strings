@@ -1,0 +1,4 @@
+"APP_TITLE" = "LosslessCompanion";
+"APP_DESCRIPTION" = "播放器本身，裝到「應用程式」。";
+"BRIDGE_TITLE" = "LosslessCompanion Bridge（Hog 模式）";
+"BRIDGE_DESCRIPTION" = "虛擬音訊裝置，讓 Apple Music 也能獨佔 DAC。沒有它，本地檔案照樣獨佔播放，串流用一般方式播放。安裝時所有聲音會中斷幾秒。";

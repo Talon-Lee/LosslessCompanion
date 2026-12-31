@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>LosslessCompanion @VERSION@</title>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <allowed-os-versions><os-version min="26.0"/></allowed-os-versions>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <choices-outline>
+        <line choice="app"/>
+        <line choice="bridge"/>
+    </choices-outline>
+    <choice id="app" title="APP_TITLE" description="APP_DESCRIPTION" enabled="false" selected="true">
+        <pkg-ref id="com.talonlee.LosslessCompanionHog.pkg.app"/>
+    </choice>
+    <choice id="bridge" title="BRIDGE_TITLE" description="BRIDGE_DESCRIPTION" start_selected="true">
+        <pkg-ref id="com.talonlee.LosslessCompanionHog.pkg.bridge"/>
+    </choice>
+    <pkg-ref id="com.talonlee.LosslessCompanionHog.pkg.app" version="@VERSION@">app.pkg</pkg-ref>
+    <pkg-ref id="com.talonlee.LosslessCompanionHog.pkg.bridge" version="@VERSION@">driver.pkg</pkg-ref>
+    <!-- 裝之前請使用者先結束 App：播放中換掉檔案或重啟音訊，DAC 會停在獨佔狀態 -->
+    <pkg-ref id="com.talonlee.LosslessCompanionHog.pkg.app">
+        <must-close><app id="com.talonlee.LosslessCompanionHog"/></must-close>
+    </pkg-ref>
+    <pkg-ref id="com.talonlee.LosslessCompanionHog.pkg.bridge">
+        <must-close><app id="com.talonlee.LosslessCompanionHog"/></must-close>
+    </pkg-ref>
+</installer-gui-script>

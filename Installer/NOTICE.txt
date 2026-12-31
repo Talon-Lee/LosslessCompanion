@@ -1,0 +1,18 @@
+LosslessCompanion Bridge is a modified version of BlackHole
+(https://github.com/ExistentialAudio/BlackHole), Copyright (C) 2019-2026
+Existential Audio Inc., licensed under the GNU General Public License v3.0.
+It is not made, endorsed or supported by Existential Audio Inc.
+
+Changes, made in 2026: renamed device and bundle, 2 channels, 44.1 to 192 kHz,
+no volume or mute controls, not selectable for system alert sounds, and a
+custom property that lets the clock follow a physical DAC.
+
+LosslessCompanion is based in part on LosslessSwitcher by Vincent Neo
+(https://github.com/vincentneo/LosslessSwitcher), GPL-3.0. Its import flow is
+modelled on NexTags (https://github.com/lumakes-apps/NexTags), MIT.
+
+LosslessCompanion and LosslessCompanion Bridge are free software under the
+GNU General Public License v3.0, without any warranty. The complete source
+code, including the build scripts, is at
+https://github.com/Talon-Lee/LosslessCompanion
+in the tag mac-v@VERSION@.

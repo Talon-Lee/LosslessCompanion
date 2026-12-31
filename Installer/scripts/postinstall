@@ -1,0 +1,5 @@
+#!/bin/zsh
+# 只有勾選 Bridge 才會執行。重啟 coreaudiod 才會載入新的裝置，launchd 會自動把它開回來
+[[ $3 == / ]] || exit 0
+/usr/bin/killall -9 coreaudiod
+exit 0

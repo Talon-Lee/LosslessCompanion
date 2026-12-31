@@ -1,0 +1,4 @@
+"APP_TITLE" = "LosslessCompanion";
+"APP_DESCRIPTION" = "The player, installed in your Applications folder.";
+"BRIDGE_TITLE" = "LosslessCompanion Bridge (Hog mode)";
+"BRIDGE_DESCRIPTION" = "A virtual audio device that gives Apple Music exclusive use of the DAC as well. Without it, local files still play exclusively and streams play the normal way. Installing it stops all sound for a few seconds.";
