@@ -106,9 +106,7 @@ final class MusicProcessTap {
         guard status == noErr else { throw Failure.coreAudio(status) }
     }
 
-    static var musicApp: NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first
-    }
+    static var musicApp: NSRunningApplication? { MusicProcess.current }
 
     private static func process(of pid: pid_t) -> AudioObjectID? {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,

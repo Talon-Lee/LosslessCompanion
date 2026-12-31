@@ -39,9 +39,7 @@ final class MusicScriptRunner {
     private static let notAuthorizedCode = -1743
     private static let notRunningCodes = [-600, -609]
 
-    var isMusicRunning: Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
-    }
+    var isMusicRunning: Bool { MusicProcess.current != nil }
 
     /// 每隔一兩秒就問一次的查詢。編譯一次留著用：每次編譯，系統都會把 XProtect 的規則重新載入來掃描，
     /// 一次要幾十毫秒的 CPU。失敗時丟掉，下一次重新編譯（Music 重開之後，舊的可能還指著已經結束的那一個）

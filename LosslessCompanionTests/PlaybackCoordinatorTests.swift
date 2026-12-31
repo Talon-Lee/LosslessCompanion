@@ -809,9 +809,13 @@ final class PlaybackCoordinatorTests: XCTestCase {
         stream.finishPlay()
         clock.advance(11)
 
+        stream.isStopped = true
         stream.onEvent?(.stopped)
+        fireLastTimer()
+        stream.finishRead(nil)
 
-        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(player.status, .paused)
+        XCTAssertNotNil(player.message)
     }
 
     func testPausingInMusicMidSongIsMirrored() {
@@ -827,15 +831,20 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(player.status, .playing)
     }
 
-    func testStoppingInMusicMidSongReleasesQueue() {
+    /// 佇列留在停下來的那一首，不會自己換歌。其他情況見 MusicStopTests
+    func testStoppingInMusicMidSongKeepsThePlace() {
         player.play(items: [streamItem("a", trackID: "A", seconds: 100), streamItem("b", trackID: "B")], startIndex: 0)
         stream.finishPlay()
         settle()
         stream.onProgress?(30, "A")
 
+        stream.isStopped = true
         stream.onEvent?(.stopped)
+        fireLastTimer()
+        stream.finishRead(nil)
 
-        XCTAssertEqual(player.status, .idle)
+        XCTAssertEqual(player.status, .paused)
+        XCTAssertEqual(player.currentIndex, 0)
         XCTAssertEqual(stream.played.count, 1)
     }
 

@@ -132,19 +132,18 @@ struct MusicRestartPolicy {
 }
 
 enum MusicRestarter {
-    private static let bundleID = "com.apple.Music"
     private static let quitTimeout: TimeInterval = 6
     private static let forceQuitTimeout: TimeInterval = 3
 
     /// 卡住的 Music 不一定回應結束要求，等不到就強制結束。會阻塞，請勿在主執行緒呼叫
     static func restart() {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        let running = MusicProcess.current.map { [$0] } ?? []
         running.forEach { $0.terminate() }
         if !waitForExit(running, timeout: quitTimeout) {
             running.forEach { $0.forceTerminate() }
             _ = waitForExit(running, timeout: forceQuitTimeout)
         }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MusicProcess.bundleID) else { return }
         // 重開是自動發生的，不能搶走使用者正在用的視窗
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false

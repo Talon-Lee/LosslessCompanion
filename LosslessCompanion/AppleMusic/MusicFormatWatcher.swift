@@ -211,7 +211,7 @@ struct MusicStallDetector {
 enum MusicAudioProcess {
     /// Music 自己的輸出是否已啟動；查不到時回傳 nil。只看裝置的話，別的 App 出聲也會被誤判
     static func isOutputRunning() -> Bool? {
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first else { return nil }
+        guard let app = MusicProcess.current else { return nil }
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
                                                  mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)

@@ -210,6 +210,8 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 - 串流換歌因此不是無縫的。要無縫就要把歌單交給 Music 自己播，但腳本無法從中間某一首開始。
 - 自動播放的歌曲是 `URL track`，通知裡沒有 PersistentID，要靠輪詢才認得出來。
 - Music 冷啟動時會恢復上次的停止狀態，蓋掉剛收到的播放指令，所以會檢查並重送。
+- 別的程式剛好啟動的那一刻，系統的執行中清單會短暫找不到 Music（實測約 18.6 萬次查詢有 248 次）。查 Music 的程序一律用 `MusicProcess.current`，不要直接用 `runningApplications`。
+- 收到「停止」不代表真的停了，2 秒後再問 Music 一次才算數。真的停止時佇列留在那一首，狀態是暫停，按播放會重新請 Music 播那一首並跳回原本的位置。
 - 腳本回傳的歌單順序是 Music 目前的檢視排序，不是固定的。Music 裡改排序或重開後，下次同步順序可能不同。播放一律用歌曲 ID，不會播錯。
 
 ## 第一階段的限制
