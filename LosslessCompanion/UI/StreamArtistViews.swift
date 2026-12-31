@@ -97,9 +97,10 @@ struct StreamEntryMenu: View {
                 }
             }
         }
-        else {
-            Button("在「\(playlist.name)」中顯示") {
-                navigation.reveal(trackID: entry.trackID, in: playlist.id)
+        // 只在資料庫、不在任何播放列表的歌沒有地方可以顯示
+        else if let only = containing.first {
+            Button("在「\(only.name)」中顯示") {
+                navigation.reveal(trackID: entry.trackID, in: only.id)
             }
         }
         Divider()
@@ -154,15 +155,6 @@ private enum StreamArtistMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// 同一張專輯的歌曲。對得到 Music 資料庫的專輯就能點進去
-private struct StreamAlbumBucket: Identifiable {
-    let id: String
-    let title: String
-    let album: MusicAlbum?
-    let items: [StreamIndex.Item]
-    let year: Int
-}
-
 struct StreamArtistView: View {
     let name: String
 
@@ -182,21 +174,18 @@ struct StreamArtistView: View {
 
     private func content(_ artist: StreamIndex.Artist) -> some View {
         let items = artist.items
-        let buckets = Self.buckets(of: items) { model.musicAlbum(forTrackID: $0) }
+        let albums = StreamArtistAlbums(items: items, library: model.libraryAlbums(forStreamArtist: name)) {
+            model.musicAlbum(forTrackID: $0)
+        }
         let loose = items.filter { $0.entry.album.isEmpty }
         return ScrollView {
             VStack(alignment: .leading, spacing: Theme.pageSpacing) {
-                header(artist, items: items, albumCount: buckets.count)
+                header(artist, items: items, albumCount: albums.count)
                 SegmentedPicker("檢視方式", selection: $mode, options: StreamArtistMode.allCases, label: \.title)
                 VStack(alignment: .leading, spacing: Theme.pageSpacing) {
                     switch mode {
                     case .albums:
-                        LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
-                            ForEach(buckets) { bucket in
-                                if let album = bucket.album { MusicAlbumCard(album: album) }
-                                else { StreamAlbumCard(bucket: bucket) }
-                            }
-                        }
+                        albumGroups(albums)
                         if !loose.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionHeading(title: String(localized: "沒有專輯的歌曲"))
@@ -249,26 +238,33 @@ struct StreamArtistView: View {
         }
     }
 
-    /// 依專輯分組：Music 資料庫的專輯優先，其次是專輯名稱；沒有專輯名稱的不分組。新的在前
-    private static func buckets(of items: [StreamIndex.Item], album: (String) -> MusicAlbum?) -> [StreamAlbumBucket] {
-        var order = [String]()
-        var groups = [String: (title: String, album: MusicAlbum?, items: [StreamIndex.Item])]()
-        for item in items where !item.entry.album.isEmpty {
-            let music = album(item.entry.trackID)
-            let key = music.map { "m:" + $0.id } ?? "a:" + item.entry.album
-            if groups[key] == nil {
-                order.append(key)
-                groups[key] = (music?.title ?? item.entry.album, music, [])
-            }
-            groups[key]?.items.append(item)
-        }
-        return order.compactMap { key in
-            groups[key].map { group in
-                StreamAlbumBucket(id: key, title: group.title, album: group.album, items: group.items,
-                                  year: group.items.map(\.entry.year).max() ?? 0)
+    private func grid(_ buckets: [StreamAlbumBucket]) -> some View {
+        LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
+            ForEach(buckets) { bucket in
+                if let album = bucket.album { MusicAlbumCard(album: album) }
+                else { StreamAlbumCard(bucket: bucket) }
             }
         }
-        .sorted { $0.year != $1.year ? $0.year > $1.year : $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    /// 有資料庫專輯時才分段並加標題；沒有就維持一整格
+    @ViewBuilder
+    private func albumGroups(_ albums: StreamArtistAlbums) -> some View {
+        if albums.library.isEmpty {
+            grid((albums.others + albums.playlistOnly).sorted(by: StreamAlbumBucket.newestFirst))
+        }
+        else {
+            LibraryAlbumSection(albums: albums.library)
+            if !albums.others.isEmpty { section(String(localized: "其他專輯"), albums.others) }
+            if !albums.playlistOnly.isEmpty { section(String(localized: "只在播放列表裡"), albums.playlistOnly) }
+        }
+    }
+
+    private func section(_ title: String, _ buckets: [StreamAlbumBucket]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(title: title)
+            grid(buckets)
+        }
     }
 }
 

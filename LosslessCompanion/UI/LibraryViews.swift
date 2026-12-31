@@ -410,24 +410,32 @@ struct MusicRecentView: View {
 
 struct MusicAlbumCard: View {
     let album: MusicAlbum
+    /// 歌手頁上歌手名稱是多餘的：硬碟上也有檔案時，副標題改說這件事
+    var notesLocalFiles = false
 
     @EnvironmentObject private var navigation: NavigationModel
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
+        let local = album.playlist.entries.lazy.compactMap({ model.localAlbum(for: $0) }).first
         CoverCard(title: album.title, play: { model.play(album) }) {
             navigation.open(.musicAlbum(album))
         } cover: {
             ArtworkView(source: model.coverSources(for: album.playlist, limit: 1).first ?? .none,
                         side: CoverCardMetrics.side, radius: Theme.artworkRadius)
         } subtitle: {
-            // 和本地專輯卡片一樣可以點歌手
-            ArtistLink(name: album.artist)
+            if notesLocalFiles && local != nil {
+                CardSubtitle(text: String(localized: "本地也有"))
+            }
+            else {
+                // 和本地專輯卡片一樣可以點歌手
+                ArtistLink(name: album.artist)
+            }
         }
         .contextMenu {
             Button("下一首播放") { model.playNext(album) }
             Button("加入待播清單") { model.enqueue(album) }
-            if let local = album.playlist.entries.lazy.compactMap({ model.localAlbum(for: $0) }).first {
+            if let local {
                 Divider()
                 Button("前往本地專輯") { navigation.open(.album(local)) }
             }

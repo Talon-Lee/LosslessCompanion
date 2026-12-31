@@ -533,6 +533,14 @@ final class AppModel: ObservableObject {
         streamIndex.streamOnlyItems(forLocalArtist: name) { [matches] in matches[$0.trackID] != nil }
     }
 
+    func libraryAlbums(forLocalArtist name: String) -> [MusicAlbum] {
+        streamIndex.libraryAlbums(forLocalArtist: name)
+    }
+
+    func libraryAlbums(forStreamArtist name: String) -> [MusicAlbum] {
+        streamIndex.libraryAlbums(forStreamArtist: name)
+    }
+
     /// 收錄這首歌的播放列表，依側欄順序
     func playlists(containing trackID: String) -> [MusicPlaylist] {
         playlists.playlists.filter { playlist in playlist.entries.contains { $0.trackID == trackID } }
@@ -559,6 +567,15 @@ final class AppModel: ObservableObject {
         guard !tokens.isEmpty else { return albums }
         return albums.filter { album in
             let key = groupKey("a:" + album.id, album.title + "\n" + album.artist)
+            return tokens.allSatisfy(key.contains)
+        }
+    }
+
+    func searching(_ albums: [MusicAlbum], _ query: String) -> [MusicAlbum] {
+        let tokens = SearchText.tokens(of: query)
+        guard !tokens.isEmpty else { return albums }
+        return albums.filter { album in
+            let key = groupKey("m:" + album.id, album.title + "\n" + album.artist)
             return tokens.allSatisfy(key.contains)
         }
     }

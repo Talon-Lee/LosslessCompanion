@@ -1030,6 +1030,16 @@
         }
       }
     },
+    "Apple Music 資料庫": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music Library"
+          }
+        }
+      }
+    },
     "VU 錶 0 VU 基準": {
       "localizations": {
         "en": {
@@ -1080,12 +1090,32 @@
         }
       }
     },
+    "其他專輯": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Albums"
+          }
+        }
+      }
+    },
     "加入這個資料夾": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Add This Folder"
+          }
+        }
+      }
+    },
+    "只在播放列表裡": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only in Playlists"
           }
         }
       }
@@ -1186,6 +1216,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Moon Haze"
+          }
+        }
+      }
+    },
+    "本地也有": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also on This Mac"
           }
         }
       }

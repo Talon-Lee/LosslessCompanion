@@ -8,6 +8,69 @@
 
 import Foundation
 
+extension MusicAlbum {
+    /// 專輯的年份取歌曲裡最晚的一年，0 是不明
+    var year: Int { playlist.entries.map(\.year).max() ?? 0 }
+}
+
+/// Apple Music 歌手頁上，同一張專輯的歌曲
+struct StreamAlbumBucket: Identifiable {
+    let id: String
+    let title: String
+    let album: MusicAlbum?
+    let items: [StreamIndex.Item]
+    let year: Int
+
+    static func newestFirst(_ lhs: StreamAlbumBucket, _ rhs: StreamAlbumBucket) -> Bool {
+        if lhs.year != rhs.year { return lhs.year > rhs.year }
+        return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+    }
+}
+
+/// Apple Music 歌手頁的專輯分成三組。同一張專輯只出現一次
+struct StreamArtistAlbums {
+    /// 使用者加進資料庫的這位歌手的專輯
+    let library: [MusicAlbum]
+    /// 在資料庫裡但算別人名下的專輯，例如合輯與客串
+    let others: [StreamAlbumBucket]
+    /// 資料庫裡沒有的專輯，歌曲只在播放列表裡
+    let playlistOnly: [StreamAlbumBucket]
+
+    var count: Int { library.count + others.count + playlistOnly.count }
+
+    /// album：這首歌在資料庫裡的專輯。沒有專輯名稱的歌曲不分組
+    init(items: [StreamIndex.Item], library: [MusicAlbum], album: (String) -> MusicAlbum?) {
+        var order = [String]()
+        var groups = [String: (title: String, album: MusicAlbum?, items: [StreamIndex.Item])]()
+        for item in items where !item.entry.album.isEmpty {
+            let music = album(item.entry.trackID)
+            let key = music.map { "m:" + $0.id } ?? "a:" + item.entry.album
+            if groups[key] == nil {
+                order.append(key)
+                groups[key] = (music?.title ?? item.entry.album, music, [])
+            }
+            groups[key]?.items.append(item)
+        }
+        // 不在資料庫的歌（例如精選歌單裡的）專輯名和資料庫的專輯相同時，也算同一張
+        let ids = Set(library.map(\.id))
+        let titles = Set(library.map { SearchText.normalize($0.title) })
+        var buckets = [StreamAlbumBucket]()
+        for key in order {
+            guard let group = groups[key] else { continue }
+            if let music = group.album {
+                if ids.contains(music.id) { continue }
+            }
+            else if titles.contains(SearchText.normalize(group.title)) { continue }
+            buckets.append(StreamAlbumBucket(id: key, title: group.title, album: group.album, items: group.items,
+                                             year: group.items.map(\.entry.year).max() ?? 0))
+        }
+        buckets.sort(by: StreamAlbumBucket.newestFirst)
+        self.library = ArtistAlbumSort.newest.sorted(library)
+        others = buckets.filter { $0.album != nil }
+        playlistOnly = buckets.filter { $0.album == nil }
+    }
+}
+
 struct StreamIndex {
     struct Item: Identifiable, Hashable {
         let playlist: MusicPlaylist
@@ -32,6 +95,10 @@ struct StreamIndex {
     private var keysByLocalName = [String: [String]]()
     private var localArtistKeys = [(key: String, name: String)]()
     private var albumKeys = [(key: String, album: MusicAlbum)]()
+    /// 只在資料庫、不在任何播放列表的歌手。和 artists 分開放，搜尋結果才不受影響
+    private var libraryOnlyArtists = [String: Artist]()
+    private var libraryAlbumsByKey = [String: [MusicAlbum]]()
+    private var libraryAlbumsByLocalName = [String: [MusicAlbum]]()
 
     /// 合輯的「群星」不是一位歌手
     private static let generic: Set<String> = ["群星", "variousartists", "various", "va", "合辑", "オムニバス", "unknownartist", "unknown", "未知歌手"]
@@ -76,19 +143,49 @@ struct StreamIndex {
                 }
             }
         }
+        func localName(_ artistKey: String, _ name: String) -> String? {
+            if let local = localByKey[artistKey] { return local }
+            guard !aliases.isEmpty else { return nil }
+            return TrackMatcher.artistSet(name)
+                .compactMap { aliases[$0] }
+                .lazy.flatMap { $0 }
+                .compactMap { localByCompact[$0] }
+                .first
+        }
         for (artistKey, artist) in index.artists {
-            var local = localByKey[artistKey]
-            if local == nil, !aliases.isEmpty {
-                local = TrackMatcher.artistSet(artist.name)
-                    .compactMap { aliases[$0] }
-                    .lazy.flatMap { $0 }
-                    .compactMap { localByCompact[$0] }
-                    .first
-            }
-            if let local {
+            if let local = localName(artistKey, artist.name) {
                 index.localNames[artistKey] = local
                 index.keysByLocalName[local, default: []].append(artistKey)
             }
+        }
+
+        // 資料庫的專輯歸給掛名的每一位歌手。沒有專輯名稱的是 MusicRecents 替單曲湊的，不算
+        var addedKeys = [String: Set<String>]()
+        var addedLocal = [String: Set<String>]()
+        var libraryNames = [String: String]()
+        for album in musicAlbums where album.playlist.entries.first?.album.isEmpty == false {
+            for name in ArtistCredit.names(in: album.artist) {
+                let artistKey = key(name)
+                // 「Various Artists」正規化後還有空白
+                guard !artistKey.isEmpty, !generic.contains(artistKey.filter { !$0.isWhitespace }) else { continue }
+                index.keysByName[name] = artistKey
+                libraryNames[artistKey] = libraryNames[artistKey] ?? name
+                if addedKeys[artistKey, default: []].insert(album.id).inserted {
+                    index.libraryAlbumsByKey[artistKey, default: []].append(album)
+                }
+                if let local = localName(artistKey, name), addedLocal[local, default: []].insert(album.id).inserted {
+                    index.libraryAlbumsByLocalName[local, default: []].append(album)
+                }
+            }
+        }
+        for (artistKey, name) in libraryNames where index.artists[artistKey] == nil {
+            var seenTracks = Set<String>()
+            let items = ArtistAlbumSort.newest.sorted(index.libraryAlbumsByKey[artistKey] ?? []).flatMap { album in
+                album.playlist.entries.map { Item(playlist: album.playlist, entry: $0) }
+            }
+            .filter { seenTracks.insert($0.id).inserted }
+            index.libraryOnlyArtists[artistKey] = Artist(key: artistKey, name: name, items: items)
+            if let local = localName(artistKey, name) { index.localNames[artistKey] = local }
         }
 
         index.albumKeys = musicAlbums.compactMap { album in
@@ -102,9 +199,19 @@ struct StreamIndex {
 
     /// 這個名稱在 Apple Music 資料庫裡的歌手；名稱要和歌曲上的一字不差，或正規化後相同
     func artist(named name: String) -> Artist? {
-        if let key = keysByName[name] { return artists[key] }
-        return artists[SearchText.normalize(name).trimmingCharacters(in: .whitespaces)]
+        let key = key(forName: name)
+        return artists[key] ?? libraryOnlyArtists[key]
     }
+
+    private func key(forName name: String) -> String {
+        keysByName[name] ?? SearchText.normalize(name).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 本地歌手名下、使用者加進資料庫的 Apple Music 專輯
+    func libraryAlbums(forLocalArtist name: String) -> [MusicAlbum] { libraryAlbumsByLocalName[name] ?? [] }
+
+    /// Apple Music 歌手名下的資料庫專輯
+    func libraryAlbums(forStreamArtist name: String) -> [MusicAlbum] { libraryAlbumsByKey[key(forName: name)] ?? [] }
 
     /// 串流歌手在本地的歌手名稱，沒有就是 nil
     func localName(for artist: Artist) -> String? { localNames[artist.key] }

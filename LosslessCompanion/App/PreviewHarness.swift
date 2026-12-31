@@ -131,7 +131,10 @@ enum PreviewHarness {
         case "albums": navigation.open(.albums)
         case "artists":
             navigation.open(.artists)
+            // 參數是位置或歌手名稱
             if let index = Int(argument), model.artists.indices.contains(index) { navigation.open(.artist(model.artists[index])) }
+            else if let artist = model.localArtist(named: argument) { navigation.open(.artist(artist)) }
+        case "streamartist": navigation.open(.streamArtist(argument))
         case "songs": navigation.open(.songs)
         case "recent": navigation.open(.recentlyAdded)
         case "genres": navigation.open(.genres)

@@ -81,18 +81,28 @@ enum ArtistAlbumSort: String, CaseIterable, Identifiable {
     }
 
     func sorted(_ albums: [AlbumGroup]) -> [AlbumGroup] {
+        sorted(albums, year: \.year, title: \.title, id: \.id)
+    }
+
+    func sorted(_ albums: [MusicAlbum]) -> [MusicAlbum] {
+        sorted(albums, year: \.year, title: \.title, id: \.id)
+    }
+
+    private func sorted<Album>(_ albums: [Album], year: (Album) -> Int, title: (Album) -> String,
+                               id: (Album) -> String) -> [Album] {
         albums.sorted { lhs, rhs in
             switch self {
             case .name:
                 break
             case .newest, .oldest:
-                if lhs.year != rhs.year {
-                    if lhs.year == 0 || rhs.year == 0 { return lhs.year != 0 }
-                    return self == .newest ? lhs.year > rhs.year : lhs.year < rhs.year
+                let (first, second) = (year(lhs), year(rhs))
+                if first != second {
+                    if first == 0 || second == 0 { return first != 0 }
+                    return self == .newest ? first > second : first < second
                 }
             }
-            let order = lhs.title.localizedStandardCompare(rhs.title)
-            return order != .orderedSame ? order == .orderedAscending : lhs.id < rhs.id
+            let order = title(lhs).localizedStandardCompare(title(rhs))
+            return order != .orderedSame ? order == .orderedAscending : id(lhs) < id(rhs)
         }
     }
 }
@@ -117,6 +127,12 @@ struct ArtistDetailView: View {
 
     /// Apple Music 資料庫裡、硬碟上沒有檔案的歌曲
     private var streamItems: [StreamIndex.Item] { model.streamOnlyItems(forLocalArtist: artist.name) }
+
+    /// Apple Music 的專輯沒有檔案格式，篩選格式時整段不顯示
+    private var libraryAlbums: [MusicAlbum] {
+        guard filter == .all else { return [] }
+        return albumSort.sorted(model.searching(model.libraryAlbums(forLocalArtist: artist.name), query))
+    }
 
     private var pendingReview: [LibraryTrack] {
         artist.allTracks.filter { model.index.unmatchedPaths.contains($0.path) }
@@ -233,12 +249,14 @@ struct ArtistDetailView: View {
     private func content(_ mode: ArtistPageMode, streamItems: [StreamIndex.Item]) -> some View {
         switch mode {
         case .albums:
-            if shownAlbums.isEmpty && guestTracks.isEmpty {
+            let libraryAlbums = self.libraryAlbums
+            if shownAlbums.isEmpty && guestTracks.isEmpty && libraryAlbums.isEmpty {
                 if query.isEmpty { NoFormatMatches(filter: filter) }
                 else { ContentUnavailableView.search(text: query).emptyState() }
             }
             else {
-                AlbumGrid(albums: albumSort.sorted(shownAlbums))
+                if !shownAlbums.isEmpty { AlbumGrid(albums: albumSort.sorted(shownAlbums)) }
+                if !libraryAlbums.isEmpty { LibraryAlbumSection(albums: libraryAlbums) }
                 if !guestTracks.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionHeading(title: String(localized: "其他專輯中的歌曲"))
@@ -264,6 +282,20 @@ struct ArtistDetailView: View {
                         ArtistFolderRow(folder: folder, tracks: tracks.filter { $0.folder == folder })
                     }
                 }
+            }
+        }
+    }
+}
+
+/// 歌手頁上使用者加進 Apple Music 資料庫的專輯，本地與 Apple Music 歌手頁共用
+struct LibraryAlbumSection: View {
+    let albums: [MusicAlbum]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(title: String(localized: "Apple Music 資料庫"))
+            LazyVGrid(columns: albumGridColumns, alignment: .leading, spacing: 24) {
+                ForEach(albums) { MusicAlbumCard(album: $0, notesLocalFiles: true) }
             }
         }
     }
