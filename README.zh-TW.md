@@ -21,7 +21,7 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 | 系統 | 安裝檔 | 版本 | 需求 |
 |---|---|---|---|
 | macOS | [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg) | 0.3 | macOS 26 或更新版本 |
-| Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64 位元的 Windows 11 |
+| Windows | [LosslessCompanion-0.2.0-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.2.0/LosslessCompanion-0.2.0-Setup.exe) | 0.2.0 | 64 位元的 Windows 11 |
 
 兩個安裝檔都沒有經過 Apple 或 Microsoft 認可的開發者簽章，第一次打開時系統會警告：
 

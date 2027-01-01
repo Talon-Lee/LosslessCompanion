@@ -21,7 +21,7 @@ You can download an installer or build the app yourself. No paid Apple Developer
 | System | Installer | Version | Requires |
 |---|---|---|---|
 | macOS | [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg) | 0.3 | macOS 26 or later |
-| Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64-bit Windows 11 |
+| Windows | [LosslessCompanion-0.2.0-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.2.0/LosslessCompanion-0.2.0-Setup.exe) | 0.2.0 | 64-bit Windows 11 |
 
 Neither installer is signed by a developer registered with Apple or Microsoft, so the system warns you the first time:
 
