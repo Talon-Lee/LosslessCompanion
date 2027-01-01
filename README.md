@@ -20,7 +20,7 @@ You can download an installer or build the app yourself. No paid Apple Developer
 
 | System | Installer | Version | Requires |
 |---|---|---|---|
-| macOS | [LosslessCompanion-0.2.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.2/LosslessCompanion-0.2.dmg) | 0.2 | macOS 26 or later |
+| macOS | [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg) | 0.3 | macOS 26 or later |
 | Windows | [LosslessCompanion-0.1.3-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.1.3/LosslessCompanion-0.1.3-Setup.exe) | 0.1.3 | 64-bit Windows 11 |
 
 Neither installer is signed by a developer registered with Apple or Microsoft, so the system warns you the first time:
@@ -72,12 +72,12 @@ During playback only the parts that change are updated (the status, the VU needl
 
 ### 1. Install the app
 
-1. Stop any music. Download [LosslessCompanion-0.2.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.2/LosslessCompanion-0.2.dmg), open it and double-click `LosslessCompanion.pkg`.
+1. Stop any music. Download [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg), open it and double-click `LosslessCompanion.pkg`.
 2. The installer is not notarized by Apple, so macOS blocks it the first time. Click Done, go to System Settings › Privacy & Security, scroll down to Security, click Open Anyway and confirm with your password.
 3. Follow the installer. It needs an administrator password and puts the app in Applications.
 4. On the way it lists what will be installed. You need LosslessCompanion Bridge only for Hog mode; untick it if you do not want it. You can run the installer again later to add it. Installing the Bridge stops all sound for a few seconds.
 
-**Updating from 0.1**: quit LosslessCompanion with ⌘Q, then install as above. The old version in Applications and an old Bridge are replaced, and your settings and library data stay. If your old version is somewhere else, delete it afterwards.
+**Updating from 0.2**: quit LosslessCompanion with ⌘Q, then install as above. The old version in Applications and an old Bridge are replaced, and your settings and library data stay. The Bridge in 0.3 works the same as the one in 0.2, so if you already have it you can untick it and the sound will not stop. If your old version is somewhere else, delete it afterwards.
 
 You can also build it yourself:
 
@@ -312,7 +312,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-There are about 800 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
+There are more than 900 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
 
 ```
 LosslessCompanion/
