@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO.Enumeration;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -6,7 +7,7 @@ namespace LosslessCompanion;
 
 public static partial class TrackMetadata
 {
-    public const int Version = 1;
+    public const int Version = 2;
 
     public static TrackTags Tags(string path, Dictionary<string, string> raw, bool fillGaps = true)
     {
@@ -21,6 +22,7 @@ public static partial class TrackMetadata
             Genre = Get("genre"), Composer = Get("composer"), TrackNumber = Leading(Get("track", "tracknumber")), DiscNumber = Leading(Get("disc", "discnumber")),
             Year = Leading(Get("date", "year", "TDRC", "TYER")), IsCompilation = Get("compilation", "TCMP").ToLowerInvariant() is "1" or "true",
         };
+        t.HasAlbumTag = t.Album.Length > 0;
         if (fillGaps) FillGaps(t, path);
         return t;
     }
@@ -101,13 +103,15 @@ public sealed class LocalLibrary
     public event Action? Changed;
     public event Action<int, int>? Progress;
     public IReadOnlyList<LibraryTrack> Tracks { get; private set; } = [];
+    /// <summary>Also what the current DAC cannot play; albums are grouped from these.</summary>
+    public IReadOnlyList<LibraryTrack> AllTracks { get; private set; } = [];
     public IReadOnlyDictionary<string, double> AddedAt { get; private set; } = new Dictionary<string, double>();
     public int HiddenCount { get; private set; }
 
     public LocalLibrary(string cacheFile)
     {
         this.cacheFile = cacheFile;
-        if (Store.Read<List<CacheEntry>>(cacheFile) is { } saved) foreach (var e in saved) entries[e.Path] = e;
+        if (Store.Read<List<CacheEntry>>(cacheFile) is { } saved) foreach (var e in saved) if (e?.Path != null) entries[e.Path] = e;
         Publish();
     }
 
@@ -129,7 +133,7 @@ public sealed class LocalLibrary
         {
             Path = path, Title = t.Title, Artist = string.Intern(t.Artist.Length == 0 ? t.AlbumArtist : t.Artist), Album = string.Intern(t.Album), AlbumArtist = N(t.AlbumArtist),
             Genre = N(t.Genre), Composer = N(t.Composer), TrackNumber = t.TrackNumber, DiscNumber = t.DiscNumber, Year = t.Year, IsCompilation = t.IsCompilation,
-            SampleRate = info.SampleRate, Bits = info.Bits, Frames = info.Frames, Codec = info.Codec, TagVersion = TrackMetadata.Version,
+            SampleRate = info.SampleRate, Bits = info.Bits, Frames = info.Frames, Codec = info.Codec, TagVersion = TrackMetadata.Version, HasAlbumTag = t.HasAlbumTag,
         };
     }
 
@@ -150,7 +154,7 @@ public sealed class LocalLibrary
         foreach (var root in reachable)
         {
             var inbox = Paths.Prefix(Path.Combine(root, InboxFolder));
-            foreach (var f in new DirectoryInfo(root).EnumerateFiles("*", options))
+            foreach (var f in Files(root, options))
             {
                 cancel.ThrowIfCancellationRequested();
                 if (f.Name.StartsWith('.') || f.FullName.StartsWith(inbox, StringComparison.OrdinalIgnoreCase)) continue;
@@ -166,16 +170,27 @@ public sealed class LocalLibrary
         var pending = new List<string>();
         foreach (var (path, f) in files)
         {
-            if (previous.TryGetValue(path, out var known) && known.Size == f.Size && Math.Abs(known.Modified - f.Modified) < 0.001 &&
-                (known.Track == null || known.Track.TagVersion == TrackMetadata.Version)) updated[path] = known;
+            if (previous.TryGetValue(path, out var known) && known.Size == f.Size && Math.Abs(known.Modified - f.Modified) < 0.001)
+            {
+                // Kept as it is until its tags have been read again.
+                updated[path] = known;
+                if (known.Track is { } t && t.TagVersion != TrackMetadata.Version) pending.Add(path);
+            }
             else pending.Add(path);
         }
         var done = 0;
         Parallel.ForEach(pending, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2), CancellationToken = cancel }, path =>
         {
             var f = files[path];
-            try { updated[path] = new(path, f.Size, f.Modified, Inspect(path), null); }
-            catch (Exception e) { updated[path] = new(path, f.Size, f.Modified, null, e.Message); }
+            // An older index only needs the tags: the audio was checked before, and a file that is busy now stays as it was.
+            if (updated.TryGetValue(path, out var old))
+            {
+                if (AudioFiles.Probe(path) is { } info) updated[path] = old with { Track = Make(path, info) };
+            }
+            else
+                try { updated[path] = new(path, f.Size, f.Modified, Inspect(path), null); }
+                // A file that cannot even be opened is held by another program or its drive is gone. No size matches, so it is read again next time.
+                catch (Exception e) { updated[path] = new(path, CanOpen(path) ? f.Size : -1, f.Modified, null, e.Message); }
             var n = Interlocked.Increment(ref done);
             if (n % 25 == 0 || n == pending.Count) Progress?.Invoke(n, pending.Count);
         });
@@ -183,8 +198,28 @@ public sealed class LocalLibrary
 
         var changed = pending.Count > 0 || updated.Count != previous.Count || updated.Keys.Any(k => !previous.ContainsKey(k));
         lock (gate) entries = new(updated, Paths.Comparer);
-        if (changed) Store.Write(cacheFile, updated.Values.OrderBy(e => e.Path, StringComparer.Ordinal).ToList());
+        if (changed) Store.TryWrite(cacheFile, updated.Values.OrderBy(e => e.Path, StringComparer.Ordinal).ToList());
         Publish();
+    }
+
+    /// <summary>Links to folders are followed, but not back to a folder above, which would list every song dozens of times.</summary>
+    private static FileSystemEnumerable<FileInfo> Files(string root, EnumerationOptions options) =>
+        new(root, (ref FileSystemEntry e) => (FileInfo)e.ToFileSystemInfo(), options)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry e) => !e.IsDirectory,
+            ShouldRecursePredicate = (ref FileSystemEntry e) => (e.Attributes & FileAttributes.ReparsePoint) == 0 || !LeadsBack(e.ToFullPath()),
+        };
+
+    private static bool LeadsBack(string folder)
+    {
+        try { return new DirectoryInfo(folder).ResolveLinkTarget(true) is { } to && (Paths.Same(folder, to.FullName) || Paths.IsInside(folder, to.FullName)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    private static bool CanOpen(string path)
+    {
+        try { using var f = File.OpenRead(path); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private void Publish()
@@ -195,6 +230,7 @@ public sealed class LocalLibrary
         var playable = new List<LibraryTrack>();
         var added = new Dictionary<string, double>(Paths.Comparer);
         var hidden = 0;
+        AllTracks = snapshot.Values.Select(e => e.Track).OfType<LibraryTrack>().ToList();
         foreach (var e in snapshot.Values)
         {
             if (e.Track is { } t && (caps?.CanPlay(t.SampleRate, t.Bits) ?? true)) { playable.Add(t); added[t.Path] = e.Modified; }
@@ -235,6 +271,32 @@ public sealed class LocalLibrary
     }
 }
 
+/// <summary>The cover of a file: in the file itself, then a picture in its folder, then another file of the same album.</summary>
+public static class LocalArtwork
+{
+    private static readonly string[] Names = ["cover", "folder", "front", "albumart"], Extensions = [".jpg", ".jpeg", ".png", ".webp"];
+
+    public static byte[]? Data(LibraryTrack t)
+    {
+        if (AudioFiles.Cover(t.Path) is { } embedded) return embedded;
+        var image = FolderImage(t.Folder) ?? FolderImage(Path.GetDirectoryName(t.Folder));
+        var siblings = Directory.Exists(t.Folder) ? Directory.EnumerateFiles(t.Folder)
+            .Where(f => LocalLibrary.Candidates.Contains(Path.GetExtension(f)) && !Path.GetFileName(f).StartsWith('.') && !Paths.Same(f, t.Path))
+            .Order(NaturalOrder.Shared).ToList() : [];
+        // In a folder with several albums the picture belongs to only one of them, so the album's own files come first.
+        if (image != null && !siblings.Any(f => Album(f) is { Length: > 0 } a && a != t.Album)) return File.ReadAllBytes(image);
+        return Borrowed(t, siblings) ?? (image == null ? null : File.ReadAllBytes(image));
+    }
+
+    private static string? FolderImage(string? folder) => folder != null && Directory.Exists(folder)
+        ? Directory.EnumerateFiles(folder).FirstOrDefault(f => Names.Contains(Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase) && Extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+        : null;
+
+    private static byte[]? Borrowed(LibraryTrack t, List<string> siblings) => siblings.Where(f => Album(f) == t.Album).Select(AudioFiles.Cover).FirstOrDefault(c => c != null);
+
+    private static string Album(string path) => AudioFiles.Probe(path) is { } info ? TrackMetadata.Tags(path, info.Tags).Album : "";
+}
+
 /// <summary>JSON on disk, replaced in one step so a crash never leaves half a file.</summary>
 public static class Store
 {
@@ -248,13 +310,30 @@ public static class Store
 
     public static T? Read<T>(string file) where T : class
     {
-        try { return File.Exists(file) ? JsonSerializer.Deserialize<T>(File.ReadAllBytes(file), Options) : null; }
+        try { return File.Exists(file) ? JsonSerializer.Deserialize<T>(Bytes(file), Options) : null; }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
             // Keep the unreadable file for a look instead of writing over it.
-            try { File.Copy(file, file + ".unreadable", true); } catch (IOException) { }
+            try { File.Copy(file, file + ".unreadable", true); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
             return null;
         }
+    }
+
+    /// <summary>A scanner or a backup may hold the file for a moment. Giving up at once would start empty and then save over everything.</summary>
+    private static byte[] Bytes(string file)
+    {
+        for (var tries = 0; ; tries++)
+        {
+            try { return File.ReadAllBytes(file); }
+            catch (IOException) when (tries < 20) { Thread.Sleep(100); }
+        }
+    }
+
+    /// <summary>For saving while the app runs: a full disk or a held file is noted and does not stop anything. The next change saves again.</summary>
+    public static void TryWrite<T>(string file, T value)
+    {
+        try { Write(file, value); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Error("Save " + Path.GetFileName(file), e); }
     }
 
     public static void Write<T>(string file, T value)

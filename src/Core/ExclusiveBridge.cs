@@ -12,6 +12,8 @@ public sealed record BridgeStatus(BridgeState State, bool IsEnabled, int HResult
 {
     /// <summary>Its part inside the audio process of Apple Music is connected. Only our changed AMExclusive says so before the first song.</summary>
     public bool IsAttached { get; init; }
+    /// <summary>The id Windows has for the device Apple Music opened, as <see cref="Endpoint"/> is only its name.</summary>
+    public string EndpointId { get; init; } = "";
     public bool HoldsDevice => State is BridgeState.Initializing or BridgeState.AlignRetry or BridgeState.Active or BridgeState.DisablePending;
     public string Text => State switch
     {
@@ -58,7 +60,7 @@ public static class BridgeProtocol
         var m = MemoryMarshal.Read<Message>(data);
         if (m.Magic != Magic || m.Major != Major || m.Type is not ((ushort)Kind.StatusChanged or (ushort)Kind.HelloAck)) return null;
         static string Text(char* p, int max) { var s = new ReadOnlySpan<char>(p, max); var end = s.IndexOf('\0'); return new(end < 0 ? s : s[..end]); }
-        return new((BridgeState)m.State, m.Enabled != 0, m.HResult, (int)m.BufferMs, m.Resampling != 0, (int)m.SampleRate, Text(m.EndpointName, 128), Text(m.Format, 160), Text(m.Detail, 256)) { IsAttached = m.AgentPid != 0 };
+        return new((BridgeState)m.State, m.Enabled != 0, m.HResult, (int)m.BufferMs, m.Resampling != 0, (int)m.SampleRate, Text(m.EndpointName, 128), Text(m.Format, 160), Text(m.Detail, 256)) { IsAttached = m.AgentPid != 0, EndpointId = Text(m.EndpointId, 256) };
     }
 
     public static string PipeName(string sid) => "AppleMusicExclusive.v1." + sid;

@@ -14,6 +14,8 @@ public sealed class Sidebar : Panel
     private readonly ScrollViewer list;
     private HashSet<string>? folders;
     private readonly TextBlock status = Ui.Digits("", 11);
+    private readonly Key update;
+    private TextBlock updateText = null!;
     private readonly SearchField search;
     private readonly Key back;
     private readonly Item settings;
@@ -29,12 +31,17 @@ public sealed class Sidebar : Panel
         back = Keys.Round(Icons.ChevronLeft, 28, 15, App.Nav.Back, L.T("返回"), brush: Look.Secondary).Tip(L.Hint(L.T("返回"), "Alt+←"));
         settings = Row(new Destination.Section(Place.Settings), L.T("設定"), Icons.Settings);
         settings.Row.Margin = new(Look.SelectionInset, 0);
+        // Only there when a new version waits; it leads to where it can be installed.
+        update = Keys.Quiet("", null, SettingsPage.OpenUpdates, false, t => { updateText = t; t.FontSize = 11; });
+        update.Margin = new(10, 0, 10, 0);
+        update.HorizontalAlignment = HorizontalAlignment.Left;
+        update.IsVisible = false;
         var top = new Panel { Height = 44, Background = Brushes.Transparent, Children = { Ui.Row(4, back, Ui.Text("Lossless Companion", 12, FontWeight.Medium, Look.Secondary)).Margin(10, 6, 0) } };
         Avalonia.Controls.Chrome.WindowDecorationProperties.SetElementRole(top, WindowDecorationsElementRole.TitleBar);
         Avalonia.Controls.Chrome.WindowDecorationProperties.SetElementRole(back, WindowDecorationsElementRole.User);
         list = new() { Content = Ui.Layers(light, rows), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new(0, 2, 0, 12) };
         Children.Add(Ui.Rows("Auto,Auto,*,Auto", top, search.Margin(8, 2, 8, 8), list,
-            Ui.Column(2, Ui.Layers(below, settings.Row), status.Margin(18, 2, 12, 12)).Margin(0, 6)));
+            Ui.Column(2, Ui.Layers(below, settings.Row), status.Margin(18, 2, 12, 4), update).Margin(0, 6, 0, 8)));
         rows.LayoutUpdated += (_, _) => Light(false);
         settings.Row.LayoutUpdated += (_, _) => Light(false);
     }
@@ -64,6 +71,8 @@ public sealed class Sidebar : Panel
         if (kind == 0 && statusKind == 0) status.Text = line; else Change.Reword(status, line);
         statusKind = kind;
         status.Tip(m.MusicProblem);
+        update.IsVisible = App.Updates.Ready != null;
+        if (App.Updates.Ready is { } ready) { updateText.Text = L.T("新版本 {0} 已下載", ready.Version); update.Named(updateText.Text); }
         var now = string.Join('|', m.Folders.Playlists.Select(p => p.Id + p.Name)) + "\n" + string.Join('|', m.Music.Playlists.Select(p => p.Id + p.Name)) + L.IsEnglish;
         if (now != signature)
         {

@@ -37,7 +37,6 @@ public static class ArtworkStore
     private static readonly Dictionary<string, Entry> Memory = [];
     private static readonly Dictionary<string, Task<byte[]?>> Reading = [];
     private static readonly SemaphoreSlim Disk = new(4), Net = new(2);
-    private static readonly string[] Names = ["cover", "folder", "front", "albumart"], Extensions = [".jpg", ".jpeg", ".png", ".webp"];
     private static long clock;
     private const long Limit = 96 << 20;
     public static long Size { get; private set; }
@@ -117,11 +116,7 @@ public static class ArtworkStore
             await Disk.WaitAsync();
             try
             {
-                if (AudioFiles.Cover(t.Path) is { } embedded) return embedded;
-                foreach (var folder in new[] { t.Folder, Path.GetDirectoryName(t.Folder) })
-                    if (folder != null && Directory.Exists(folder))
-                        foreach (var f in Directory.EnumerateFiles(folder))
-                            if (Names.Contains(Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase) && Extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase)) return await File.ReadAllBytesAsync(f);
+                if (LocalArtwork.Data(t) is { } own) return own;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             finally { Disk.Release(); }

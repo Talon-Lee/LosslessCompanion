@@ -19,7 +19,7 @@ public sealed class MainWindow : Window
     public MorphLayer Panels { get; private set; } = null!;
     private FlightLayer flight = null!;
     private bool showsPlayer, showsQueue, showsSidebar = true;
-    private const double SideWidth = 236, QueueWidth = 320;
+    private const double SideWidth = 236, QueueWidth = 320, DragStrip = 12;
     /// <summary>Close means quit, not hide.</summary>
     public bool Quits { get; set; }
 
@@ -67,13 +67,16 @@ public sealed class MainWindow : Window
         queue = new();
         player = new() { IsVisible = false, Opacity = 0 };
         Sheets = new();
-        WindowDecorationProperties.SetElementRole(bar, WindowDecorationsElementRole.TitleBar);
-        foreach (var c in bar.Children) WindowDecorationProperties.SetElementRole(c, WindowDecorationsElementRole.User);
+        // Only the strip above the controls moves the window: a press that misses the volume by a little must not drag it.
+        // The bar has to claim the rest itself, or Windows takes its upper 32 px for the title bar.
+        WindowDecorationProperties.SetElementRole(bar, WindowDecorationsElementRole.User);
+        var strip = new Border { Height = DragStrip, VerticalAlignment = VerticalAlignment.Top, Background = Brushes.Transparent };
+        WindowDecorationProperties.SetElementRole(strip, WindowDecorationsElementRole.TitleBar);
         sideSlot = new() { Child = side, Width = showsSidebar ? SideWidth : 0, ClipToBounds = true };
         side.Width = SideWidth;
         side.HorizontalAlignment = HorizontalAlignment.Right;
         queueSlot = new() { Width = showsQueue ? QueueWidth : 0, ClipToBounds = true, Child = Ui.Columns("1,*", Ui.Line(true), queue).With(g => { g.Width = QueueWidth; g.HorizontalAlignment = HorizontalAlignment.Left; }) };
-        var right = Ui.Rows("Auto,1,*", bar, Ui.Line(), Ui.Columns("*,Auto", App.Nav, queueSlot));
+        var right = Ui.Rows("Auto,1,*", Ui.Layers(bar, strip), Ui.Line(), Ui.Columns("*,Auto", App.Nav, queueSlot));
         library = Ui.Columns("Auto,Auto,*", sideSlot, Ui.Line(true), right);
         flight = new();
         flight.Flying += on => { bar.HidesCover = on; player.HidesCover = on; };

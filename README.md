@@ -35,7 +35,8 @@ The library in these pictures is made up.
 
 1. Download `LosslessCompanion-<version>-Setup.exe` from [Releases](https://github.com/Talon-Lee/LosslessCompanion/releases) and run it. It installs for your user only and needs no administrator rights.
 2. The setup is not signed, so Windows SmartScreen may warn about an unknown publisher. The release notes give the SHA-256 of the file, so that you can check your download with `Get-FileHash`.
-3. On the first start, add the folder with your music. Your Apple Music library is read from the Apple Music app's own database and never changed.
+3. Later versions install themselves: the app looks for a new release on GitHub, checks its SHA-256 and sets it up when you quit, or at once with the button in Settings. You can turn this off there.
+4. On the first start, add the folder with your music. Your Apple Music library is read from the Apple Music app's own database and never changed.
 
 For lossless streams, set these in Apple Music under Settings › Playback:
 
@@ -53,6 +54,8 @@ Settings, matches and caches are in `%LOCALAPPDATA%\LosslessCompanion`. Uninstal
 - **Songs you start in Apple Music itself** appear in the play bar too, and next, previous and pause work on them. You can turn this off in Settings.
 - **Queue**: the list icon at the right of the play bar. Local and streamed songs can be mixed in any order.
 - **Player**: click the artwork or the title in the play bar, or press Ctrl+L.
+- **VU meter**: shows local files as they play. For an exclusive stream it needs the changed AMExclusive described below; without that it follows the matched local file, if there is one.
+- **Task bar**: right-click the button of the app to play, pause, skip or quit.
 - **Signal path**: click the format next to the volume slider to see every step between the file and the DAC.
 - **Unmatched** lists files that have a similar song in your Apple Music library, for you to decide. **Local Only** has those without one. When a song has no match, right-click it to choose its file by title, artist or location.
 - **Search** covers your files, your Apple Music library and the Apple Music catalog. For the catalog the search text goes to Apple's public iTunes Search API.
@@ -64,20 +67,26 @@ Local files can be FLAC, ALAC, WAV, AIFF or CAF. Lossy files are hidden.
 
 AMExclusive is a separate project by AntiOblivionis and is not part of the setup. Lossless Companion talks to it so that the DAC can pass between local files and streams.
 
-Everything below was tested with a changed AMExclusive. The change is in [`amexclusive/pause-release.patch`](amexclusive/pause-release.patch), on top of its commit 184a595:
+The app works best with a changed AMExclusive. The change is in [`amexclusive/pause-release.patch`](amexclusive/pause-release.patch), on top of its commit 34099a9 (1.93):
 
 - The DAC is given back as soon as Lossless Companion asks for it.
 - A stream stops exactly between two songs when a local file is next.
 - A stream goes on without repeating or skipping music after a pause.
+- When another stream is next in the queue, the song that Apple Music would play next by itself is not heard.
+- The level of what goes to the DAC is reported, for the VU meter. The samples are only measured, never changed.
 
-With the released AMExclusive versions the app works too, but changing from a stream to a local file takes a few seconds, and some music may repeat or be left out after a pause.
+With the released AMExclusive versions the app works too, but changing from a stream to a local file takes a few seconds, some music may repeat or be left out after a pause, and the next song of Apple Music can be heard for a moment before the one of the queue.
 
 ## What has been tested
 
-On one PC with Windows 11, one USB DAC (CS43198) and Apple Music 1.7.3.59:
+On one PC with Windows 11, one USB DAC (CS43198) and Apple Music 1.7.3.59, with an earlier version of the app and the change on top of AMExclusive 184a595:
 
 - Lossless streams of 16-bit/44.1 kHz and 24-bit/44.1, 48, 88.2 and 96 kHz reached the exclusive output unchanged and in their own format.
 - The change between a local file and a stream took 0.16 seconds or less, in both directions. Albums played on without a stop of the DAC.
+
+On the same PC with the change on top of AMExclusive 1.93: 16-bit/44.1 kHz and 24-bit/44.1 and 48 kHz streams reached the exclusive output in their own format, without gaps, also after jumps, pauses and a change to a local file.
+
+Only tested against a simulated DAC and a simulated Apple Music so far: the VU meter for streams, and keeping Apple Music's own next song silent.
 
 Not tested: streams of 176.4 and 192 kHz, media keys, other DACs.
 

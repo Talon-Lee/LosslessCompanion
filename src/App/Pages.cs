@@ -62,12 +62,13 @@ public sealed class CoverCard : Panel
         return this;
     }
 
-    public CoverCard Show(MusicAlbum a)
+    /// <param name="notesLocalFiles">On a local artist's page the artist says nothing new; that it is on disk too does.</param>
+    public CoverCard Show(MusicAlbum a, bool notesLocalFiles = false)
     {
-        Show(a.Title, a.Artist, Cover.Of(a.Entries[0]));
+        Show(a.Title, notesLocalFiles && a.Entries.Any(e => App.Model.Match(e) != null) ? L.T("本地也有") : a.Artist, Cover.Of(a.Entries[0]));
         var songs = App.Model.Index.CompletedAlbums.GetValueOrDefault(a.Id) ?? a.Entries.Select(e => new AlbumSong(e, null)).ToList();
         (Open, Play) = (() => App.Nav.Open(new Destination.MusicAlbum(a.Id)), () => App.Model.Play(songs, null, a.Id));
-        Menu = () => [Menus.Item(L.T("播放"), Play!), .. Commands.Queueing(() => App.Model.Items(songs, a.Id))];
+        Menu = () => [Menus.Item(L.T("播放"), Play!), Menus.Item(L.T("循環播放專輯"), () => App.Model.Loop(songs, a.Id)), .. Commands.Queueing(() => App.Model.Items(songs, a.Id))];
         return this;
     }
 
@@ -502,20 +503,23 @@ public sealed class AlbumPage(string id) : Page
     private TrackList<LibraryTrack>? list;
     private List<LibraryTrack> shown = [];
 
+    /// <summary>The folder may hold one album again, or several since the page was opened.</summary>
+    private AlbumGroup? Find() => Model.Index.AlbumsById.GetValueOrDefault(id) ?? Model.Index.AlbumsById.GetValueOrDefault(AlbumGrouping.Folder(id));
+
     protected override void Refresh()
     {
-        if (Model.Index.AlbumsById.GetValueOrDefault(id) is not { } a) { Fill(Ui.Empty(L.T("這個資料夾目前沒有可播放的音檔"), Icons.Album)); return; }
+        if (Find() is not { } a) { Fill(Ui.Empty(L.T("這個資料夾目前沒有可播放的音檔"), Icons.Album)); return; }
         Backdrop(Cover.Of(a.Representative));
         var key = "album:" + a.Id;
         void Sort(TrackSort s) { Model.Settings.SetSort(key, s); Update(); }
         void Update() { shown = Model.Sorted(a.Tracks, Model.Settings.Sort(key)); list!.Show(shown); }
         // Marks only make sense on an album that is partly in Apple Music.
-        list ??= Lists.Files(() => shown, () => Model.Settings.Sort(key), Sort, marks: t => Model.IsLocalOnly(t) && Model.Index.AlbumsById[id].Tracks.Any(x => Model.Apple(x) != null));
+        list ??= Lists.Files(() => shown, () => Model.Settings.Sort(key), Sort, marks: t => Model.IsLocalOnly(t) && Find()?.Tracks.Any(x => Model.Apple(x) != null) == true);
         var facts = L.T("{0} 首歌曲，{1}，{2} / {3}-bit", a.Tracks.Count, Format.LongDuration(a.TotalDuration), Format.SampleRates(a.SampleRates), a.BestFormat.Bits);
         var artist = new ArtistLink(15, FontWeight.Medium) { Text = a.Artist };
         Fill(new DetailHeader(a.Title, side => { var v = new ArtworkView(side, Look.ArtworkRadius); v.Show(Cover.Of(a.Representative)); return DetailHeader.Shadowed(v, Look.ArtworkRadius); },
                 [artist, DetailHeader.Line(string.Join(L.T("，"), new[] { a.Year > 0 ? a.Year.ToString() : "", a.Genre == GenreName.Unclassified ? "" : a.Genre }.Where(s => s.Length > 0))).With(t => t.IsVisible = t.Text!.Length > 0), DetailHeader.Line(facts)],
-                [Keys.Pill(L.T("播放"), Icons.Play, () => Model.Play(shown), true), Keys.Pill(L.T("隨機播放"), Icons.Shuffle, () => Model.Play(shown, shuffled: true)), More(() => Commands.Album(a).Skip(3))]),
+                [Keys.Pill(L.T("播放"), Icons.Play, () => Model.Play(shown), true), Keys.Pill(L.T("隨機播放"), Icons.Shuffle, () => Model.Play(shown, shuffled: true)), More(() => Commands.Album(a).Skip(2))]),
             Lists.SortMenu(() => Model.Settings.Sort(key), Sort, L.T("專輯順序"), true).At(HorizontalAlignment.Right), list);
         Update();
     }
@@ -685,20 +689,18 @@ public sealed class ArtistPage(string name) : Page
             switch (mode)
             {
                 case Mode.Albums:
-                    var albums = a.Albums.Where(x => x.Tracks.Any(Fits)).ToList();
-                    albums = (order switch
-                    {
-                        0 => albums.OrderBy(x => x.Year == 0).ThenByDescending(x => x.Year),
-                        1 => albums.OrderBy(x => x.Year == 0).ThenBy(x => x.Year),
-                        _ => albums.OrderBy(_ => 0),
-                    }).ThenBy(x => x.Title, NaturalOrder.Shared).ToList();
+                    var albums = ArtistAlbumOrder.Sorted(a.Albums.Where(x => x.Tracks.Any(Fits)), order, x => x.Year, x => x.Title);
                     var grid = Cards.Grid((c, i) => c.Show(albums[i]));
                     grid.Show(albums.Count);
+                    var music = ArtistAlbumOrder.Sorted(ArtistAlbumOrder.Matching(Model.Streams.LibraryAlbums(a.Name), words), order);
+                    var musicGrid = Cards.Grid((c, i) => c.Show(music[i], notesLocalFiles: true));
+                    musicGrid.Show(music.Count);
                     var guests = a.Guests.Where(Fits).ToList();
                     shown = guests;
                     list = Lists.Files(() => shown);
                     list.Show(guests);
-                    content.Children.Add(albums.Count + guests.Count == 0 ? NoResults(search.Text) : Ui.Column(Look.PageSpacing, albums.Count > 0 ? grid : null, guests.Count > 0 ? Ui.Column(10, Heading(L.T("其他專輯中的歌曲")), list) : null));
+                    content.Children.Add(albums.Count + music.Count + guests.Count == 0 ? NoResults(search.Text) : Ui.Column(Look.PageSpacing, albums.Count > 0 ? grid : null,
+                        music.Count > 0 ? Ui.Column(10, Heading(L.T("Apple Music 資料庫")), musicGrid) : null, guests.Count > 0 ? Ui.Column(10, Heading(L.T("其他專輯中的歌曲")), list) : null));
                     break;
                 case Mode.Tracks:
                     const string key = "local.artist";
@@ -762,20 +764,44 @@ public sealed class StreamArtistPage(string name) : Page
     protected override void Refresh()
     {
         if (Model.Streams.Named(name) is not { } a) { Fill(Ui.Empty(L.T("Apple Music 資料庫裡沒有這位歌手的歌曲。"), Icons.Mic)); return; }
-        var songs = a.Entries.Select(e => new AlbumSong(e, null)).ToList();
+        var playlists = Model.Music.Playlists;
+        var listed = playlists.SelectMany(p => p.Entries).Select(e => e.TrackId).ToHashSet(StringComparer.Ordinal);
+        var albums = new StreamArtistAlbums(a.Entries, Model.Streams.LibraryAlbumsOf(name), Model.Index.MusicAlbumsByTrack.GetValueOrDefault, listed.Contains);
+        var songs = albums.Songs.Select(e => new AlbumSong(e, null)).ToList();
         var id = "artist:" + a.Name;
-        var albums = a.Entries.Select(e => Model.Index.MusicAlbumsByTrack.GetValueOrDefault(e.TrackId)).OfType<MusicAlbum>().Distinct().ToList();
+        Control Grid<T>(List<T> items, Action<CoverCard, T> show)
+        {
+            var grid = Cards.Grid((c, i) => show(c, items[i]));
+            grid.Show(items.Count);
+            return grid;
+        }
+        void Show(CoverCard c, StreamArtistAlbums.Bucket b)
+        {
+            if (b.Album is { } music) { c.Show(music); return; }
+            // No album page to open: the song is shown in the first playlist that holds it.
+            var first = b.Entries[0];
+            var playlist = playlists.FirstOrDefault(p => p.Entries.Any(e => e.TrackId == first.TrackId));
+            var own = b.Entries.Select(e => new AlbumSong(e, null)).ToList();
+            c.Show(b.Title, L.T("{0} 首歌曲", own.Count), Cover.Of(first));
+            c.Open = () => { if (playlist == null) return; App.Nav.Open(new Destination.Playlist(playlist.Id)); (App.Nav.Top as EntryPage)?.Reveal(first.TrackId); };
+            c.Play = () => Model.Play(own, null, id);
+            c.Menu = () => [Menus.Item(L.T("播放"), c.Play), .. Commands.Queueing(() => Model.Items(own, id))];
+        }
+        Control? Section(string title, int count, Func<Control> grid) => count > 0 ? Ui.Column(10, Heading(title), grid()) : null;
         void Update()
         {
             content.Children.Clear();
             if (showsSongs || albums.Count == 0) { list = Lists.Songs(id, () => songs); list.Show(songs); content.Children.Add(list); return; }
-            var grid = Cards.Grid((c, i) => c.Show(albums[i]));
-            grid.Show(albums.Count);
-            content.Children.Add(grid);
+            // Headings only tell something when there are albums of the artist's own to set apart.
+            if (albums.Library.Count == 0) { content.Children.Add(Grid(albums.Others.Concat(albums.PlaylistOnly).OrderByDescending(b => b.Year).ThenBy(b => b.Title, NaturalOrder.Shared).ToList(), Show)); return; }
+            content.Children.Add(Ui.Column(Look.PageSpacing,
+                Section(L.T("Apple Music 資料庫"), albums.Library.Count, () => Grid(albums.Library, (c, x) => c.Show(x))),
+                Section(L.T("其他專輯"), albums.Others.Count, () => Grid(albums.Others, Show)),
+                Section(L.T("只在播放列表裡"), albums.PlaylistOnly.Count, () => Grid(albums.PlaylistOnly, Show))));
         }
         Fill(new DetailHeader(a.Name, side => { var v = new ArtworkView(side, side / 2); v.Show(Cover.Of(a.Entries[0])); return DetailHeader.Shadowed(v, side / 2); },
                 [DetailHeader.Line(L.T("{0} 張專輯", albums.Count) + L.T("，") + L.T("{0} 首歌曲", songs.Count)), DetailHeader.Line(L.T("這位歌手在你的硬碟上沒有檔案"))],
-                [Keys.Pill(L.T("播放"), Icons.Play, () => Model.Play(songs, null, id), true), Keys.Pill(L.T("隨機播放"), Icons.Shuffle, () => Model.Play(songs, null, id, shuffled: true)), AlbumPage.More(() => Commands.Queueing(() => Model.Items(songs, id)))]),
+                [Keys.Pill(L.T("播放"), Icons.Play, () => Model.Play(songs, null, id), true), Keys.Pill(L.T("隨機播放"), Icons.Shuffle, () => Model.Play(songs, null, id, shuffled: true)), AlbumPage.More(() => [Menus.Item(L.T("循環播放專輯"), () => Model.Loop(songs, id)), Menus.Line, .. Commands.Queueing(() => Model.Items(songs, id))])]),
             new Segmented<bool>(L.T("檢視方式"), [false, true], showsSongs, s => L.T(s ? "歌曲" : "專輯"), s => { showsSongs = s; Update(); Change.FadeIn(content); }), content);
         Update();
     }

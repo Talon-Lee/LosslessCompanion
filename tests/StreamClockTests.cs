@@ -57,4 +57,20 @@ public class StreamClockTests
         clock.Report(3, 122.1);
         Assert.InRange(clock.At(122.1), 3, 4);
     }
+
+    [Fact]
+    public void ASongThatIsStillLoadingIsNotCountedOn()
+    {
+        var clock = new StreamClock();
+        clock.Restart(100, true);
+        for (var t = 100.3; t < 105; t += 1.1) { clock.Report(0, t); Assert.InRange(clock.At(t + 1), 0, 0.999); }
+        clock.Report(1, 105);
+        Assert.InRange(clock.At(105.1), 1, 2);
+        // The same song from its start again.
+        clock.Seek(0, 110);
+        Assert.InRange(clock.At(113), 0, 0.999);
+        // Anywhere else the place goes on without a report.
+        clock.Seek(60, 120);
+        Assert.InRange(clock.At(121), 60.9, 61.1);
+    }
 }

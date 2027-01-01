@@ -28,18 +28,18 @@ public sealed class Transport : Panel
         Children.Add(Ui.Columns("Auto,*,Auto", repeat, middle.At(HorizontalAlignment.Center), stop));
     }
 
-    public static void Cycle() => P.Repeat = P.Repeat switch { RepeatMode.Off => RepeatMode.All, RepeatMode.All => RepeatMode.One, _ => RepeatMode.Off };
+    public static void Cycle() => P.Repeat = P.Repeat switch { RepeatMode.Off => RepeatMode.All, RepeatMode.All => RepeatMode.Album, RepeatMode.Album => RepeatMode.One, _ => RepeatMode.Off };
 
     public void Update()
     {
         var idle = P.Status == PlaybackStatus.Idle;
         repeat.Resting = P.Repeat == RepeatMode.Off ? 0 : 0.08;
-        BarKeys.SwapIcon(repeatIcon, P.Repeat == RepeatMode.One ? Icons.RepeatOne : Icons.RepeatAll);
+        BarKeys.SwapIcon(repeatIcon, P.Repeat switch { RepeatMode.One => Icons.RepeatOne, RepeatMode.Album => Icons.RepeatAlbum, _ => Icons.RepeatAll });
         repeatIcon.Fill = P.Repeat == RepeatMode.Off ? Look.Secondary : Look.Ink;
-        repeat.BarTip(L.T(P.Repeat switch { RepeatMode.Off => "重複：關閉", RepeatMode.All => "重複：全部", _ => "重複：單曲" }), "Ctrl+R", distance);
+        repeat.BarTip(L.T(P.Repeat switch { RepeatMode.Off => "重複：關閉", RepeatMode.All => "重複：全部", RepeatMode.Album => "重複：專輯", _ => "重複：單曲" }), "Ctrl+R", distance);
         previous.IsEnabled = !idle;
         play.IsEnabled = P.Status is PlaybackStatus.Playing or PlaybackStatus.Paused;
-        next.IsEnabled = !idle && (P.Index + 1 < P.Queue.Count || P.Repeat == RepeatMode.All || P.Current?.IsAutoplay == true);
+        next.IsEnabled = !idle && (P.Index + 1 < P.Queue.Count || P.Repeat == RepeatMode.All || P.LoopsAlbum || P.Current?.IsAutoplay == true);
         var playing = P.Status == PlaybackStatus.Playing;
         BarKeys.SwapIcon(playIcon, playing ? Icons.Pause : Icons.Play);
         play.Named(L.T(playing ? "暫停" : "播放")).BarTip(L.T(playing ? "暫停" : "播放"), L.T("空白鍵"), distance);
@@ -56,6 +56,7 @@ public sealed class SignalStatus : Panel
     private sealed class Chip
     {
         private readonly Ellipse dot = Tags.Dot(Look.Accent);
+        private readonly Control mark = Ui.Icon(Icons.WarningFill, 11, Look.Orange);
         private readonly TextBlock route = Ui.Text("", 11, FontWeight.SemiBold), format = Ui.Digits("", 11, Look.Ink, FontWeight.Medium), device = Ui.Text("", 11, brush: Look.Secondary);
         public readonly Control[] Lines;
         public readonly StackPanel View;
@@ -63,7 +64,7 @@ public sealed class SignalStatus : Panel
         public Chip()
         {
             device.MaxWidth = 190;
-            Lines = [Ui.Row(5, dot, route, format), device];
+            Lines = [Ui.Row(5, dot, route, format), Ui.Row(4, mark, device)];
             View = Ui.Column(3, Lines).With(s => { s.Margin = new(8, 5); s.VerticalAlignment = VerticalAlignment.Center; });
         }
 
@@ -74,6 +75,10 @@ public sealed class SignalStatus : Panel
             var local = item.Route == PlaybackRoute.Local;
             (dot.Fill, dot.Stroke, dot.StrokeThickness) = (local ? Look.Accent : null, local ? null : Look.Secondary, local ? 0 : 1);
             route.Text = L.T(local ? "本地" : "串流");
+            var stray = local ? null : m.StrayWarning;
+            // The warning names two devices, so it may take a second line.
+            mark.IsVisible = stray != null;
+            (device.TextWrapping, device.MaxLines) = stray != null ? (TextWrapping.Wrap, 2) : (TextWrapping.NoWrap, 1);
             if (local)
             {
                 format.Text = p.Source is { } s ? Format.Spec(s.SampleRate, s.Bits) : "";
@@ -84,8 +89,8 @@ public sealed class SignalStatus : Panel
             {
                 var b = m.Bridge.Status;
                 format.Text = b is { State: BridgeState.Active, SampleRate: > 0 } ? Format.SampleRate(b.SampleRate) : "";
-                device.Text = b is { State: BridgeState.Active } ? b.Endpoint : "Apple Music";
-                device.Foreground = b is { State: BridgeState.Failed } ? Look.Orange : Look.Secondary;
+                device.Text = stray ?? (b is { State: BridgeState.Active } ? m.BridgeDevice ?? "Apple Music" : "Apple Music");
+                device.Foreground = stray != null || b is { State: BridgeState.Failed } ? Look.Orange : Look.Secondary;
             }
         }
     }
@@ -146,12 +151,13 @@ public static class SignalPath
         else
         {
             var b = m.Bridge.Status;
-            Head(b?.Text ?? L.T(ExclusiveBridge.IsInstalled ? "Apple Music 尚未連上 AMExclusive" : "Apple Music 經過 Windows 混音"), b?.State == BridgeState.Active, b?.State == BridgeState.Failed || (b == null && !ExclusiveBridge.IsInstalled));
+            var stray = m.StrayWarning;
+            Head(b?.Text ?? L.T(ExclusiveBridge.IsInstalled ? "Apple Music 尚未連上 AMExclusive" : "Apple Music 經過 Windows 混音"), b?.State == BridgeState.Active, stray != null || b?.State == BridgeState.Failed || (b == null && !ExclusiveBridge.IsInstalled));
             if (b != null)
             {
                 if (b.SampleRate > 0) Step(L.T("DAC 格式"), Format.SampleRate(b.SampleRate) + (b.Format.Length > 0 ? $"\n{b.Format}" : ""));
                 Step(L.T("系統混音"), b.State == BridgeState.Active ? L.T("已略過") : L.T("使用中"), b.State != BridgeState.Active);
-                if (b.Endpoint.Length > 0) Step(L.T("裝置"), b.Endpoint);
+                if (m.BridgeDevice is { } name) Step(L.T("裝置"), stray ?? name, stray != null);
                 if (b.BufferMs > 0) Step(L.T("緩衝"), $"{b.BufferMs} ms");
                 if (b.State == BridgeState.Failed && b.Detail.Length > 0) Step(L.T("原因"), b.Detail, true);
             }
@@ -204,7 +210,7 @@ public sealed class Display : Border
     private readonly Panel artSlot;
     private readonly StackPanel idle;
     private readonly TextBlock problem = Ui.Text("", 12, brush: Look.Secondary, wraps: true);
-    private readonly Progress progress = new(14, false);
+    private readonly Progress progress = new(20, false);
     private readonly StereoMeter meter = new(1);
     private readonly Grid content;
 

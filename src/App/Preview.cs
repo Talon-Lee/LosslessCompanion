@@ -68,7 +68,7 @@ public static class Preview
         public event Action? Changed;
         private Task Set(Action a) { a(); Changed?.Invoke(); return Task.CompletedTask; }
         public bool Continues(QueueItem from, QueueItem to) => false;
-        public Task PlayAsync(QueueItem i, QueueItem? from, CancellationToken cancel) => Set(() => { entry = i.Stream; offset = 0; since.Restart(); });
+        public Task PlayAsync(QueueItem i, QueueItem? from, SongChange change, CancellationToken cancel) => Set(() => { entry = i.Stream; offset = 0; since.Restart(); });
         public Task PrepareAsync(QueueItem item, CancellationToken cancel) => Task.CompletedTask;
         public double StartLead => 0;
         public bool PlaysOut => false;

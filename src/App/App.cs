@@ -13,6 +13,11 @@ public sealed class App : Application
     public static AppModel Model { get; set; } = null!;
     public static Navigation Nav { get; set; } = null!;
     public static MainWindow Window { get; set; } = null!;
+    public static Updater Updates { get; private set; } = null!;
+    /// <summary>Restarts into the downloaded version; set by the platform.</summary>
+    public static Action? Install { get; set; }
+    /// <summary>Started after an update in the background: nothing is shown until it is asked for.</summary>
+    public static bool StartsHidden { get; set; }
     /// <summary>There is an icon in the notification area to come back from.</summary>
     public static bool CanHide { get; set; }
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -48,7 +53,9 @@ public sealed class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             Launch(post => Dispatcher.UIThread.Post(post));
-            desktop.MainWindow = Window;
+            // The lifetime shows the main window it has when it starts; one given later stays unseen.
+            if (StartsHidden) Dispatcher.UIThread.Post(() => desktop.MainWindow = Window);
+            else desktop.MainWindow = Window;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
             desktop.ShutdownRequested += (_, _) => Window.Quits = true;
             desktop.Exit += (_, _) => Model.Dispose();
@@ -62,6 +69,7 @@ public sealed class App : Application
     public static void Launch(Action<Action> post, Func<string?>? findMusic = null)
     {
         Model = new(post, Stream, () => Now, findMusic);
+        Updates = new(AppPaths.Updates, AppPaths.File("update-v1.json"), typeof(App).Assembly.GetName().Version!);
         ApplyTheme();
         if (Current!.PlatformSettings is { } platform) platform.ColorValuesChanged += (_, _) => { if (Model.Settings.Appearance == AppearanceMode.System) ApplyTheme(); };
         Window = new();
@@ -72,12 +80,17 @@ public sealed class App : Application
         Model.Loudness.Changed += () => Window.Update();
         Model.Folders.Changed += () => Nav.Invalidate();
         Model.Settings.Changed += () => Window.Update();
+        Updates.Changed += () => post(() => Window.StatusChanged());
         var timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(100) };
         var fine = new DispatcherTimer(DispatcherPriority.Send) { Interval = TimeSpan.FromMilliseconds(10) };
         fine.Tick += (_, _) => { Model.Player.Tick(); if (!Model.Player.IsHandingOver) fine.Stop(); };
         timer.Tick += (_, _) => { Model.Tick(); Window.Tick(); if (Model.Player.IsHandingOver) fine.Start(); };
         timer.Start();
     }
+
+    public static bool AppleMusicPlays => Model.Stream.Current is { IsPlaying: true };
+    public static InstallFacts InstallFacts(bool busy = false, double away = 0) =>
+        new(Updates.Ready != null, !Model.Settings.NoAutoUpdate, Updates.Attempts, Model.Player.Status, AppleMusicPlays, busy, away);
 
     private static DispatcherTimer? tidy;
     /// <summary>Reading a library leaves far more behind than the app needs afterwards, and nothing else would ask for its return. So that is done once it has come to rest.</summary>

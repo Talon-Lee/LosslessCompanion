@@ -13,12 +13,14 @@ public sealed class StreamClock
     private readonly List<double> starts = [];
     private double held, heldAt, ignoreUntil = double.MinValue;
     private bool isRunning;
+    /// <summary>A song from its start that has not been reported past its first second. It may still be loading, so the time is not counted on.</summary>
+    private bool isStarting;
 
     /// <summary>Another song: nothing known before counts.</summary>
-    public void Restart(double at, bool playing) { starts.Clear(); (held, heldAt, isRunning, ignoreUntil) = (0, at, playing, double.MinValue); }
+    public void Restart(double at, bool playing) { starts.Clear(); (held, heldAt, isRunning, ignoreUntil, isStarting) = (0, at, playing, double.MinValue, true); }
 
     /// <summary>After a jump Apple Music shows the old place for a moment.</summary>
-    public void Seek(double to, double at) { starts.Clear(); (held, heldAt, ignoreUntil) = (to, at, at + 1.2); }
+    public void Seek(double to, double at) { starts.Clear(); (held, heldAt, ignoreUntil, isStarting) = (to, at, at + 1.2, to <= 0); }
 
     public void SetRunning(bool playing, double at)
     {
@@ -32,6 +34,7 @@ public sealed class StreamClock
     public void Report(double position, double at)
     {
         if (at < ignoreUntil) return;
+        if (position >= 1) isStarting = false;
         if (!isRunning)
         {
             // Paused: the finer place from before the pause is kept as long as it agrees.
@@ -48,8 +51,7 @@ public sealed class StreamClock
     public double At(double now)
     {
         if (!isRunning) return held;
-        if (starts.Count == 0) return held + Math.Max(0, now - heldAt);
-        var place = now + (starts.Max() + starts.Min() + 1) / 2;
-        return Math.Max(0, place);
+        var place = starts.Count == 0 ? held + Math.Max(0, now - heldAt) : Math.Max(0, now + (starts.Max() + starts.Min() + 1) / 2);
+        return isStarting ? Math.Min(place, 0.99) : place;
     }
 }

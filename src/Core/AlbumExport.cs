@@ -44,7 +44,7 @@ public static class AlbumExport
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var t in album.Tracks)
             {
-                var path = FileNames.Unique($"{folder}/{Below(t.Folder, album.Id, true)}{Path.GetFileName(t.Path)}", names);
+                var path = FileNames.Unique($"{folder}/{Below(t.Folder, album.Folder, true)}{Path.GetFileName(t.Path)}", names);
                 entries.Add(new(path, t.Path, null, Size(t.Path)));
                 var record = plays(t.Path);
                 rows.Add(string.Join(',', new[] { album.Artist, album.Title, t.Title, path, (record?.Count ?? 0).ToString(), record?.LastPlayed.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") ?? "" }.Select(Field)));
@@ -52,7 +52,7 @@ public static class AlbumExport
             // Covers and booklets go along; other files in the folder may have nothing to do with this album.
             foreach (var source in album.Tracks.Select(t => t.Folder).Distinct(Paths.Comparer))
                 foreach (var file in Files(source).Where(f => Extras.Contains(Path.GetExtension(f))).Order(StringComparer.Ordinal))
-                    entries.Add(new(FileNames.Unique($"{folder}/{Below(source, album.Id, false)}{Path.GetFileName(file)}", names), file, null, Size(file)));
+                    entries.Add(new(FileNames.Unique($"{folder}/{Below(source, album.Folder, false)}{Path.GetFileName(file)}", names), file, null, Size(file)));
         }
         // Excel only takes a file for UTF-8 with this mark at the start.
         var text = new UTF8Encoding(true).GetPreamble().Concat(Encoding.UTF8.GetBytes(string.Join("\r\n", rows) + "\r\n")).ToArray();

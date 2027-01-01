@@ -244,4 +244,132 @@ public class CoreTests
         var cut = MusicDb.Inflate(MusicDbFile())[..700];
         Assert.True(MusicDb.Parse(cut).Library.Count <= 1);
     }
+
+    [Fact] public void AMusicDbThatIsStillBeingWrittenIsNotReadAsASmallerLibrary()
+    {
+        var f = MusicDbFile();
+        BinaryPrimitives.WriteUInt32LittleEndian(f.AsSpan(8), (uint)f.Length);
+        Assert.Equal(2, MusicDb.Parse(MusicDb.Inflate(f)).Library.Count);
+        Assert.Throws<InvalidDataException>(() => MusicDb.Inflate(f[..161]));
+        Assert.Throws<InvalidDataException>(() => MusicDb.Inflate(f[..^5]));
+    }
+
+    [Fact] public void TwoListsWithOneIdAreOne()
+    {
+        var m = Favourites(false, Playlist(20, 0, "Mine", false, 1), Playlist(20, 0, "Again", false, 2));
+        Assert.Equal("Mine", Assert.Single(m.Playlists).Name);
+    }
+
+    private static string Json(string text)
+    {
+        var file = Path.Combine(Directory.CreateTempSubdirectory().FullName, "store.json");
+        File.WriteAllText(file, text);
+        return file;
+    }
+
+    [Fact] public void NullsInAStoreAreLeftOut()
+    {
+        Assert.Empty(new MatchReviewStore(Json("""{"links":null,"localOnly":null}""")).Decisions.Links);
+        Assert.Empty(new MatchReviewStore(Json("""{"links":{"a":null}}""")).Decisions.Links);
+        Assert.Empty(new AlbumMergeStore(Json("""{"merges":{"a":{}}}""")).Merges.Owners());
+        Assert.Empty(new FolderPlaylistStore(Json("[null,{}]")).Playlists);
+        var plays = new PlayCountStore(Json("""{"a":null}"""));
+        plays.Record("a", DateTime.UtcNow);
+        Assert.Equal(1, plays.Count("a"));
+        Assert.Empty(new LocalLibrary(Json("[null,{}]")).AllTracks);
+        var s = AppSettings.Load(Json("""{"libraryFolders":null,"outputs":null,"trackSorts":null,"playlistPreferences":null,"deviceId":null}"""));
+        Assert.Empty(s.LibraryFolders);
+        Assert.NotNull(s.Output(s.DeviceId));
+        Assert.Equal(TrackSort.Original, s.Sort("x"));
+    }
+
+    [Fact] public void AStoreHeldForAMomentIsWaitedFor()
+    {
+        var file = Json("""{"/a.flac":{"count":5,"lastPlayed":"2026-01-01T00:00:00Z"}}""");
+        var held = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var release = new Thread(() => { Thread.Sleep(250); held.Dispose(); });
+        release.Start();
+        var plays = new PlayCountStore(file);
+        release.Join();
+        Assert.Equal(5, plays.Count("/a.flac"));
+    }
+
+    [Fact] public void ASaveThatCannotBeWrittenStopsNothing()
+    {
+        // A folder in the place of the file fails like a full disk or a held file does.
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        AppSettings.Load(folder).Flush();
+        var plays = new PlayCountStore(folder);
+        plays.Record("/a.flac", DateTime.UtcNow);
+        Assert.Equal(1, plays.Count("/a.flac"));
+    }
+
+    [Fact] public void SavingSettingsWhileTheyChangeDoesNotThrow()
+    {
+        var s = AppSettings.Load(Json("{}"));
+        for (var i = 0; i < 2000; i++) s.TrackSorts["k" + i] = "x";
+        var stop = false;
+        var ui = new Thread(() => { for (var i = 0; !Volatile.Read(ref stop); i++) { s.TrackSorts["n" + i % 50000] = "y"; s.TrackSorts.Remove("n" + (i - 100) % 50000); } });
+        ui.Start();
+        try { for (var i = 0; i < 100; i++) s.Flush(); }
+        finally { Volatile.Write(ref stop, true); ui.Join(); }
+    }
+
+    // A second of silence, small enough to write hundreds.
+    private static byte[] Wave()
+    {
+        var m = new MemoryStream();
+        var w = new BinaryWriter(m);
+        const int bytes = 44_100 * 4;
+        w.Write("RIFF"u8); w.Write(36 + bytes); w.Write("WAVEfmt "u8); w.Write(16); w.Write((short)1); w.Write((short)2); w.Write(44_100); w.Write(44_100 * 4);
+        w.Write((short)4); w.Write((short)16); w.Write("data"u8); w.Write(bytes); w.Write(new byte[bytes]);
+        return m.ToArray();
+    }
+
+    [Fact] public void SongsLostWithTheirDriveDuringAScanComeBack()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        var music = Path.Combine(root, "music");
+        Directory.CreateDirectory(music);
+        for (var i = 0; i < 100; i++) File.WriteAllBytes(Path.Combine(music, $"{i}.wav"), Wave());
+        var library = new LocalLibrary(Path.Combine(root, "library.json"));
+        var once = new Lock();
+        var gone = false;
+        // Windows does not move a folder while a file in it is open, which another thread of the scan may have just then.
+        library.Progress += (_, _) =>
+        {
+            lock (once)
+                while (!gone)
+                    try { Directory.Move(music, music + "-away"); gone = true; }
+                    catch (IOException) { Thread.Sleep(1); }
+        };
+        library.Scan([music]);
+        Assert.True(library.Tracks.Count < 100);
+        Directory.Move(music + "-away", music);
+        library.Scan([music]);
+        Assert.Equal(100, library.Tracks.Count);
+    }
+
+    [Fact] public void ALinkBackToAFolderAboveIsNotFollowed()
+    {
+        var music = Directory.CreateTempSubdirectory().FullName;
+        var album = Path.Combine(music, "album");
+        Directory.CreateDirectory(album);
+        File.WriteAllBytes(Path.Combine(album, "song.wav"), Wave());
+        // Windows lets only some users make links.
+        try { Directory.CreateSymbolicLink(Path.Combine(album, "back"), music); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        var library = new LocalLibrary(Path.Combine(Directory.CreateTempSubdirectory().FullName, "library.json"));
+        library.Scan([music]);
+        Assert.Single(library.Tracks);
+    }
+
+    [Fact] public void AScanShowsWhatItFoundEvenWhenItCannotBeSaved()
+    {
+        var music = Directory.CreateTempSubdirectory().FullName;
+        File.WriteAllBytes(Path.Combine(music, "song.wav"), Wave());
+        var library = new LocalLibrary(Directory.CreateTempSubdirectory().FullName);
+        library.Scan([music]);
+        Assert.Single(library.Tracks);
+    }
 }

@@ -1,4 +1,5 @@
 using Avalonia.Input;
+using LosslessCompanion.Interface;
 
 namespace LosslessCompanion.UI;
 
@@ -188,8 +189,8 @@ public sealed class StereoMeter : Panel
 /// <summary>The position in the song: its loudness as bars, or a line while that is not known or not wanted.</summary>
 public sealed class Scrubber : Control
 {
-    private const double Pitch = 3, BarWidth = 2;
     private readonly double height;
+    private WaveLayout layout;
     private float[] bars = [];
     private object? barsOf;
     private double? drag;
@@ -224,9 +225,9 @@ public sealed class Scrubber : Control
             scheduled = false;
             if (!IsEffectivelyVisible) return;
             // Only when something would look different: a bar turns dark every second or two, a line or the position mark moves by half a pixel.
-            var x = P.Duration > 0 ? P.Elapsed / P.Duration * Bounds.Width : 0;
+            var x = P.Duration > 0 ? P.Shown / P.Duration * Bounds.Width : 0;
             var whole = bar > 0 && !IsPointerOver && drag == null;
-            var changed = whole ? Played(x / Bounds.Width, bar) != drawnBar : Math.Abs(x - drawnAt) >= 0.5;
+            var changed = whole ? layout.Played(x) != drawnBar : Math.Abs(x - drawnAt) >= 0.5;
             if (changed && t.TotalSeconds - last >= 1 / 30.0) { last = t.TotalSeconds; InvalidateVisual(); }
             Wake();
         });
@@ -237,7 +238,7 @@ public sealed class Scrubber : Control
         double w = Bounds.Width, h = Bounds.Height;
         c.FillRectangle(Brushes.Transparent, new(Bounds.Size));
         if (w <= 0) return;
-        var fraction = drag ?? (P.Duration > 0 ? Math.Clamp(P.Elapsed / P.Duration, 0, 1) : 0);
+        var fraction = drag ?? (P.Duration > 0 ? Math.Clamp(P.Shown / P.Duration, 0, 1) : 0);
         drawnAt = fraction * w;
         bar = -1;
         var active = IsPointerOver || drag != null;
@@ -249,23 +250,22 @@ public sealed class Scrubber : Control
             if (fraction > 0) c.DrawRectangle(Look.InkAt(0.75), null, new RoundedRect(new Rect(0, (h - t) / 2, w * fraction, t), t / 2.0));
             return;
         }
-        var count = Math.Max(1, (int)(w / Pitch));
-        if (!ReferenceEquals(barsOf, profile) || bars.Length != count) (bars, barsOf) = (profile.Bars(count), profile);
         var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        layout = WaveLayout.For(w, scale);
+        var count = layout.Count;
+        if (!ReferenceEquals(barsOf, profile) || bars.Length != count) (bars, barsOf) = (profile.Bars(count), profile);
         double Snap(double v) => Math.Round(v * scale) / scale;
         var grow = active ? 1 : 0.82;
-        (bar, drawnBar) = (count, Played(fraction, count));
+        (bar, drawnBar) = (count, layout.Played(w * fraction));
+        IBrush played = Look.InkAt(0.85), ahead = Look.InkAt(0.24);
+        var middle = Snap(h / 2);
         for (var i = 0; i < count; i++)
         {
-            var bar = Snap(Math.Max(2, bars[i] * height * grow));
-            var x = (i + 0.5) * w / count;
-            c.DrawRectangle(x / w <= fraction ? Look.InkAt(0.75) : Look.InkAt(0.2), null, new RoundedRect(new Rect(Snap(x - BarWidth / 2), Snap((h - bar) / 2), BarWidth, bar), BarWidth / 2));
+            var tall = WaveLayout.Height(bars[i], height * grow, scale);
+            c.DrawRectangle(i < drawnBar ? played : ahead, null, new RoundedRect(new Rect(layout.X(i), middle - tall / 2, layout.BarWidth, tall), layout.BarWidth / 2));
         }
         if (active) c.FillRectangle(Look.InkAt(0.9), new(Snap(w * fraction - 0.5), (h - height) / 2, 1, height));
     }
-
-    /// <summary>A bar counts as played when its middle lies left of the position.</summary>
-    private static int Played(double fraction, int count) => Math.Clamp((int)Math.Floor(fraction * count + 0.5), 0, count);
 
     protected override void OnPointerEntered(PointerEventArgs e) { base.OnPointerEntered(e); InvalidateVisual(); }
     protected override void OnPointerExited(PointerEventArgs e) { base.OnPointerExited(e); InvalidateVisual(); }
@@ -337,7 +337,7 @@ public sealed class Progress : Panel
     public void Tick()
     {
         var p = App.Model.Player;
-        var at = preview ?? p.Elapsed;
+        var at = preview ?? p.Shown;
         elapsed.Text = Format.Time(at);
         remaining.Text = p.Duration > 0 ? "-" + Format.Time(Math.Max(0, p.Duration - at)) : "";
     }

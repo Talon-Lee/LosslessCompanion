@@ -49,11 +49,25 @@ public sealed class SettingsPage : Page
             Form();
         };
         Model.StatusChanged += OnStatus;
-        DetachedFromVisualTree += (_, _) => Model.StatusChanged -= OnStatus;
+        Model.Player.Changed += OnPlayer;
+        App.Updates.Changed += OnUpdate;
+        DetachedFromVisualTree += (_, _) => { Model.StatusChanged -= OnStatus; Model.Player.Changed -= OnPlayer; App.Updates.Changed -= OnUpdate; };
         directory.LayoutUpdated += (_, _) => Light(false);
     }
 
     private void OnStatus() { if (current is Category.AppleMusic or Category.Playback or Category.Library && !IsPointerOver) Refresh(); else if (current is Category.AppleMusic or Category.Library) Refresh(); }
+
+    // The button to restart waits for the music to end.
+    private void OnPlayer() { if (current == Category.About) Refresh(); }
+    private void OnUpdate() => Dispatcher.UIThread.Post(OnPlayer);
+
+    /// <summary>The next settings page, or the one on screen, opens at the updates.</summary>
+    public static void OpenUpdates()
+    {
+        current = Category.About;
+        if (App.Nav.Top is SettingsPage page) page.Show(Category.About);
+        else App.Nav.Go(new Destination.Section(Place.Settings));
+    }
 
     protected override void Refresh() { items = Items().ToList(); Directory(); Form(); }
 
@@ -105,7 +119,6 @@ public sealed class SettingsPage : Page
         form.Children.Clear();
         picked.Text = Name(current);
         if (!pick.IsVisible) form.Children.Add(Heading(Name(current)));
-        if (current == Category.About) { form.Children.Add(About()); return; }
         if (current == Category.Shortcuts) { form.Children.Add(Shortcuts()); return; }
         var group = Group();
         foreach (var i in items.Where(i => i.In == current))
@@ -120,6 +133,7 @@ public sealed class SettingsPage : Page
         }
         flash = null;
         form.Children.Add(group);
+        if (current == Category.About) form.Children.Add(About());
     }
 
     private static Border Group() => new() { Background = Look.InkAt(0.035), CornerRadius = new(Look.ArtworkRadius), ClipToBounds = true, Child = new StackPanel() };
@@ -162,7 +176,7 @@ public sealed class SettingsPage : Page
         yield return new(Category.Playback, L.T("背景播放時顯示歌曲通知"), L.T("App 不在前景時，每換一首歌就在螢幕右下角顯示歌名、歌手與專輯封面，點一下回到 App。"), () => Toggle(L.T("背景播放時顯示歌曲通知"), !S.NoNotifications, v => S.NoNotifications = !v));
 
         yield return new(Category.Meters, L.T("顯示響度波形"), L.T("本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放，結果存在快取。Apple Music 串流沒有波形。"), () => Toggle(L.T("顯示響度波形"), !S.NoWaveform, v => S.NoWaveform = !v));
-        yield return new(Category.Meters, L.T("顯示 VU 錶"), L.T("串流的歌如果有配對的本地檔案，指針會照那份檔案的響度走。"), () => Toggle(L.T("顯示 VU 錶"), !S.NoVUMeter, v => S.NoVUMeter = !v));
+        yield return new(Category.Meters, L.T("顯示 VU 錶"), L.T("獨佔輸出的串流由新版 AMExclusive 測量。沒有新版時，有配對本地檔案的歌會照那份檔案的響度走。"), () => Toggle(L.T("顯示 VU 錶"), !S.NoVUMeter, v => S.NoVUMeter = !v));
         yield return new(Category.Meters, L.T("VU 錶 0 VU 基準"), L.T("依歌曲校準時，0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準時，指針代表實際電平。"),
             () => Choice(L.T("VU 錶 0 VU 基準"), VUZero.Choices, () => S.VUZero, VUZero.Title, v => { S.VUZero = v; Save(); }));
 
@@ -176,9 +190,30 @@ public sealed class SettingsPage : Page
         yield return new(Category.AppleMusic, L.T("顯示直接在 Apple Music 播放的歌"), L.T("開啟時，你在 Apple Music 選的歌會顯示在播放列與播放視窗，換歌、暫停與進度都會同步。只影響顯示，不影響音質：開或關，聲音走的路徑都一樣。"), () => Toggle(L.T("顯示直接在 Apple Music 播放的歌"), !S.NoMusicPlayback, v => S.NoMusicPlayback = !v));
         yield return new(Category.AppleMusic, L.T("跟隨 Apple Music 自動播放"), L.T("開啟時，佇列的最後一首播完後，Apple Music 自動接著播的歌會顯示在播放列。關閉時，最後一首播完就暫停 Apple Music。"), () => Toggle(L.T("跟隨 Apple Music 自動播放"), !S.NoAutoplay, v => S.NoAutoplay = !v), Words: "Autoplay");
 
+        yield return new(Category.About, L.T("自動更新"), L.T("在背景下載 GitHub 上的新版本。結束 App 時，或沒有播放又放在背景 10 分鐘後安裝，不打斷音樂。"), () => Toggle(L.T("自動更新"), !S.NoAutoUpdate, v => S.NoAutoUpdate = !v), Words: "Update GitHub");
+        yield return new(Category.About, L.T("目前版本 {0}", App.Updates.Running), UpdateDetail(), UpdateKeys, true, L.T("檢查更新") + " Update Version");
+
         var d = m.Review.Decisions;
         yield return new(Category.Review, L.T("未匹配校閱"), $"{L.T("手動連結")} {L.T("{0} 首", d.Links.Count)}{L.Comma}{L.T("標記為僅本地")} {L.T("{0} 首", d.LocalOnly.Count)}", () => Keys.Pill(L.T("前往校閱"), null, () => App.Nav.Go(new Destination.Section(Place.Unmatched)), compact: true));
         if (!d.IsEmpty) yield return new(Category.Review, L.T("清除所有校閱…"), L.T("這些曲目會回到未匹配清單。音檔與 Apple Music 資料庫都不受影響。"), () => Keys.Pill(L.T("清除"), null, () => Dialogs.Ask(L.T("清除所有手動連結與「僅本地」標記？"), L.T("這些曲目會回到未匹配清單。音檔與 Apple Music 資料庫都不受影響。"), L.T("清除"), () => { m.Review.ClearAll(); Refresh(); }, true), compact: true));
+    }
+
+    private static Control UpdateKeys()
+    {
+        var u = App.Updates;
+        var busy = u.State is UpdateState.Checking or UpdateState.Downloading;
+        var check = Keys.Pill(L.T("檢查更新"), Icons.Sync, () => _ = Task.Run(u.CheckAsync), compact: true).With(k => k.IsEnabled = !busy);
+        if (u.Ready == null) return check;
+        var restart = Keys.Pill(L.T("重新啟動並更新"), null, () => App.Install?.Invoke(), true, true).With(k => k.IsEnabled = UpdateRules.Installs(InstallMoment.Pressed, App.InstallFacts()));
+        return Ui.Row(8, check, restart);
+    }
+
+    private static string UpdateDetail()
+    {
+        var u = App.Updates;
+        var text = u.Describe();
+        if (u.Ready == null || UpdateRules.Installs(InstallMoment.Pressed, App.InstallFacts())) return text;
+        return text + (L.IsEnglish ? " " : "") + L.T("停止播放後就能重新啟動。");
     }
 
     private static string? Capability()

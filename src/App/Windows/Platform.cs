@@ -32,7 +32,18 @@ public static partial class Platform
         using var call = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + AppId + ".Show");
         using var end = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + AppId + ".Quit");
         if (quits) return isFirst ? 0 : AskToQuit(mine, end);
-        if (!isFirst) { call.Set(); return 0; }
+        var commands = TaskbarMenu.Commands.Select(c => new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + AppId + c)).ToArray();
+        if (Array.IndexOf(TaskbarMenu.Commands, args.FirstOrDefault()) is >= 0 and var command)
+        {
+            // Without a running copy there is nothing to control, and a command must not start the app.
+            if (!isFirst) commands[command].Set();
+            return 0;
+        }
+        // Started after an update in the background: a copy that is already there stays where it is.
+        App.StartsHidden = args.Contains("--hidden");
+        if (!isFirst) { if (!App.StartsHidden) call.Set(); return 0; }
+        // The setup is replacing the files and starts the app itself when it is done.
+        if (Updating.IsInstalling) return 0;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Unhandled: " + e.ExceptionObject);
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("Task", e.Exception); e.SetObserved(); };
         Log.Write($"Start {typeof(Platform).Assembly.GetName().Version} on {Environment.OSVersion.Version}");
@@ -41,8 +52,10 @@ public static partial class Platform
         if (SystemParametersInfo(0x1042, 0, out var animates, 0) != 0) Motion.Reduced = animates == 0;
         TitleFingerprint.JapaneseReader = Read;
         App.Stream = m => new AppleMusicTransport(m.Bridge);
-        App.Started = (app, desktop) => Begin(app, desktop, call, end);
-        return run();
+        App.Started = (app, desktop) => Begin(app, desktop, [call, end, .. commands]);
+        var code = run();
+        Updating.AfterRun();
+        return code;
     }
 
     /// <summary>The setup program has to replace the files, which only works once the running copy has gone. 0 when it has.</summary>
@@ -64,21 +77,37 @@ public static partial class Platform
         catch (Exception) { return null; }
     }
 
-    private static void Begin(App app, IClassicDesktopStyleApplicationLifetime desktop, EventWaitHandle call, EventWaitHandle end)
+    private static void Begin(App app, IClassicDesktopStyleApplicationLifetime desktop, EventWaitHandle[] calls)
     {
         // A mistake in one page must not stop the music.
         Dispatcher.UIThread.UnhandledException += (_, e) => { Log.Error("Interface", e.Exception); e.Handled = true; };
         new Thread(() =>
         {
-            try { while (true) if (WaitHandle.WaitAny([call, end]) == 0) Dispatcher.UIThread.Post(() => App.Window.Reveal()); else Dispatcher.UIThread.Post(Quit); }
+            try
+            {
+                while (true)
+                {
+                    Action act = WaitHandle.WaitAny(calls) switch
+                    {
+                        0 => () => App.Window.Reveal(),
+                        1 => () => { Updating.Called(); Quit(); },
+                        2 => () => App.Model.Player.TogglePause(),
+                        3 => () => App.Model.Player.Next(),
+                        4 => () => App.Model.Player.Previous(),
+                        _ => Quit,
+                    };
+                    Dispatcher.UIThread.Post(act);
+                }
+            }
             catch (ObjectDisposedException) { }
         }) { IsBackground = true, Name = "Calls" }.Start();
         MakeTray(app);
+        Updating.Begin(desktop);
         controls = new();
         App.Window.Opened += (_, _) => controls.Attach(App.Window.TryGetPlatformHandle()?.Handle ?? 0);
         App.Model.Player.Changed += controls.Update;
         App.Model.Player.Changed += UpdateTray;
-        desktop.Exit += (_, _) => { controls.Dispose(); tray?.Dispose(); (App.Model.Stream as IDisposable)?.Dispose(); AppleMusicVeil.Stop(); };
+        desktop.Exit += (_, _) => { TaskbarMenu.Clear(); controls.Dispose(); tray?.Dispose(); (App.Model.Stream as IDisposable)?.Dispose(); AppleMusicVeil.Stop(); };
         // A run that ended in the middle of a song's start has left Apple Music invisible.
         _ = Task.Run(AppleMusicVeil.Restore);
 
@@ -134,6 +163,7 @@ public static partial class Platform
         toggle.IsEnabled = next.IsEnabled = previous.IsEnabled = item != null;
         // The system cuts longer texts in the middle of a character.
         var tip = item == null ? "Lossless Companion" : $"{item.Title} — {item.Artist}";
+        TaskbarMenu.Update(p.Status, item != null);
         tray.ToolTipText = tip.Length > 120 ? tip[..119] + "…" : tip;
     }
 

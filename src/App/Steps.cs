@@ -4,7 +4,7 @@ using Avalonia.Media.Imaging;
 namespace LosslessCompanion.UI;
 
 /// <summary>The app driven by a list of steps, for screenshots here and for trying it out on a PC: size=1040x640 theme=Moon dark light en zh go=Albums
-/// album=0 playlist=0 play=0 jump=2 seek=60 queue=on player=on scroll=300 review pick merge export close</summary>
+/// album=0 playlist=0 play=0 jump=2 repeat=Album seek=60 queue=on player=on scroll=300 review pick merge export close</summary>
 public static class Steps
 {
     private static AppModel M => App.Model;
@@ -29,6 +29,7 @@ public static class Steps
             case "play": var p = M.Music.Playlists[n]; M.Play(p.Entries.Select(e => new AlbumSong(e, null)), null, p.Id); break;
             case "playalbum": M.Play(M.Index.Albums[n].Tracks); break;
             case "jump": M.Player.Jump(n); break;
+            case "repeat": M.Player.Repeat = Enum.Parse<RepeatMode>(value); break;
             case "seek": M.Player.Seek(Number(value)); break;
             case "queue": App.Window.ShowsQueue = on; break;
             case "sidebar": App.Window.ShowsSidebar = on; break;

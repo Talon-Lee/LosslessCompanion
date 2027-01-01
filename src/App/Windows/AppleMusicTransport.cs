@@ -41,6 +41,8 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
     private int orders;
     /// <summary>When a song was last told to play in the window, and when Apple Music last began to play.</summary>
     private long pressedAt, playingAt;
+    /// <summary>The count of shown songs when it was told.</summary>
+    private int pressedFrom;
     /// <summary>How often the place in the song went on since the start of the app although it was said to rest.</summary>
     private int moves;
     private double reported;
@@ -206,9 +208,14 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
 
     private bool Shows(MusicEntry e) => Current is { } c && (c with { Duration = 0 }).Matches(e);
 
-    public async Task PlayAsync(QueueItem item, QueueItem? from, CancellationToken cancel)
+    public async Task PlayAsync(QueueItem item, QueueItem? from, SongChange change, CancellationToken cancel)
     {
         orders++;
+        // First of all, because another song may still be looked for.
+        var (isPressed, isStale) = (false, false);
+        if (change != SongChange.Cut) isStale = await Silence(item.Stream!, change == SongChange.Over, () => isPressed, cancel);
+        // Asked for the DAC a moment ago, AMExclusive would let this song wait as well, unless there was a pause before it.
+        else if (PlaysOut && Now - announcedAt < RequestTime && IsPlaying && session is { } s) await Do("Pause", async () => await s.TryPauseAsync());
         await starting.WaitAsync(cancel);
         if (bridge is { WaitsForDevice: true, Status.HoldsDevice: false }) _ = Learn(Environment.TickCount64, cancel);
         try
@@ -217,14 +224,55 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
             if (pressing is { IsCompleted: false } old) await Task.WhenAny(old, Task.Delay(4000, cancel));
             var isLoading = IsLoading || (playingAt < pressedAt && Environment.TickCount64 - pressedAt < SettleTime * 1000);
             (pressing, isTold, pressedAt) = (null, false, 0);
-            await StartAsync(item, from, isLoading, cancel);
+            await StartAsync(item, from, change, isStale, isLoading, cancel);
             (pressing, isTold) = (null, false);
         }
         catch (Exception x) when (x is not (StreamException or OperationCanceledException)) { Log.Error("Apple Music", x); throw new StreamException(L.T("無法在 Apple Music 播放這首歌")); }
-        finally { starting.Release(); }
+        finally { isPressed = true; starting.Release(); }
     }
 
-    private async Task StartAsync(QueueItem item, QueueItem? from, bool isLoading, CancellationToken cancel)
+    /// <summary>
+    /// Apple Music goes on to a song of its own about a second before the end of this one is heard, and the song of the queue takes as long to start. Asked for
+    /// the DAC, AMExclusive plays this one to its end and keeps the other one silent. Paused after that, it gives the DAC to the next song that plays at once,
+    /// which otherwise waits for a second and a half too. Before Apple Music has gone on, a pause would cut off the end, so that is waited for.
+    /// </summary>
+    /// <returns>Whether Apple Music has gone on, but still shows the song before.</returns>
+    private async Task<bool> Silence(MusicEntry wanted, bool isOver, Func<bool> isPressed, CancellationToken cancel)
+    {
+        if (!PlaysOut || session is not { } s || !IsPlaying) return false;
+        var (before, place) = (shown, reported);
+        // The place can go back to the start before the title changes.
+        bool IsGone() => isOver || shown != before || reported < place - 5;
+        await KeepOff(() => IsGone() || !IsPlaying || cancel.IsCancellationRequested, GoOnTime);
+        cancel.ThrowIfCancellationRequested();
+        if (!IsPlaying) return false;
+        await bridge.AskForDevice();
+        var waited = Stopwatch.StartNew();
+        if (IsGone())
+        {
+            await Do("Pause", async () => await s.TryPauseAsync());
+            await Until(() => !IsPlaying, 0.5, cancel);
+            Log.Write($"Apple Music: its own next song is kept silent, {(IsPlaying ? "still playing" : "paused")} after {waited.ElapsedMilliseconds} ms");
+        }
+        else Log.Write("Apple Music: has not gone on at the end");
+        _ = Stay();
+        return IsGone() && shown == before;
+
+        // For as long as the wanted song is looked for: a pause in the first moments of a song is not always obeyed.
+        async Task Stay()
+        {
+            for (var total = Stopwatch.StartNew(); total.Elapsed.TotalSeconds < SettleTime && !cancel.IsCancellationRequested;)
+            {
+                if (await Until(() => isPressed() || Shows(wanted) || cancel.IsCancellationRequested, RequestTime - 0.3)) return;
+                await bridge.AskForDevice();
+            }
+        }
+    }
+    /// <summary>How long AMExclusive keeps the DAC free after it was asked, and how long the next song of Apple Music is waited for.</summary>
+    private const double RequestTime = 1.5, GoOnTime = 1;
+    private double announcedAt = double.MinValue;
+
+    private async Task StartAsync(QueueItem item, QueueItem? from, SongChange change, bool isStale, bool isLoading, CancellationToken cancel)
     {
         var e = item.Stream!;
         var watch = Stopwatch.StartNew();
@@ -232,7 +280,7 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
         ready = null;
         var before = shown;
         var s = session;
-        if (s != null && place?.TrackId != e.TrackId && Shows(e) && Current is { IsStopped: false } same)
+        if (s != null && !isStale && (place?.TrackId != e.TrackId || change != SongChange.Cut) && Shows(e) && Current is { IsStopped: false } same)
         {
             if (same.Position > 0.5) await SeekAsync(0);
             await SliderLetsGo(cancel);
@@ -242,7 +290,7 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
             Log.Write($"Apple Music: same song again after {watch.ElapsedMilliseconds} ms");
             return;
         }
-        if (s != null && from != null && Continues(from, item) && Shows(from.Stream!))
+        if (s != null && from != null && change == SongChange.Cut && Continues(from, item) && Shows(from.Stream!))
         {
             isTold = true;
             await s.TrySkipNextAsync();
@@ -253,7 +301,7 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
             }
             isTold = false;
         }
-        pressedAt = Environment.TickCount64;
+        (pressedAt, pressedFrom) = (Environment.TickCount64, before);
         if (place is { } p && p.TrackId == e.TrackId && await Ask(w => AppleMusicWindow.Press(w, p.FromPlaylist), item, looked.GetValueOrDefault(e.TrackId), PlayTime, cancel) is { } pressed)
         {
             await Follow(e, pressed, before, cancel);
@@ -384,8 +432,11 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
     /// </summary>
     public async Task PauseAsync()
     {
-        if (session is not { } s || !IsPlaying) return;
+        wishes++;
+        // Told to go on a moment ago, it may not do so yet, and would take no notice of a pause.
         var order = orders;
+        if (!IsPlaying && resumedAt + ResumeTime - Now is > 0 and var wait) await Until(() => IsPlaying || orders != order, wait);
+        if (session is not { } s || !IsPlaying || orders != order) return;
         var isNew = pressedAt != 0 && playingAt >= pressedAt && Environment.TickCount64 - playingAt < NewTime;
         if (IsLoading)
         {
@@ -397,6 +448,10 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
         await Until(() => !IsPlaying, 2);
         if (isNew) repeating = MakeSure(s, order);
     }
+    /// <summary>Counts pauses and resumes, so that the latest one counts.</summary>
+    private int wishes;
+    private double resumedAt = double.MinValue;
+    private const double ResumeTime = 1;
     private const long NewTime = 3000, LoadLimit = 1600;
     private bool IsLoading => bridge.WaitsForDevice && pressedAt != 0 && playingAt >= pressedAt && bridge.ReadyAt < pressedAt && Environment.TickCount64 - playingAt < LoadLimit;
 
@@ -432,10 +487,19 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
 
     public async Task WithdrawAsync()
     {
-        var (order, told) = (orders, isTold);
+        var (order, told, before, isSure) = (orders, isTold, moves, true);
+        // The song before can still play while the other one is being pressed. Left alone, it would be taken for that one below.
+        if (pressing != null && IsPlaying && shown == pressedFrom && session is { } s)
+        {
+            await Do("Pause", async () => await s.TryPauseAsync());
+            await Until(() => !IsPlaying || orders != order, 0.5);
+            isSure = false;
+        }
         if (pressing is { } press) told |= await Task.WhenAny(press, Task.Delay(4000)) != press || (press.IsCompletedSuccessfully && press.Result != null);
-        if (told) await KeepOff(() => IsPlaying || orders != order, SettleTime);
+        if (told) await KeepOff(() => IsPlaying || orders != order || moves - before > 1, SettleTime);
         if (orders != order) return;
+        // Or it was the other one already, which takes a pause in its first moment only for show.
+        if (!IsPlaying && !isSure && session is { } now) await MakeSure(now, order);
         if (IsPlaying) Log.Write("Apple Music: a start that is not wanted any more is taken back");
         await PauseAsync();
         await repeating;
@@ -453,7 +517,11 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
         await bridge.Release(ReleaseTime);
     }
 
-    public Task AnnounceAsync() => bridge.AskForDevice();
+    public Task AnnounceAsync()
+    {
+        announcedAt = Now;
+        return bridge.AskForDevice();
+    }
 
     /// <summary>For half a second after a jump Apple Music holds its slider. Then it is as it was before the jump, playing or paused, whatever it was told in between.</summary>
     private const double SliderTime = 0.7;
@@ -475,11 +543,13 @@ public sealed class AppleMusicTransport : IStreamTransport, IDisposable
 
     public Task ResumeAsync() => Do("Resume", async () =>
     {
-        var order = ++orders;
+        var (order, wish) = (++orders, ++wishes);
         if (session is not { } s) return;
         await SliderLetsGo();
         // Another song may have been chosen meanwhile. Apple Music would load the old one first and be seconds late with the new one.
-        if (orders == order) await s.TryPlayAsync();
+        if (orders != order || wishes != wish) return;
+        resumedAt = Now;
+        await s.TryPlayAsync();
     });
     public Task NextAsync() => Do("Next", async () => { orders++; if (session is { } s) await s.TrySkipNextAsync(); });
     public Task PreviousAsync() => Do("Previous", async () => { orders++; if (session is { } s) await s.TrySkipPreviousAsync(); });

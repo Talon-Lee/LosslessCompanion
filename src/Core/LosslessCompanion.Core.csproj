@@ -4,6 +4,7 @@
     <RootNamespace>LosslessCompanion</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="LosslessCompanion.Tests" />
     <EmbeddedResource Include="hant-hans.txt" LogicalName="hant-hans.txt" />
     <EmbeddedResource Include="en.json" LogicalName="en.json" />
     <EmbeddedResource Include="en-windows.json" LogicalName="en-windows.json" />

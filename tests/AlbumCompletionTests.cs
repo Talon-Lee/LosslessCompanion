@@ -10,11 +10,11 @@ public class AlbumCompletionTests
         [.. titles.Select((t, i) => Make.Track(t, album: album, number: i + 1, seconds: 200 + i * 10, path: $"{folder}/{i + 1}.flac"))];
 
     /// <summary>The steps of the app: match, group, complete.</summary>
-    private static Dictionary<string, List<AlbumSong>> Completed(IEnumerable<LibraryTrack> files, MusicEntry[] entries, bool merged = false)
+    private static Dictionary<string, List<AlbumSong>> Completed(IEnumerable<LibraryTrack> files, MusicEntry[] entries, AlbumMerges? merges = null)
     {
         var tracks = files.ToList();
         var r = MatchResolver.Resolve(tracks, entries, new());
-        return AlbumCompletion.Songs(MusicRecents.AllAlbums(entries), Browser.Albums(tracks, new Dictionary<string, double>(), r.Apple, new()), r.Matches, r.Apple, _ => merged);
+        return AlbumCompletion.Songs(MusicRecents.AllAlbums(entries), Browser.Albums(tracks, new Dictionary<string, double>(), r.Apple, merges ?? new()), r.Matches, r.Apple, a => merges?.Merges.ContainsKey(a.Id) == true);
     }
 
     private static string[] Rows(List<AlbumSong> songs) => [.. songs.Select(s => s.Apple?.Title ?? "* " + s.Local!.Title)];
@@ -36,7 +36,8 @@ public class AlbumCompletionTests
         LibraryTrack[] loose = [Make.Track("One", album: "One", seconds: 200, path: "/m/singles/1.flac"), Make.Track("Two", album: "Two", seconds: 210, path: "/m/singles/2.flac")];
         MusicEntry[] entries = [E("One", 1, 200, "One - Single")];
         Assert.Empty(Completed(loose, entries));
-        Assert.Equal(2, Completed(loose, entries, merged: true).Values.Single().Count);
+        var ids = Browser.Albums(loose, new Dictionary<string, double>(), new Dictionary<string, MusicEntry>(), new()).Select(a => a.Id).ToList();
+        Assert.Equal(2, Completed(loose, entries, new AlbumMerges().Merge(ids[0], [ids[1]], null, MergedContents.Of(loose))).Values.Single().Count);
     }
 
     [Fact] public void ExtrasGoToOneEditionAndSplitFoldersAreJoined()

@@ -7,6 +7,8 @@ public sealed class TrackTags
     public string Title = "", Artist = "", AlbumArtist = "", Album = "", Genre = "", Composer = "";
     public int TrackNumber, DiscNumber, Year;
     public bool IsCompilation;
+    /// <summary>There was an album name before the gaps were filled.</summary>
+    public bool HasAlbumTag;
 }
 
 /// <summary>A local file that can be played bit-perfect.</summary>
@@ -28,6 +30,8 @@ public sealed class LibraryTrack : IEquatable<LibraryTrack>
     public long Frames { get; init; }
     public string Codec { get; init; } = "";
     public int TagVersion { get; init; }
+    /// <summary>The album name is a tag of the file and not the folder's name. Unknown in an index of version 1.</summary>
+    public bool? HasAlbumTag { get; init; }
 
     private string? titleKey, artistKey, searchKey, folder;
     [JsonIgnore] public string TitleKey => titleKey ??= SearchText.Normalize(Title);
@@ -103,7 +107,11 @@ public sealed class MusicSnapshot
     public List<MusicEntry> Library { get; init; } = [];
 }
 
-public sealed record MusicAlbum(string Id, string Title, string Artist, double AddedAt, List<MusicEntry> Entries);
+public sealed record MusicAlbum(string Id, string Title, string Artist, double AddedAt, List<MusicEntry> Entries)
+{
+    /// <summary>The latest of its songs, 0 when unknown.</summary>
+    public int Year => Entries.Max(e => e.Year);
+}
 
 public static class MusicRecents
 {

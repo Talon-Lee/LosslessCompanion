@@ -1,5 +1,5 @@
 diff --git a/mod/CMakeLists.txt b/mod/CMakeLists.txt
-index 686784a..439bb75 100644
+index d59e734..de6bf06 100644
 --- a/mod/CMakeLists.txt
 +++ b/mod/CMakeLists.txt
 @@ -16,6 +16,18 @@ target_include_directories(am_exclusive_drain_probe PRIVATE src)
@@ -21,6 +21,27 @@ index 686784a..439bb75 100644
  include(FetchContent)
  FetchContent_Declare(
    minhook
+@@ -25,6 +37,20 @@ FetchContent_Declare(
+ )
+ FetchContent_MakeAvailable(minhook)
+ 
++# Explicit build/run only: the converter hooks themselves, against the same device.
++add_executable(am_exclusive_reset_test EXCLUDE_FROM_ALL
++  tests/LocalResetTest.cpp
++  src/IpcTransport.cpp
++  src/LosslessQualityLock.cpp
++  src/audio_v2/AudioCoreCoordinator.cpp
++  src/audio_v2/AudioCoreRuntime.cpp
++  src/audio_v2/NativeRenderGateProxy.cpp
++  src/audio_v2/ResampledPcmSource.cpp)
++target_include_directories(am_exclusive_reset_test PRIVATE
++  src "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/rigtorp-SPSCQueue/include")
++target_compile_definitions(am_exclusive_reset_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
++target_link_libraries(am_exclusive_reset_test PRIVATE minhook ole32 uuid advapi32 avrt)
++
+ # Apple Music package that supplies the WinUI metadata used for the UI projection.
+ # Apple regenerates the package directory with every release, so a pinned path
+ # goes stale as soon as the user updates Apple Music; auto-detect the newest
 diff --git a/mod/config/am-exclusive.ini b/mod/config/am-exclusive.ini
 index 76970ca..aa59469 100644
 --- a/mod/config/am-exclusive.ini
@@ -182,10 +203,18 @@ index f8aea6a..633b151 100644
          while (!g_shutdown.load()) {
              if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
 diff --git a/mod/src/HookDll.cpp b/mod/src/HookDll.cpp
-index 16b5c62..d296456 100644
+index fba6362..d6be660 100644
 --- a/mod/src/HookDll.cpp
 +++ b/mod/src/HookDll.cpp
-@@ -277,6 +277,9 @@ thread_local GraphFormatCandidate g_threadGraphFormat;
+@@ -219,6 +219,7 @@ std::atomic<bool> g_qualityHooksInstalled{};
+ ammod::audio_v2::AudioCoreGate g_audioCoreGate;
+ ammod::ProcessLifetimeOwner<ammod::audio_v2::AudioCoreRuntime> g_runtimeOwner;
+ ammod::audio_v2::AudioCoreRuntime& g_audioCoreRuntime = g_runtimeOwner.Get();
++ammod::audio_v2::LevelFeed g_levelFeed;
+ CoCreateInstanceFn g_v2OriginalCoCreateInstance{};
+ EnumAudioEndpointsFn g_v2OriginalEnumAudioEndpoints{};
+ GetDefaultEndpointFn g_v2OriginalGetDefaultEndpoint{};
+@@ -276,6 +277,9 @@ thread_local GraphFormatCandidate g_threadGraphFormat;
  std::atomic<void*> g_v2PendingLocalConverter{};
  struct LocalPcmQueue {
      std::mutex mutex;
@@ -195,7 +224,7 @@ index 16b5c62..d296456 100644
      std::condition_variable spaceAvailable;
      std::vector<BYTE> storage;
      std::size_t readOffset{};
-@@ -296,6 +299,11 @@ struct LocalPcmQueue {
+@@ -297,6 +301,11 @@ struct LocalPcmQueue {
      std::uint64_t consumedFrames{};
      std::uint64_t droppedFrames{};
      std::uint64_t underrunFrames{};
@@ -207,7 +236,7 @@ index 16b5c62..d296456 100644
  
      void Push(const void* data, std::size_t byteCount) {
          if (!data || !byteCount || !bytesPerFrame || byteCount % bytesPerFrame != 0) return;
-@@ -2124,6 +2132,13 @@ void AudioCoreRuntimeEventCallback(void*, const ammod::audio_v2::AudioCoreRuntim
+@@ -2189,6 +2198,13 @@ void AudioCoreRuntimeEventCallback(void*, const ammod::audio_v2::AudioCoreRuntim
                                          : L"audio_core_v2_faulted", {}, snapshot.contextToken, snapshot.epoch);
          break;
      }
@@ -221,15 +250,18 @@ index 16b5c62..d296456 100644
      case ammod::audio_v2::AudioCoreRuntimeEvent::Disabled:
          SendAgentEvent(ammod::ipc::MessageType::StatusChanged,
                         ammod::ipc::RuntimeState::Off, false, {}, nullptr, S_OK,
-@@ -2378,6 +2393,7 @@ bool DrainV2LocalQueue(void* converter, const std::shared_ptr<LocalPcmQueue>& qu
-     if (!converter || !queue || !queue->active || !g_audioCoreRuntime.IsConverterBound(converter)) {
+@@ -2440,7 +2456,9 @@ bool ConvertV2LocalToCanonical(const LocalPcmQueue& queue, const BYTE* raw,
+ }
+ 
+ bool DrainV2LocalQueue(void* converter, const std::shared_ptr<LocalPcmQueue>& queue) {
+-    if (!converter || !queue || !queue->IsActive() || queue->HasPendingReset() ||
++    if (!converter || !queue) return false;
++    std::lock_guard drain(queue->drainMutex);
++    if (!queue->IsActive() || queue->HasPendingReset() ||
+         !g_audioCoreRuntime.IsConverterBound(converter)) {
          return false;
      }
-+    std::lock_guard drain(queue->drainMutex);
-     thread_local std::array<BYTE, ammod::audio_v2::kMaxBlockFrames * 8u> raw{};
-     thread_local std::array<float, ammod::audio_v2::kMaxBlockFrames * 2u> canonical{};
-     bool forwarded{};
-@@ -2418,6 +2434,22 @@ bool DrainV2LocalQueue(void* converter, const std::shared_ptr<LocalPcmQueue>& qu
+@@ -2484,6 +2502,25 @@ bool DrainV2LocalQueue(void* converter, const std::shared_ptr<LocalPcmQueue>& qu
      return forwarded;
  }
  
@@ -240,6 +272,9 @@ index 16b5c62..d296456 100644
 +    if (!successor || !bound || bound == successor) return;
 +    const auto queue = FindV2LocalQueue(bound);
 +    if (!queue || !queue->sourceEnded.load(std::memory_order_acquire)) return;
++    // A Reset not explained yet was the one at the end of the song: a jump goes
++    // on in the converter it was made in. Otherwise the rest would be held back.
++    queue->ClearPendingResetForEof();
 +    (void)DrainV2LocalQueue(bound, queue);
 +    g_audioCoreRuntime.OnLocalSourceEnded(bound);
 +    Log(L"v2 pre-SRC PCM graph replaced after its source ended old=" +
@@ -252,7 +287,7 @@ index 16b5c62..d296456 100644
  bool PromoteV2LocalQueue(void* converter) {
      auto queue = FindV2LocalQueue(converter);
      if (!queue) return false;
-@@ -2772,6 +2804,12 @@ AppleOSStatus __cdecl HookV2AudioConverterFillComplexBuffer(
+@@ -2846,6 +2883,12 @@ AppleOSStatus __cdecl HookV2AudioConverterFillComplexBuffer(
          trace->lastReturnQpc = exit;
          trace->lastBuffers = InspectNativeTraceBuffers(data);
          trace->lastPackets = InspectNativeTraceInputPackets(descriptions, returned);
@@ -265,29 +300,29 @@ index 16b5c62..d296456 100644
          if (result == 0 && trace->localQueue && data) {
              const auto* list = static_cast<const AppleAudioBufferList*>(data);
              if (list->mNumberBuffers == 1 && list->mBuffers[0].mData &&
-@@ -2951,7 +2989,8 @@ AppleOSStatus __cdecl HookV2AudioConverterReset(void* converter) {
-             stagingAfter = V2LocalQueueAvailableFrames(localQueue);
-             // Direct-selection arm/skip confirmation is handled inside
-             // OnLocalEndOfStream; exact-period EOF simply returns false.
--            localEndSealed = g_audioCoreRuntime.OnLocalEndOfStream(converter);
-+            localEndSealed = g_audioCoreRuntime.OnLocalEndOfStream(
-+                converter, localQueue->sourceEnded.load(std::memory_order_acquire));
-         }
+@@ -3006,6 +3049,9 @@ AppleOSStatus __cdecl HookV2AudioConverterReset(void* converter) {
+         if (trackedP0) g_nativeP0Puller.ResetAfterNativeReset(converter);
+         bool escalatedSeek{};
          if (localQueue) {
-             Log(L"v2 pre-SRC PCM reset converter=" +
-@@ -2962,7 +3001,10 @@ AppleOSStatus __cdecl HookV2AudioConverterReset(void* converter) {
-                 L" stagingAfter=" + std::to_wstring(stagingAfter) +
++            // Whether this is a jump or the end of the song shows only later. Its
++            // captured rest stays where it is until then: Dispose, or the graph of
++            // the next song, lets it be heard out, new input drops it.
+             escalatedSeek = localQueue->BeginOrEscalateReset();
+         }
+         g_audioCoreRuntime.OnConverterReset(converter, escalatedSeek);
+@@ -3016,7 +3062,10 @@ AppleOSStatus __cdecl HookV2AudioConverterReset(void* converter) {
+                 L" pendingReset=" + std::to_wstring(localQueue->HasPendingReset()) +
+                 L" stagingFrames=" + std::to_wstring(V2LocalQueueAvailableFrames(localQueue)) +
                  L" acv2Available=" + std::to_wstring(
-                     g_audioCoreRuntime.Coordinator().PendingSourceFrames()) +
--                L" eosSealed=" + std::to_wstring(localEndSealed));
-+                L" eosSealed=" + std::to_wstring(localEndSealed) +
+-                    g_audioCoreRuntime.Coordinator().PendingSourceFrames()));
++                    g_audioCoreRuntime.Coordinator().PendingSourceFrames()) +
 +                L" sourceEnded=" + std::to_wstring(localQueue->sourceEnded.load()) +
 +                L" lastInput=" + std::to_wstring(localQueue->sourcePackets.load()) + L"/" +
 +                std::to_wstring(localQueue->sourceResult.load()));
          }
      }
      return result;
-@@ -2984,11 +3026,15 @@ AppleOSStatus __cdecl HookV2AudioConverterDispose(void* converter) {
+@@ -3036,11 +3085,15 @@ AppleOSStatus __cdecl HookV2AudioConverterDispose(void* converter) {
          (void)DrainV2LocalQueue(converter, localQueue);
      }
      const bool localEndSealed = uiEnabled && localQueue &&
@@ -305,7 +340,7 @@ index 16b5c62..d296456 100644
      }
  
      const bool trackedP0 = g_nativeP0Puller.BeginDispose(converter);
-@@ -3303,6 +3349,7 @@ AppleOSStatus __cdecl HookV2AudioUnitInitialize(void* unit) {
+@@ -3355,6 +3408,7 @@ AppleOSStatus __cdecl HookV2AudioUnitInitialize(void* unit) {
              std::to_wstring(observationId) + L" crossThread=" +
              std::to_wstring(hasRemembered && !sameObservedCandidate) + L" qpc=" +
              std::to_wstring(CurrentQpc()));
@@ -313,7 +348,7 @@ index 16b5c62..d296456 100644
          g_audioCoreRuntime.OnAudioUnitInitialized(
              unit, candidateConverter, rate, channels, sourceBitDepth, observationId,
              advisorySourcePrecision);
-@@ -3332,6 +3379,7 @@ AppleOSStatus __cdecl HookV2AudioOutputUnitStart(void* unit) {
+@@ -3384,6 +3438,7 @@ AppleOSStatus __cdecl HookV2AudioOutputUnitStart(void* unit) {
              now - g_threadGraphFormat.observedTick <= 500 &&
              g_audioCoreRuntime.IsConverterRegistered(g_threadGraphFormat.converter);
          if (freshLocalGraph) {
@@ -321,7 +356,7 @@ index 16b5c62..d296456 100644
              g_audioCoreRuntime.OnAudioUnitInitialized(
                  unit, g_threadGraphFormat.converter, g_threadGraphFormat.sampleRate,
                  g_threadGraphFormat.channels, g_threadGraphFormat.sourceBitDepth,
-@@ -4019,8 +4067,31 @@ bool InstallAudioCoreV2Hooks() {
+@@ -4071,8 +4126,31 @@ bool InstallAudioCoreV2Hooks() {
      return ready;
  }
  
@@ -354,7 +389,7 @@ index 16b5c62..d296456 100644
      return 0;
  }
  
-@@ -4152,6 +4223,9 @@ DWORD WINAPI PipeClientLoop(void*) {
+@@ -4204,6 +4282,9 @@ DWORD WINAPI PipeClientLoop(void*) {
                      g_audioCoreRuntime.OnTransportSeekCommit(incoming.generation);
                      Log(L"transport intent seek_commit epoch=" +
                          std::to_wstring(incoming.generation));
@@ -364,10 +399,42 @@ index 16b5c62..d296456 100644
                  }
              } else if (incoming.type == MessageType::Goodbye) {
                  break;
-@@ -4198,6 +4272,8 @@ DWORD WINAPI InitializeHooks(void*) {
+@@ -4225,6 +4306,26 @@ DWORD WINAPI PipeClientLoop(void*) {
+     }
+ }
+ 
++// Shares the levels of the exclusive output with the user's other programs, for
++// the life of this process. Without it nothing but their meter is missing.
++bool ShareLevels(const wchar_t* name, ammod::audio_v2::LevelFeed& feed) {
++    ammod::ipc::PipeSecurity security;
++    if (!security.IsValid()) return false;
++    constexpr DWORD size = sizeof(ammod::audio_v2::LevelBlock);
++    const HANDLE mapping = CreateFileMappingW(
++        INVALID_HANDLE_VALUE, security.Attributes(), PAGE_READWRITE, 0, size, name);
++    if (!mapping) return false;
++    void* memory = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, size);
++    if (!memory) {
++        const DWORD error = GetLastError();
++        CloseHandle(mapping);
++        SetLastError(error);
++        return false;
++    }
++    feed.Attach(memory);
++    return true;
++}
++
+ DWORD WINAPI InitializeHooks(void*) {
+     HMODULE pinned{};
+     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+@@ -4249,7 +4350,12 @@ DWORD WINAPI InitializeHooks(void*) {
+         &V2ResumeNativeGraphAfterFailedHandoff, kNativeAcquisitionPassthrough,
          g_nativeTraceEnabled.load(std::memory_order_acquire),
          &AudioCoreRuntimeEventCallback, &CaptureRuntimeEventContext, &PublishRuntimeEventBoundary,
-         &TryAcquirePcmProducer, &ReleasePcmProducer, &PromoteBoundLocalConverter};
+-        &TryAcquirePcmProducer, &ReleasePcmProducer, &PromoteBoundLocalConverter};
++        &TryAcquirePcmProducer, &ReleasePcmProducer, &PromoteBoundLocalConverter,
++        &g_levelFeed};
++    if (!ShareLevels(L"Local\\AppleMusicExclusive.Levels.v1", g_levelFeed))
++        Log(L"levels for a VU meter are not shared, error=" + std::to_wstring(GetLastError()));
 +    g_audioCoreRuntime.SetPauseReleaseMilliseconds(
 +        GetPrivateProfileIntW(L"mod", L"pause_release_ms", 2000, g_iniPath.c_str()));
      if (!g_audioCoreRuntime.Start(runtimeCallbacks)) {
@@ -427,7 +494,7 @@ index d6a4651..b060440 100644
      bool EndOfStreamComplete() const noexcept { return sink_.EndOfStreamComplete(); }
  
 diff --git a/mod/src/audio_v2/AudioCoreRuntime.cpp b/mod/src/audio_v2/AudioCoreRuntime.cpp
-index 5c6626f..183e6a7 100644
+index 46b6d28..163f3e5 100644
 --- a/mod/src/audio_v2/AudioCoreRuntime.cpp
 +++ b/mod/src/audio_v2/AudioCoreRuntime.cpp
 @@ -20,8 +20,25 @@ constexpr std::uint32_t kReferenceTimePerSecond = 10000000u;
@@ -778,16 +845,16 @@ index 5c6626f..183e6a7 100644
      if (resumeExisting) TryResumePausedSinkLocked(true);
      if (freshNativeStart && sameItem &&
          coordinator_.SinkState() == WasapiSinkState::Running)
-@@ -643,7 +930,7 @@ void AudioCoreRuntime::OnConverterReset(void* converter, bool forceTimelineRetir
+@@ -657,7 +944,7 @@ void AudioCoreRuntime::OnConverterReset(void* converter, bool forceTimelineRetir
      registry_.Reset(converter);
      ControlScope lock(*this);
      const bool bound = boundConverter_.load(std::memory_order_acquire) == converter;
 -    if (forceTimelineRetire) {
 +    if (forceTimelineRetire || (bound && handoffDue_)) {
-         // Ordinary local-file seeking has a version-locked Reset fingerprint.
-         // Unlike the streaming natural-repeat Reset, its eager-decoded staging
-         // and already-captured ACv2 frames belong to the old media position and
-@@ -683,10 +970,12 @@ bool AudioCoreRuntime::BeginEndOfStreamDrainLocked(void* converter,
+         // Local-file seeking is confirmed when the same converter is reset
+         // again or fed new PCM after a pending Reset. Unlike a natural EOF
+         // handoff, its eager-decoded staging and already-captured ACv2 frames
+@@ -698,10 +985,12 @@ bool AudioCoreRuntime::BeginEndOfStreamDrainLocked(void* converter,
      endOfStreamDrainPending_ = true;
      endOfStreamDrainConverter_ = converter;
      endOfStreamDrainUnit_ = graphUnit_;
@@ -801,7 +868,7 @@ index 5c6626f..183e6a7 100644
      if (!UiEnabled() || !converter) return false;
  
      // Direct playlist activation is a double-press gesture. The first press
-@@ -740,8 +1029,23 @@ bool AudioCoreRuntime::OnLocalEndOfStream(void* converter) noexcept {
+@@ -755,8 +1044,23 @@ bool AudioCoreRuntime::OnLocalEndOfStream(void* converter) noexcept {
      // carries EOS without acquiring another silence period, so both native
      // and converted output can finish their hardware-clock drain here.
      if (!coordinator_.HasPendingAudio()) return false;
@@ -826,7 +893,7 @@ index 5c6626f..183e6a7 100644
      return sealed;
  }
  
-@@ -1021,6 +1325,7 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
+@@ -1036,6 +1340,7 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
          // successor's reservoir, even while the old endpoint still drains.
          ClearPendingCaptureLocked();
      }
@@ -834,7 +901,7 @@ index 5c6626f..183e6a7 100644
      if (graphIdentityChanged && !endOfStreamDrainPending_ &&
          !streamingProducerDrainPending_) {
          if (graphBound_) RetireCaptureLocked(true);
-@@ -1032,6 +1337,7 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
+@@ -1047,6 +1352,7 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
      }
      endOfStreamDrainUnit_ = nullptr;
      seekRebuild_ = {};
@@ -842,7 +909,7 @@ index 5c6626f..183e6a7 100644
      graphUnit_ = unit;
      graphConverter_ = candidateConverter;
      graphRate_ = sampleRate;
-@@ -1097,6 +1403,7 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
+@@ -1112,6 +1418,7 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
          // HookDll flushes the still-live P0 converter to producedPackets==0.
          streamingProducerDrainPending_ = true;
          streamingProducerDrainConverter_ = converter;
@@ -850,7 +917,7 @@ index 5c6626f..183e6a7 100644
      } else if (!endOfStreamDrainPending_ && !streamingProducerDrainPending_ &&
                 !seekFence_) {
          // Local EOF normally seals from Reset/Dispose. Keep the historical
-@@ -1119,6 +1426,24 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
+@@ -1134,6 +1441,24 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
      Wake();
  }
  
@@ -875,7 +942,7 @@ index 5c6626f..183e6a7 100644
  void AudioCoreRuntime::OnAudioUnitUninitialized(void* unit, std::uint64_t lastObservation) noexcept {
      if (!UiEnabled()) return;
      ControlScope lock(*this);
-@@ -1133,6 +1458,10 @@ void AudioCoreRuntime::OnAudioUnitUninitialized(void* unit, std::uint64_t lastOb
+@@ -1148,6 +1473,10 @@ void AudioCoreRuntime::OnAudioUnitUninitialized(void* unit, std::uint64_t lastOb
      ClearPendingCaptureLocked();
      graphPaused_ = false;
      graphControlPending_ = false;
@@ -886,7 +953,7 @@ index 5c6626f..183e6a7 100644
      if (!endOfStreamDrainPending_ && !streamingProducerDrainPending_) {
          RetireCaptureLocked(false);
      }
-@@ -1208,6 +1537,7 @@ bool AudioCoreRuntime::BeforeNativeClientStop(void* client) noexcept {
+@@ -1223,6 +1552,7 @@ bool AudioCoreRuntime::BeforeNativeClientStop(void* client) noexcept {
      while (GetTickCount64() < deadline) {
          if (!UiEnabled() ||
              boundConverter_.load(std::memory_order_acquire) != converter ||
@@ -894,7 +961,7 @@ index 5c6626f..183e6a7 100644
              DirectSelectionPending()) {
              return false;
          }
-@@ -1272,8 +1602,9 @@ void* AudioCoreRuntime::OnNativeClientStopped(void* client, HRESULT result) noex
+@@ -1287,8 +1617,9 @@ void* AudioCoreRuntime::OnNativeClientStopped(void* client, HRESULT result) noex
          // EOF arrives, OnStreamingProducerEndOfStream will seal at that point.
          streamingProducerDrainPending_ = true;
          streamingProducerDrainConverter_ = converter;
@@ -905,7 +972,7 @@ index 5c6626f..183e6a7 100644
      }
  
      // Non-streaming/local generations retain the bounded fallback. Explicit
-@@ -1560,6 +1891,7 @@ DWORD WINAPI AudioCoreRuntime::WorkerThunk(void* context) noexcept {
+@@ -1575,6 +1906,7 @@ DWORD WINAPI AudioCoreRuntime::WorkerThunk(void* context) noexcept {
  }
  
  DWORD AudioCoreRuntime::WorkerMain() noexcept {
@@ -913,7 +980,7 @@ index 5c6626f..183e6a7 100644
      while (!workerStop_.load(std::memory_order_acquire)) {
          if (wakeEvent_) WaitForSingleObject(wakeEvent_, 50);
          if (workerStop_.load(std::memory_order_acquire)) break;
-@@ -1604,9 +1936,14 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
+@@ -1619,9 +1951,14 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
                      registry_.RetireAll();
                      continue;
                  }
@@ -928,7 +995,7 @@ index 5c6626f..183e6a7 100644
              TryBindPendingGraphLocked();
              if (!graphBound_) {
                  if (void* pendingLocal =
-@@ -1628,8 +1965,9 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
+@@ -1643,8 +1980,9 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
                      }
                  }
              }
@@ -939,7 +1006,7 @@ index 5c6626f..183e6a7 100644
              nativePumpBufferedFrames_.store(
                  graphBound_ ? static_cast<std::uint64_t>(coordinator_.BufferedFrames()) : 0,
                  std::memory_order_release);
-@@ -1672,11 +2010,14 @@ void AudioCoreRuntime::AdvanceEventEpochLocked() noexcept {
+@@ -1687,11 +2025,14 @@ void AudioCoreRuntime::AdvanceEventEpochLocked() noexcept {
  
  bool AudioCoreRuntime::EventCurrentLocked(const AudioCoreRuntimeEventSnapshot& event) const noexcept {
      if (event.epoch != eventEpoch_) return false;
@@ -955,7 +1022,7 @@ index 5c6626f..183e6a7 100644
      }
      return event.event != AudioCoreRuntimeEvent::Disabled || !UiEnabled();
  }
-@@ -1841,6 +2182,11 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
+@@ -1856,6 +2197,11 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
              pendingGraphBind_ = {graphUnit_, graphConverter_, snapshot.registration.observationId,
                                   snapshot.registrationId};
              ArmPendingCaptureLocked(snapshot);
@@ -967,7 +1034,15 @@ index 5c6626f..183e6a7 100644
          }
          return;
      }
-@@ -1947,6 +2293,7 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
+@@ -1936,6 +2282,7 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
+     config.sink.lifecycleContext = callbacks_.context;
+     config.sink.onLifecycle = callbacks_.onSinkLifecycle;
+     config.sink.clockFeed = &clockFeed_;
++    config.sink.levelFeed = callbacks_.levelFeed;
+     config.sink.mediaGeneration = generation;
+     config.queueCapacity = kProductionQueueCapacity;
+     config.mediaGeneration = generation;
+@@ -1962,6 +2309,7 @@ void AudioCoreRuntime::TryBindGraphLocked() noexcept {
      boundMediaGeneration_.store(generation, std::memory_order_release);
      aqLedger_.SetConverterMediaGeneration(graphConverter_, generation);
      graphBound_ = true;
@@ -975,7 +1050,7 @@ index 5c6626f..183e6a7 100644
      if (!PromotePendingPcmLocked(graphConverter_)) {
          const HRESULT error = E_OUTOFMEMORY;
          Emit(AudioCoreRuntimeEvent::Faulted, error);
-@@ -2010,18 +2357,42 @@ void AudioCoreRuntime::TryResumePausedSinkLocked(bool requireFreshProducer) noex
+@@ -2025,18 +2373,42 @@ void AudioCoreRuntime::TryResumePausedSinkLocked(bool requireFreshProducer) noex
      if (!terminal &&
          streamingEofCandidateConverter_.load(std::memory_order_acquire) !=
              boundConverter_.load(std::memory_order_acquire) &&
@@ -1020,7 +1095,7 @@ index 5c6626f..183e6a7 100644
          if (nativeStartedAfterUserPause_ && playbackStateAvailable_ &&
              observedPlaybackItem_ != 0 && observedPlaybackItem_ == pausedPlaybackItem_)
              pausedPlaybackGeneration_ = 0;
-@@ -2029,24 +2400,11 @@ void AudioCoreRuntime::TryResumePausedSinkLocked(bool requireFreshProducer) noex
+@@ -2044,24 +2416,11 @@ void AudioCoreRuntime::TryResumePausedSinkLocked(bool requireFreshProducer) noex
      }
  }
  
@@ -1050,7 +1125,7 @@ index 5c6626f..183e6a7 100644
      // Apple has already initialized and started its scheduler by the time the
      // P0 queue reaches a complete device period. Historical handoffs could
      // stop/reset that scheduler before v2 opened the endpoint; the current
-@@ -2077,7 +2435,7 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
+@@ -2092,7 +2451,7 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
          Emit(AudioCoreRuntimeEvent::Faulted, graphHandoff);
          RetireCaptureLocked(false);
          registry_.RetireAll();
@@ -1059,7 +1134,7 @@ index 5c6626f..183e6a7 100644
      }
      const HRESULT handoff = callbacks_.prepareNativeHandoff(callbacks_.context,
                                                                nativeClient);
-@@ -2095,11 +2453,44 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
+@@ -2110,11 +2469,44 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
          Emit(AudioCoreRuntimeEvent::Faulted, handoff);
          RetireCaptureLocked(false);
          registry_.RetireAll();
@@ -1105,7 +1180,7 @@ index 5c6626f..183e6a7 100644
      if (FAILED(open)) {
          if (!callbacks_.nativeHandoffPreservesScheduling &&
              callbacks_.resumeNativeAfterFailedHandoff) {
-@@ -2151,6 +2542,7 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
+@@ -2166,6 +2558,7 @@ void AudioCoreRuntime::TryActivateLocked() noexcept {
      if (callbacks_.finalizeNativeHandoff) {
          callbacks_.finalizeNativeHandoff(callbacks_.context, nativeClient);
      }
@@ -1113,7 +1188,7 @@ index 5c6626f..183e6a7 100644
      Emit(AudioCoreRuntimeEvent::Active, S_OK);
  }
  
-@@ -2167,6 +2559,8 @@ HRESULT AudioCoreRuntime::FinalizeEndOfStreamDrainLocked(HRESULT drainResult) no
+@@ -2182,6 +2575,8 @@ HRESULT AudioCoreRuntime::FinalizeEndOfStreamDrainLocked(HRESULT drainResult) no
      // A watchdog timeout ends this stream with its original error still logged
      // by CloseExit. It leaves the selected successor eligible for handoff.
      RetireCompletedCaptureLocked(drainedConverter);
@@ -1122,7 +1197,7 @@ index 5c6626f..183e6a7 100644
  
      if (FAILED(drainResult)) {
          // Close preserves the original sink error unless teardown itself fails.
-@@ -2235,6 +2629,8 @@ void AudioCoreRuntime::TryBindPendingGraphLocked() noexcept {
+@@ -2250,6 +2645,8 @@ void AudioCoreRuntime::TryBindPendingGraphLocked() noexcept {
  }
  
  void AudioCoreRuntime::RetireCaptureLocked(bool keepGraph, bool keepPendingCapture) noexcept {
@@ -1131,7 +1206,7 @@ index 5c6626f..183e6a7 100644
      resumePrebufferPending_ = false;
      resumeProducerPending_ = false;
      resumeProducerFrames_ = 0;
-@@ -2249,6 +2645,15 @@ void AudioCoreRuntime::RetireCaptureLocked(bool keepGraph, bool keepPendingCaptu
+@@ -2264,6 +2661,15 @@ void AudioCoreRuntime::RetireCaptureLocked(bool keepGraph, bool keepPendingCaptu
      endOfStreamDrainPending_ = false;
      endOfStreamDrainConverter_ = nullptr;
      endOfStreamDrainUnit_ = nullptr;
@@ -1147,7 +1222,7 @@ index 5c6626f..183e6a7 100644
      pendingLocalSuccessor_ = nullptr;
      pendingLocalRebindConverter_.store(nullptr, std::memory_order_release);
      const bool hasCapture = graphBound_ ||
-@@ -2430,10 +2835,12 @@ void AudioCoreRuntime::OnAudioQueuePaused(void* aq, std::int64_t nowQpc,
+@@ -2445,10 +2851,12 @@ void AudioCoreRuntime::OnAudioQueuePaused(void* aq, std::int64_t nowQpc,
          if (graphBound_ &&
              boundConverter_.load(std::memory_order_acquire) == converter &&
              coordinator_.Phase() == AudioCoreGatePhase::Active &&
@@ -1163,7 +1238,7 @@ index 5c6626f..183e6a7 100644
      }
      aqClockSync_.OnQueuePaused(aq, nowQpc, qpcFreq);
 diff --git a/mod/src/audio_v2/AudioCoreRuntime.h b/mod/src/audio_v2/AudioCoreRuntime.h
-index 1eb9471..1637efd 100644
+index 116ccb9..9128575 100644
 --- a/mod/src/audio_v2/AudioCoreRuntime.h
 +++ b/mod/src/audio_v2/AudioCoreRuntime.h
 @@ -29,6 +29,8 @@ enum class AudioCoreRuntimeEvent : std::uint8_t {
@@ -1175,7 +1250,16 @@ index 1eb9471..1637efd 100644
  };
  
  struct AudioCoreRuntimeEventSnapshot;
-@@ -164,6 +166,8 @@ public:
+@@ -57,6 +59,8 @@ struct AudioCoreRuntimeCallbacks final {
+     bool (*tryAcquireProducer)(void*) noexcept{};
+     void (*releaseProducer)(void*) noexcept{};
+     void (*onConverterBound)(void*, void*) noexcept{};
++    // Optional; has to outlive the runtime.
++    LevelFeed* levelFeed{};
+ };
+ 
+ struct AudioCorePcmFillStats final {
+@@ -164,6 +168,8 @@ public:
      void SetHardwareBufferMilliseconds(std::uint32_t milliseconds) noexcept;
      void SetAllowResampling(bool enabled) noexcept;
      void SetOutputOverrides(audio::OutputOverrides overrides) noexcept;
@@ -1184,7 +1268,7 @@ index 1eb9471..1637efd 100644
      bool UiEnabled() const noexcept { return uiEnabled_.load(std::memory_order_acquire); }
  
      // UI transport intents are control-plane only. They gate when the exact
-@@ -177,6 +181,10 @@ public:
+@@ -177,6 +183,10 @@ public:
      void OnTransportSkip(std::uint64_t epoch = 0) noexcept;
      void OnTransportSeekBegin(std::uint64_t epoch) noexcept;
      void OnTransportSeekCommit(std::uint64_t epoch) noexcept;
@@ -1195,7 +1279,7 @@ index 1eb9471..1637efd 100644
  
      void OnConverterCreated(void* converter, const ApplePcmFormatView& source,
                              const ApplePcmFormatView& destination,
-@@ -186,7 +194,11 @@ public:
+@@ -187,7 +197,11 @@ public:
                                      std::uint32_t sampleRate,
                                      std::uint32_t channels) noexcept;
      void OnConverterReset(void* converter, bool forceTimelineRetire = false) noexcept;
@@ -1208,7 +1292,7 @@ index 1eb9471..1637efd 100644
      void SetPendingLocalSuccessor(void* converter) noexcept;
      void RequestLocalSuccessorBind(void* converter) noexcept;
      void OnConverterDisposed(void* converter) noexcept;
-@@ -337,6 +349,23 @@ private:
+@@ -338,6 +352,23 @@ private:
      };
      void TryBindGraphLocked() noexcept;
      void TryActivateLocked() noexcept;
@@ -1232,7 +1316,7 @@ index 1eb9471..1637efd 100644
      void TryResumePausedSinkLocked(bool requireFreshProducer = false) noexcept;
      void ExtendSeekQuietPeriodLocked() noexcept;
      bool DirectSelectionPending() const noexcept;
-@@ -359,8 +388,10 @@ private:
+@@ -360,8 +391,10 @@ private:
      std::atomic<std::uint32_t> hardwareBufferMs_{20};
      std::atomic<bool> allowResampling_{};
      std::atomic<audio::OutputOverrides> outputOverrides_{};
@@ -1243,7 +1327,7 @@ index 1eb9471..1637efd 100644
  
      mutable std::mutex controlMutex_;
      mutable std::mutex pendingEventMutex_;
-@@ -401,6 +432,8 @@ private:
+@@ -402,6 +435,8 @@ private:
      std::uint32_t graphSourceBits_{};
      std::uint64_t graphObservationId_{};
      bool graphStarted_{};
@@ -1252,7 +1336,7 @@ index 1eb9471..1637efd 100644
      bool graphPaused_{};
      bool graphControlPending_{};
      bool userPauseIntent_{};
-@@ -408,10 +441,33 @@ private:
+@@ -409,10 +444,33 @@ private:
      bool resumeProducerPending_{};
      std::uint64_t resumeProducerFrames_{};
      bool nativeStartedAfterUserPause_{};
@@ -1304,6 +1388,125 @@ index d7e74b9..c15db24 100644
                  const double estSec = std::clamp(coldStartLatencyEmaSec_, 0.022, 0.200);
                  targetQdtl = static_cast<std::uint32_t>(std::llround(estSec * st.deviceSampleRate));
              }
+diff --git a/mod/src/audio_v2/LevelFeed.h b/mod/src/audio_v2/LevelFeed.h
+new file mode 100644
+index 0000000..d8badc1
+--- /dev/null
++++ b/mod/src/audio_v2/LevelFeed.h
+@@ -0,0 +1,113 @@
++#pragma once
++
++#include "PcmTypes.h"
++
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace ammod::audio_v2 {
++
++// How loud the packets sent to the device are, for the VU meter of another
++// program: nobody else can hear an exclusive stream. A ring in shared memory,
++// written by the render thread and read without any answer. It only measures;
++// playback never depends on it. The layout is fixed, little endian, 1056 bytes.
++struct LevelEntry final {
++    std::int64_t qpc{};     // when the middle of this part is heard
++    float rmsLeft{};        // linear, 1.0 is full scale
++    float rmsRight{};
++};
++
++struct LevelBlock final {
++    static constexpr std::uint32_t kMagic = 0x564C4D41u; // "AMLV"
++    static constexpr std::uint32_t kVersion = 1;
++    static constexpr std::uint32_t kEntries = 64;
++
++    std::atomic<std::uint32_t> magic{};                  // last, once the rest is there
++    std::uint32_t version{};
++    std::uint32_t entryCount{};
++    std::uint32_t entryBytes{};
++    std::atomic<std::uint64_t> written{};                // entry n is at n % 64
++    std::uint64_t reserved{};
++    LevelEntry entries[kEntries]{};
++};
++static_assert(sizeof(LevelEntry) == 16 && sizeof(LevelBlock) == 1056);
++static_assert(std::atomic<std::uint32_t>::is_always_lock_free &&
++              std::atomic<std::uint64_t>::is_always_lock_free);
++
++class LevelFeed final {
++public:
++    LevelFeed() noexcept = default;
++    LevelFeed(const LevelFeed&) = delete;
++    LevelFeed& operator=(const LevelFeed&) = delete;
++
++    // Memory of sizeof(LevelBlock) bytes that outlives every sink. A reader can
++    // have kept the block of an Apple Music that is gone: its count goes on.
++    void Attach(void* memory) noexcept {
++        auto* block = static_cast<LevelBlock*>(memory);
++        if (block && (block->magic.load(std::memory_order_acquire) != LevelBlock::kMagic ||
++                      block->version != LevelBlock::kVersion ||
++                      block->entryCount != LevelBlock::kEntries ||
++                      block->entryBytes != sizeof(LevelEntry))) {
++            block->magic.store(0, std::memory_order_release);
++            block->version = LevelBlock::kVersion;
++            block->entryCount = LevelBlock::kEntries;
++            block->entryBytes = sizeof(LevelEntry);
++            block->written.store(0, std::memory_order_relaxed);
++            block->reserved = 0;
++            for (auto& entry : block->entries) entry = {};
++            block->magic.store(LevelBlock::kMagic, std::memory_order_release);
++        }
++        block_ = block;
++    }
++
++    void Publish(const LevelEntry& entry) noexcept {
++        if (!block_) return;
++        const auto count = block_->written.load(std::memory_order_relaxed);
++        block_->entries[count % LevelBlock::kEntries] = entry;
++        block_->written.store(count + 1u, std::memory_order_release);
++    }
++
++private:
++    LevelBlock* block_{};
++};
++
++// Root of the mean square of the first two channels, from a packet in the format
++// of the device.
++inline void MeasureLevel(const BYTE* data, std::size_t frames, const PcmFormat& format,
++                         float& left, float& right) noexcept {
++    left = right = 0.0f;
++    const std::size_t sampleBytes = format.containerBits / 8u;
++    if (!data || frames == 0 || format.channels == 0 || sampleBytes < 2 || sampleBytes > 4) return;
++    const auto sum = [&](std::size_t channel) noexcept {
++        const BYTE* sample = data + channel * sampleBytes;
++        const std::size_t step = sampleBytes * format.channels;
++        double total = 0.0;
++        if (format.encoding == PcmEncoding::IeeeFloat) {
++            if (sampleBytes != 4) return 0.0;
++            for (std::size_t i = 0; i < frames; ++i, sample += step) {
++                float value;
++                std::memcpy(&value, sample, sizeof(value));
++                total += static_cast<double>(value) * value;
++            }
++            return total;
++        }
++        for (std::size_t i = 0; i < frames; ++i, sample += step) {
++            // Every container becomes the top of 32 bits.
++            std::uint32_t bits{};
++            for (std::size_t byte = 0; byte < sampleBytes; ++byte)
++                bits |= static_cast<std::uint32_t>(sample[byte]) << (8u * (4u - sampleBytes + byte));
++            const double value = static_cast<std::int32_t>(bits) * 0x1.0p-31;
++            total += value * value;
++        }
++        return total;
++    };
++    const auto root = [&](double total) noexcept {
++        return static_cast<float>(std::sqrt(total / static_cast<double>(frames)));
++    };
++    left = root(sum(0));
++    right = format.channels > 1 ? root(sum(1)) : left;
++}
++
++} // namespace ammod::audio_v2
 diff --git a/mod/src/audio_v2/PcmQueue.h b/mod/src/audio_v2/PcmQueue.h
 index 1ef5286..4d1f023 100644
 --- a/mod/src/audio_v2/PcmQueue.h
@@ -1414,7 +1617,7 @@ index f521c71..829b1e1 100644
      bool opening{};
  };
 diff --git a/mod/src/audio_v2/WasapiExclusiveSink.cpp b/mod/src/audio_v2/WasapiExclusiveSink.cpp
-index 3374bc0..b811f16 100644
+index 3374bc0..3b258eb 100644
 --- a/mod/src/audio_v2/WasapiExclusiveSink.cpp
 +++ b/mod/src/audio_v2/WasapiExclusiveSink.cpp
 @@ -230,16 +230,35 @@ HRESULT WasapiExclusiveSink::InitializeClient() noexcept {
@@ -1530,7 +1733,23 @@ index 3374bc0..b811f16 100644
      if (prepared == kAudioSourceWouldBlock) {
          // Publish the waiting state before the second availability check. A
          // producer that races the first check will either be observed here or
-@@ -465,21 +491,31 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+@@ -429,6 +455,7 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+     const auto committedFrames = clockSubmittedFrames_ + bufferFrames_;
+     auto gap = clockGapTicks_;
+     const auto previousEnd = clockTarget_.load(std::memory_order_relaxed);
++    std::uint64_t queuedTicks{};    // what is still to be heard before this packet
+     // Before the first IAudioClient::Start of this stream, the device clock
+     // is not defined: a driver may return a stale position from the previous
+     // stream and reset it at Start (observed on a vendor USB driver, where a
+@@ -439,6 +466,7 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+         std::uint64_t position{};
+         const HRESULT clockRead = ReadClockPosition(position);
+         if (FAILED(clockRead)) return clockRead;
++        if (position < previousEnd) queuedTicks = previousEnd - position;
+         if (position > previousEnd) {
+             // A free-running clock may have advanced through an earlier underrun.
+             // That silence cannot count as playback of the packet being submitted.
+@@ -465,21 +493,31 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
      bool endOfStream = false;
      const bool silencePrime = silencePrimePending_;
      DWORD flags = 0;
@@ -1567,7 +1786,7 @@ index 3374bc0..b811f16 100644
              hr = E_INVALIDARG;
          }
      }
-@@ -491,7 +527,7 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+@@ -491,7 +529,7 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
          if (SUCCEEDED(hr) && written <= bufferFrames_ && endOfStream && written < bufferFrames_) {
              const auto remainder = static_cast<std::size_t>(bufferFrames_ - written) *
                                     waveFormat_.Format.nBlockAlign;
@@ -1576,7 +1795,7 @@ index 3374bc0..b811f16 100644
                          0, remainder);
              controlledSilenceFrames_.fetch_add(bufferFrames_ - written, std::memory_order_relaxed);
              written = bufferFrames_;
-@@ -509,6 +545,8 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+@@ -509,6 +547,8 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
          }
      }
  
@@ -1585,7 +1804,15 @@ index 3374bc0..b811f16 100644
      hr = render_->ReleaseBuffer(bufferFrames_, flags);
      if (FAILED(hr)) {
          releaseBufferFailures_.fetch_add(1, std::memory_order_relaxed);
-@@ -575,6 +613,20 @@ HRESULT WasapiExclusiveSink::CheckEndOfStreamDrain() noexcept {
+@@ -527,6 +567,7 @@ HRESULT WasapiExclusiveSink::RenderOneBuffer() noexcept {
+     clockSubmittedFrames_ = committedFrames;
+     clockGapTicks_ = gap;
+     clockTarget_.store(target, std::memory_order_release);
++    PublishLevels(image, queuedTicks);
+     if (endOfStream) endOfStreamSubmitted_.store(true, std::memory_order_release);
+     // EOS belongs to the buffer just released. Stop requesting another buffer
+     // after this full submission; otherwise a source that ends exactly on a
+@@ -575,6 +616,27 @@ HRESULT WasapiExclusiveSink::CheckEndOfStreamDrain() noexcept {
      return S_OK;
  }
  
@@ -1599,6 +1826,13 @@ index 3374bc0..b811f16 100644
 +    if (FAILED(render_->GetBuffer(bufferFrames_, &data)) || !data) return;
 +    std::memset(data, 0, static_cast<std::size_t>(bufferFrames_) * waveFormat_.Format.nBlockAlign);
 +    if (FAILED(render_->ReleaseBuffer(bufferFrames_, AUDCLNT_BUFFERFLAGS_SILENT))) return;
++    if (config_.levelFeed) {
++        const auto position = clockPosition_.load(std::memory_order_relaxed);
++        const auto target = clockTarget_.load(std::memory_order_relaxed);
++        std::uint64_t silence{};
++        if (FramesToClockTicks(static_cast<std::uint64_t>(drainSilencePackets_) * bufferFrames_, silence))
++            PublishLevels(nullptr, (target > position ? target - position : 0u) + silence);
++    }
 +    ++drainSilencePackets_;
 +    controlledSilenceFrames_.fetch_add(bufferFrames_, std::memory_order_relaxed);
 +}
@@ -1606,7 +1840,47 @@ index 3374bc0..b811f16 100644
  HRESULT WasapiExclusiveSink::ReadClockPosition(std::uint64_t& position) noexcept {
      if (!clock_) return E_UNEXPECTED;
      // A driver may reset the device clock at IAudioClient::Start. Positions
-@@ -635,7 +687,7 @@ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool o
+@@ -627,6 +689,39 @@ void WasapiExclusiveSink::NoteClientStarted() noexcept {
+     PublishClockSnapshot(true, false, false);
+ }
+ 
++// Called after the packet has gone to the device, from the copy that stays. No
++// packet stands for silence. The times follow from the last reading of the device
++// clock; before the first start the packet is heard as soon as the device runs.
++void WasapiExclusiveSink::PublishLevels(const BYTE* packet, std::uint64_t queuedTicks) noexcept {
++    const auto rate = config_.format.sampleRate;
++    const auto frequency = clockFrequency_.load(std::memory_order_relaxed);
++    if (!config_.levelFeed || !rate || !frequency || !bufferFrames_) return;
++    std::int64_t from = clockPositionQpc_;
++    if (clockStartGeneration_.load(std::memory_order_acquire) == 0) {
++        LARGE_INTEGER now{};
++        QueryPerformanceCounter(&now);
++        from = now.QuadPart;
++    }
++    const double queued = std::min(
++        static_cast<double>(queuedTicks) / static_cast<double>(frequency), 1.0);
++    // Equal parts of about 10 ms, so that no short rest gets a level of its own.
++    const auto parts = std::max<std::uint64_t>(
++        1u, (std::uint64_t{bufferFrames_} * 100u + rate / 2u) / rate);
++    for (std::uint64_t part = 0; part < parts; ++part) {
++        const auto first = bufferFrames_ * part / parts;
++        const auto last = bufferFrames_ * (part + 1u) / parts;
++        LevelEntry entry{};
++        const double middle = queued + static_cast<double>(first + last) / (2.0 * rate);
++        entry.qpc = from + static_cast<std::int64_t>(middle * static_cast<double>(qpcFrequency_));
++        if (packet) {
++            MeasureLevel(packet + first * waveFormat_.Format.nBlockAlign,
++                         static_cast<std::size_t>(last - first), config_.format,
++                         entry.rmsLeft, entry.rmsRight);
++        }
++        config_.levelFeed->Publish(entry);
++    }
++}
++
+ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool opening) noexcept {
+     if (!config_.clockFeed) return;
+     WasapiClockSnapshot snap{};
+@@ -635,7 +730,7 @@ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool o
      snap.bufferFrames = bufferFrames_;
      snap.streamLatencyFrames = streamLatencyFrames_;
      snap.clockFrequency = clockFrequency_.load(std::memory_order_relaxed);
@@ -1615,7 +1889,7 @@ index 3374bc0..b811f16 100644
      snap.clockGapTicks = clockGapTicks_;
      snap.silencePrimeFrames = leadingSilenceFrames_.load(std::memory_order_relaxed);
      snap.submittedFrames = submittedFrames_.load(std::memory_order_relaxed);
-@@ -644,6 +696,7 @@ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool o
+@@ -644,6 +739,7 @@ void WasapiExclusiveSink::PublishClockSnapshot(bool running, bool paused, bool o
      snap.qpcFrequency = qpcFrequency_;
      snap.running = running;
      snap.paused = paused;
@@ -1623,7 +1897,7 @@ index 3374bc0..b811f16 100644
      snap.positionValid = clockPositionValid_;
      snap.opening = opening;
      config_.clockFeed->Publish(snap);
-@@ -671,6 +724,7 @@ void WasapiExclusiveSink::ResetClockTimeline() noexcept {
+@@ -671,6 +767,7 @@ void WasapiExclusiveSink::ResetClockTimeline() noexcept {
      leadingSilenceFrames_.store(0, std::memory_order_release);
      clockSubmittedFrames_ = 0;
      clockGapTicks_ = 0;
@@ -1631,7 +1905,7 @@ index 3374bc0..b811f16 100644
      clockStartQpc_ = 0;
      clockPositionQpc_ = 0;
      clockPositionValid_ = false;
-@@ -719,8 +773,9 @@ DWORD WasapiExclusiveSink::RenderThreadMain() noexcept {
+@@ -719,8 +816,9 @@ DWORD WasapiExclusiveSink::RenderThreadMain() noexcept {
                  break;
              }
              if (draining) {
@@ -1642,7 +1916,7 @@ index 3374bc0..b811f16 100644
                  threadFailure = CheckEndOfStreamDrain();
                  if (FAILED(threadFailure) || EndOfStreamComplete()) break;
                  continue;
-@@ -849,6 +904,124 @@ void WasapiExclusiveSink::Pause() noexcept {
+@@ -849,6 +947,124 @@ void WasapiExclusiveSink::Pause() noexcept {
      StopInternal(clock_ != nullptr);
  }
  
@@ -1767,7 +2041,7 @@ index 3374bc0..b811f16 100644
  void WasapiExclusiveSink::Stop() noexcept {
      StopInternal(false);
  }
-@@ -937,16 +1110,8 @@ void WasapiExclusiveSink::SetResumeBlocked(bool blocked) noexcept {
+@@ -937,16 +1153,8 @@ void WasapiExclusiveSink::SetResumeBlocked(bool blocked) noexcept {
      if (!blocked && config_.sourceReadyEvent) SetEvent(config_.sourceReadyEvent);
  }
  
@@ -1785,7 +2059,7 @@ index 3374bc0..b811f16 100644
      Release(render_);
      Release(client_);
      if (shutdownEvent_) {
-@@ -957,10 +1122,28 @@ void WasapiExclusiveSink::ReleaseInterfaces() noexcept {
+@@ -957,10 +1165,28 @@ void WasapiExclusiveSink::ReleaseInterfaces() noexcept {
          CloseHandle(audioEvent_);
          audioEvent_ = nullptr;
      }
@@ -1815,10 +2089,27 @@ index 3374bc0..b811f16 100644
  }
  
 diff --git a/mod/src/audio_v2/WasapiExclusiveSink.h b/mod/src/audio_v2/WasapiExclusiveSink.h
-index dcefcd2..77eeac3 100644
+index dcefcd2..ee4e146 100644
 --- a/mod/src/audio_v2/WasapiExclusiveSink.h
 +++ b/mod/src/audio_v2/WasapiExclusiveSink.h
-@@ -99,6 +99,14 @@ public:
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "IntegerPcmSource.h"
++#include "LevelFeed.h"
+ #include "PcmTypes.h"
+ #include "WasapiClockSnapshot.h"
+ 
+@@ -53,6 +54,8 @@ struct WasapiSinkConfig final {
+     WasapiSinkLifecycleCallback onLifecycle{};
+     // Optional read-only hardware clock feed for decoupled timeline sync.
+     WasapiClockFeed* clockFeed{};
++    // Optional measure of what is sent to the device; never read back.
++    LevelFeed* levelFeed{};
+     std::uint64_t mediaGeneration{};
+ };
+ 
+@@ -99,6 +102,14 @@ public:
      HRESULT Open(const WasapiSinkConfig& config) noexcept;
      HRESULT Start(IIntegerPcmSource& source) noexcept;
      void Pause() noexcept;
@@ -1833,7 +2124,7 @@ index dcefcd2..77eeac3 100644
      void Stop() noexcept;
      void Close() noexcept;
  
-@@ -127,8 +135,11 @@ private:
+@@ -127,22 +138,44 @@ private:
  
      HRESULT ActivateClient() noexcept;
      HRESULT InitializeClient() noexcept;
@@ -1845,7 +2136,9 @@ index dcefcd2..77eeac3 100644
      HRESULT ReadClockPosition(std::uint64_t& position) noexcept;
      bool FramesToClockTicks(std::uint64_t frames, std::uint64_t& ticks) const noexcept;
      void NoteClientStarted() noexcept;
-@@ -137,12 +148,30 @@ private:
+     void ResetClockTimeline() noexcept;
+     void PublishClockSnapshot(bool running, bool paused, bool opening) noexcept;
++    void PublishLevels(const BYTE* packet, std::uint64_t queuedTicks) noexcept;
      void StopInternal(bool preserveBuffer) noexcept;
      void RecordError(HRESULT error) noexcept;
      void NotifyLifecycle(WasapiSinkLifecycleEvent event, HRESULT result) noexcept;
@@ -1876,319 +2169,333 @@ index dcefcd2..77eeac3 100644
  
      IMMDeviceEnumerator* enumerator_{};
      IMMDevice* device_{};
-diff --git a/mod/tests/PauseReleaseTest.cpp b/mod/tests/PauseReleaseTest.cpp
+diff --git a/mod/tests/LocalResetTest.cpp b/mod/tests/LocalResetTest.cpp
 new file mode 100644
-index 0000000..705d904
+index 0000000..3b8eafe
 --- /dev/null
-+++ b/mod/tests/PauseReleaseTest.cpp
-@@ -0,0 +1,1355 @@
-+// Pause, release and resume of the exclusive endpoint against a simulated DAC.
-+// The simulated device plays whatever the sink hands it, in real time, and
-+// keeps every frame it played, so a lost, repeated or invented frame shows.
-+// No audio hardware is touched.
++++ b/mod/tests/LocalResetTest.cpp
+@@ -0,0 +1,310 @@
++// The end of a decoded song, a skip and a jump, told through the converter hooks
++// as Apple calls them, against a simulated DAC. A Reset alone does not say which
++// of them it is; what is heard afterwards does.
 +
-+#include "audio_v2/AudioCoreRuntime.h"
-+#include "audio_v2/NativeRenderGateProxy.h"
++#include "../src/HookDll.cpp"
 +
-+#include <audioclient.h>
-+#include <mmdeviceapi.h>
++#include "SimulatedDac.h"
 +
-+#include <algorithm>
-+#include <atomic>
-+#include <cstdio>
-+#include <mutex>
-+#include <thread>
-+#include <vector>
++#include <process.h>
 +
 +namespace {
 +
-+struct Dac {
-+    std::mutex mutex;
-+    const void* owner{};
-+    bool blocked{};             // held by another program
-+    unsigned opens{};
-+    std::vector<int> played;    // left channel, 24-bit
-+    unsigned underruns{};
-+    std::size_t fifo{};         // frames between the endpoint buffers and the converter
-+    bool tickClock{};           // the clock counts in 100 ns instead of bytes
-+    bool needsBoth{};           // stops as soon as only one endpoint buffer is filled
-+} g_dac;
++constexpr int kSecond = 4000000;    // the first frame of the next song, or of the new place
++constexpr int kRate = 44100;
 +
-+int Read24(const BYTE* p) {
-+    return static_cast<int>(static_cast<unsigned>(p[0]) << 8 | static_cast<unsigned>(p[1]) << 16 |
-+                            static_cast<unsigned>(p[2]) << 24) >> 8;
++struct Song {
++    int unit{}, converter{}, queue{};
++} g_songs[2];
++int g_client{};
++std::uint64_t g_revision{}, g_item{100};
++void* g_newConverter{};
++
++// The decoder before the converter: numbered frames, then none any more.
++std::mutex g_decoding;
++int g_next{1}, g_end{}, g_song{};
++std::atomic<bool> g_producing{}, g_quit{};
++std::atomic<unsigned> g_faults{};
++std::vector<BYTE> g_pcm;
++constexpr int kPacket = 1024;       // an AAC packet
++constexpr int kAhead = 280000;      // Apple decodes 6.36 s ahead
++
++AppleOSStatus __cdecl AppleNew(const AudioStreamBasicDescription*, const AudioStreamBasicDescription*,
++                               void** converter) { *converter = g_newConverter; return 0; }
++AppleOSStatus __cdecl AppleDone(void*) { return 0; }
++AppleOSStatus __cdecl AppleFill(void* converter, AudioConverterComplexInputDataProcFn input, void* user,
++                                std::uint32_t* packets, void*, void*) {
++    std::uint32_t wanted = kPacket;
++    AppleAudioBufferList list{1, 0, {{2, 0, nullptr}}};
++    const auto result = input(converter, &wanted, &list, nullptr, user);
++    *packets = wanted;
++    return result;
++}
++AppleOSStatus __cdecl Decoder(void*, std::uint32_t* packets, void* data, void**, void*) {
++    const int count = std::min<int>(kPacket, g_end - g_next + 1);
++    g_pcm.resize(static_cast<std::size_t>(kPacket) * 6);
++    for (int i = 0; i < count; ++i, ++g_next)
++        for (int channel = 0; channel < 2; ++channel)
++            for (int byte = 0; byte < 3; ++byte)
++                g_pcm[static_cast<std::size_t>(i * 6 + channel * 3 + byte)] =
++                    static_cast<BYTE>(g_next >> (byte * 8));
++    auto& buffer = static_cast<AppleAudioBufferList*>(data)->mBuffers[0];
++    buffer.mData = g_pcm.data();
++    buffer.mDataByteSize = static_cast<std::uint32_t>(std::max(count, 0)) * 6;
++    *packets = static_cast<std::uint32_t>(std::max(count, 0));
++    return 0;
++}
++void Fill() {
++    std::uint32_t packets = kPacket;
++    AppleAudioBufferList out{1, 0, {{2, 0, nullptr}}};
++    (void)HookV2AudioConverterFillComplexBuffer(&g_songs[g_song].converter, &Decoder, nullptr,
++                                                &packets, &out, nullptr);
 +}
 +
-+class FakeClient final : public IAudioClient, public IAudioRenderClient, public IAudioClock {
-+public:
-+    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
-+    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
-+    STDMETHODIMP_(ULONG) Release() override {
-+        const ULONG left = --references_;
-+        if (left == 0) delete this;
-+        return left;
-+    }
-+    // IAudioClient
-+    STDMETHODIMP Initialize(AUDCLNT_SHAREMODE, DWORD, REFERENCE_TIME period, REFERENCE_TIME,
-+                            const WAVEFORMATEX* format, LPCGUID) override {
-+        std::lock_guard lock(g_dac.mutex);
-+        if (g_dac.blocked || g_dac.owner) return AUDCLNT_E_DEVICE_IN_USE;
-+        g_dac.owner = this;
-+        ++g_dac.opens;
-+        rate_ = format->nSamplesPerSec;
-+        block_ = format->nBlockAlign;
-+        frames_ = static_cast<UINT32>((period * rate_ + 5000000) / 10000000);
-+        fifo_ = g_dac.fifo;
-+        tickClock_ = g_dac.tickClock;
-+        packet_.resize(static_cast<std::size_t>(frames_) * block_);
-+        thread_ = std::thread([this] { Run(); });
-+        return S_OK;
-+    }
-+    STDMETHODIMP GetBufferSize(UINT32* frames) override { *frames = frames_; return S_OK; }
-+    STDMETHODIMP GetStreamLatency(REFERENCE_TIME* latency) override {
-+        *latency = static_cast<REFERENCE_TIME>(fifo_ * 10000000u / rate_);
-+        return S_OK;
-+    }
-+    STDMETHODIMP GetCurrentPadding(UINT32* padding) override { *padding = frames_; return S_OK; }
-+    STDMETHODIMP IsFormatSupported(AUDCLNT_SHAREMODE, const WAVEFORMATEX* format, WAVEFORMATEX**) override {
-+        return format->wBitsPerSample == 24 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
-+    }
-+    STDMETHODIMP GetMixFormat(WAVEFORMATEX**) override { return E_NOTIMPL; }
-+    STDMETHODIMP GetDevicePeriod(REFERENCE_TIME*, REFERENCE_TIME*) override { return E_NOTIMPL; }
-+    STDMETHODIMP Start() override {
-+        std::lock_guard lock(g_dac.mutex);
-+        running_ = true;
-+        last_ = Now();
-+        return S_OK;
-+    }
-+    STDMETHODIMP Stop() override {
-+        std::lock_guard lock(g_dac.mutex);
-+        running_ = false;
-+        return S_OK;
-+    }
-+    STDMETHODIMP Reset() override {
-+        std::lock_guard lock(g_dac.mutex);
-+        queue_.clear();
-+        position_ = 0;
-+        return S_OK;
-+    }
-+    STDMETHODIMP SetEventHandle(HANDLE event) override { event_ = event; return S_OK; }
-+    STDMETHODIMP GetService(REFIID iid, void** object) override {
-+        if (iid == __uuidof(IAudioRenderClient)) *object = static_cast<IAudioRenderClient*>(this);
-+        else if (iid == __uuidof(IAudioClock)) *object = static_cast<IAudioClock*>(this);
-+        else return E_NOINTERFACE;
-+        AddRef();
-+        return S_OK;
-+    }
-+    // IAudioRenderClient
-+    STDMETHODIMP GetBuffer(UINT32 frames, BYTE** data) override {
-+        std::lock_guard lock(g_dac.mutex);
-+        if (frames != frames_ || queue_.size() > packet_.size() + fifo_ * block_)
-+            return AUDCLNT_E_BUFFER_TOO_LARGE;
-+        *data = packet_.data();
-+        return S_OK;
-+    }
-+    STDMETHODIMP ReleaseBuffer(UINT32, DWORD) override {
-+        std::lock_guard lock(g_dac.mutex);
-+        queue_.insert(queue_.end(), packet_.begin(), packet_.end());
-+        return S_OK;
-+    }
-+    // IAudioClock
-+    STDMETHODIMP GetFrequency(UINT64* frequency) override {
-+        *frequency = tickClock_ ? 10000000u : UINT64{rate_} * block_;
-+        return S_OK;
-+    }
-+    STDMETHODIMP GetPosition(UINT64* position, UINT64*) override {
-+        std::lock_guard lock(g_dac.mutex);
-+        *position = tickClock_ ? (position_ * 10000000u + rate_ - 1) / rate_ : position_ * block_;
-+        return S_OK;
-+    }
-+    STDMETHODIMP GetCharacteristics(DWORD*) override { return E_NOTIMPL; }
++void Event(void*, ammod::audio_v2::AudioCoreRuntimeEvent event, HRESULT) noexcept {
++    if (event == ammod::audio_v2::AudioCoreRuntimeEvent::Faulted) ++g_faults;
++}
++HRESULT Prepare(void*, void*) noexcept { return S_OK; }
 +
-+private:
-+    ~FakeClient() {
-+        quit_ = true;
-+        if (thread_.joinable()) thread_.join();
-+        std::lock_guard lock(g_dac.mutex);
-+        if (g_dac.owner == this) g_dac.owner = nullptr;
++void Tell(bool playing) { g_audioCoreRuntime.OnTransportPlaybackState(++g_revision, playing, g_item); }
++
++void Load(int index) {
++    auto& song = g_songs[index];
++    const auto id = static_cast<std::uint64_t>(index) + 1;
++    const AudioStreamBasicDescription source{kRate, 0x6C70636Du, 0x0C, 6, 1, 6, 2, 24, 0};
++    const AudioStreamBasicDescription output{kRate, 0x6C70636Du, 0x09, 8, 1, 8, 2, 32, 0};
++    g_audioCoreRuntime.OnAudioQueueCreated(&song.queue, kRate, 0x6C70636Du, 4096);
++    g_newConverter = &song.converter;
++    void* converter{};
++    (void)HookV2AudioConverterNew(&source, &output, &converter);
++    g_audioCoreRuntime.QueueLedger().BindConverterToAq(&song.queue, converter);
++    // What HookV2AudioUnitInitialize does once it knows the converter.
++    AnnounceEndedLocalSong(converter);
++    g_audioCoreRuntime.OnAudioUnitInitialized(&song.unit, converter, kRate, 2, 24, id);
++}
++void Run(int index, int from) {
++    {
++        std::lock_guard lock(g_decoding);
++        g_song = index;
++        g_next = from;
++        g_end = from + 40 * kRate;
 +    }
-+    static double Now() {
-+        LARGE_INTEGER count{}, frequency{};
-+        QueryPerformanceCounter(&count);
-+        QueryPerformanceFrequency(&frequency);
-+        return static_cast<double>(count.QuadPart) / static_cast<double>(frequency.QuadPart);
-+    }
-+    void Run() {
-+        double carry{};
-+        bool signalled = true; // nothing asked for before the first start
-+        while (!quit_) {
-+            Sleep(1);
-+            bool wanted{};
++    g_audioCoreRuntime.OnNativeClientStarted(&g_client, S_OK);
++    g_audioCoreRuntime.OnAudioUnitStarted(&g_songs[index].unit);
++    LARGE_INTEGER now{};
++    QueryPerformanceCounter(&now);
++    g_audioCoreRuntime.OnAudioQueueStarting(&g_songs[index].queue, now.QuadPart);
++    g_audioCoreRuntime.OnAudioQueueStarted(&g_songs[index].queue, now.QuadPart);
++    g_producing = true;
++}
++void LetGo() {
++    g_audioCoreRuntime.OnNativeClientStopped(&g_client, S_OK);
++    g_audioCoreRuntime.OnAudioUnitStopped(&g_songs[0].unit);
++}
++int Heard() {
++    std::lock_guard lock(g_dac.mutex);
++    for (auto frame = g_dac.played.rbegin(); frame != g_dac.played.rend(); ++frame)
++        if (*frame) return *frame;
++    return 0;
++}
++
++enum class How { End, GraphFirst, ResetThenGraph, Skip, SkipToldLater, Jump, JumpTwoResets,
++                 JumpAtEnd, JumpInPause, PausedThenLoaded, Count };
++const char* const kNames[] = {
++    "the song ends", "the next graph comes before the reset", "the next graph comes after the reset",
++    "another song is chosen", "another song is chosen, told later", "a jump", "a jump with two resets",
++    "a jump back when the decoder is done", "a jump in a pause", "a pause, and the song is loaded again"};
++
++void Test(How how) {
++    std::printf("%s\n", kNames[static_cast<int>(how)]);
++    const bool ends = how == How::End || how == How::GraphFirst || how == How::ResetThenGraph;
++    const bool done = ends || how == How::JumpAtEnd;
++    const bool jump = how == How::Jump || how == How::JumpTwoResets || how == How::JumpAtEnd ||
++        how == How::JumpInPause;
++
++    g_v2OriginalAudioConverterNew = &AppleNew;
++    g_v2OriginalAudioConverterReset = &AppleDone;
++    g_v2OriginalAudioConverterDispose = &AppleDone;
++    g_v2OriginalAudioConverterFillComplexBuffer = &AppleFill;
++    ammod::audio_v2::AudioCoreRuntimeCallbacks callbacks{};
++    callbacks.onEvent = &Event;
++    callbacks.prepareNativeHandoff = &Prepare;
++    callbacks.nativeHandoffPreservesScheduling = true;
++    callbacks.tryAcquireProducer = &TryAcquirePcmProducer;
++    callbacks.releaseProducer = &ReleasePcmProducer;
++    callbacks.onConverterBound = &PromoteBoundLocalConverter;
++    // Not the name Apple Music uses: it may be running.
++    const auto name = L"Local\\AppleMusicExclusive.Levels.Test." + std::to_wstring(GetCurrentProcessId());
++    Check(ShareLevels(name.c_str(), g_levelFeed), "levels are shared");
++    callbacks.levelFeed = &g_levelFeed;
++    g_audioCoreRuntime.SetPauseReleaseMilliseconds(400);
++    g_audioCoreRuntime.Start(callbacks);
++    g_audioCoreRuntime.SetUiEnabled(true);
++    Load(0);
++    g_audioCoreRuntime.OnNativeClientInitialized(&g_client, L"dac", AUDCLNT_SHAREMODE_SHARED, 0, nullptr, S_OK);
++    Tell(true);
++    std::thread producer([] {
++        while (!g_quit) {
 +            {
-+                std::lock_guard lock(g_dac.mutex);
-+                if (!running_) continue;
-+                const double now = Now();
-+                carry += (now - last_) * rate_;
-+                last_ = now;
-+                const auto frames = static_cast<std::size_t>(carry);
-+                carry -= static_cast<double>(frames);
-+                const auto kept = g_dac.needsBoth ? fifo_ + frames_ / 2u : 0u;
-+                const auto queued = queue_.size() / block_;
-+                const auto ready = std::min(frames, queued - std::min(queued, kept));
-+                for (std::size_t i = 0; i < ready; ++i)
-+                    g_dac.played.push_back(Read24(&queue_[i * block_]));
-+                queue_.erase(queue_.begin(),
-+                             queue_.begin() + static_cast<std::ptrdiff_t>(ready * block_));
-+                if (frames > ready && position_) ++g_dac.underruns;
-+                position_ += ready;
-+                // One event whenever a packet's worth of room opens up, and
-+                // again after every period that passes without one.
-+                const bool room = queue_.size() <= packet_.size() + fifo_ * block_;
-+                sinceEvent_ += frames;
-+                wanted = room && (!signalled || sinceEvent_ >= frames_ || first_);
-+                if (wanted) sinceEvent_ = 0;
-+                signalled = room;
-+                first_ = false;
++                std::lock_guard lock(g_decoding);
++                const int heard = std::max(Heard(), g_next >= kSecond ? kSecond : 0);
++                // Several at once: a Sleep(1) can take 16 ms, and the decoder has to
++                // be far ahead before much has been heard.
++                for (int i = 0; i < 16 && g_producing && g_next < heard + kAhead && g_next <= g_end; ++i)
++                    Fill();
++                if (g_producing && g_next > g_end) Fill();
 +            }
-+            if (wanted && event_) SetEvent(event_);
++            Sleep(1);
 +        }
++    });
++    Run(0, 1);
++    Check(Until([] { return Played() > 15000; }, 4000) >= 0, "a song plays");
++    int last{};
++    {
++        // Six seconds are decoded, the last of them still wait before the runtime.
++        Check(Until([] { std::lock_guard lock(g_decoding); return g_next > 265000; }, 4000) >= 0,
++              "it is decoded ahead");
++        std::lock_guard lock(g_decoding);
++        if (done) g_end = g_next - 1 + 700;    // the last packet is a short one
 +    }
-+    std::atomic<ULONG> references_{1};
-+    std::atomic<bool> quit_{};
-+    std::thread thread_;
-+    HANDLE event_{};
-+    UINT32 rate_{}, block_{}, frames_{};
-+    std::vector<BYTE> packet_, queue_;
-+    UINT64 position_{};
-+    std::size_t fifo_{}, sinceEvent_{};
-+    bool tickClock_{};
-+    double last_{};
-+    bool running_{}, first_{true};
-+};
++    if (done) {
++        Check(Until([] { return FindV2LocalQueue(&g_songs[0].converter)->sourceEnded.load(); }, 1000) >= 0,
++              "its decoder is done");
++        last = g_end;
++        // Apple comes to the end when its own output does, with up to 4 s left here.
++        Until([&] { return Heard() > last - 3 * kRate; }, 9000);
++    }
++    g_producing = false;
++    { std::lock_guard lock(g_decoding); }
++    const auto reset = [] { (void)HookV2AudioConverterReset(&g_songs[0].converter); };
++    const auto dispose = [] { (void)HookV2AudioConverterDispose(&g_songs[0].converter); };
++    const auto waiting = V2LocalQueueAvailableFrames(FindV2LocalQueue(&g_songs[0].converter));
++    std::printf("      %u frames wait before the runtime\n", waiting);
++    Check(waiting != 0, "part of it still waits before the runtime");
++    std::size_t before = Played();
++    const auto start = GetTickCount64();
++    switch (how) {
++    case How::End:
++        reset();
++        dispose();
++        LetGo();
++        Load(1);
++        Run(1, kSecond);
++        ++g_item;
++        Tell(true);
++        break;
++    case How::GraphFirst:
++    case How::ResetThenGraph:
++        if (how == How::ResetThenGraph) reset();
++        ++g_item;
++        Tell(true);
++        Load(1);
++        Run(1, kSecond);
++        Sleep(15);
++        if (how == How::GraphFirst) reset();
++        dispose();
++        break;
++    case How::Skip:
++    case How::SkipToldLater:
++        ++g_item;
++        if (how == How::Skip) Tell(true);
++        reset();
++        dispose();
++        LetGo();
++        if (how == How::SkipToldLater) {
++            Sleep(60);
++            Tell(true);
++        }
++        Load(1);
++        Run(1, kSecond);
++        break;
++    case How::Jump:
++    case How::JumpTwoResets:
++    case How::JumpAtEnd:
++    case How::JumpInPause:
++        if (how == How::JumpInPause) {
++            LetGo();
++            Tell(false);
++            Sleep(700);
++            Check(DacFree(), "the device is given back");
++            before = Played();
++        }
++        reset();
++        if (how == How::JumpTwoResets) reset();
++        Run(0, kSecond);
++        if (how == How::JumpInPause) Tell(true);
++        break;
++    case How::PausedThenLoaded:
++        LetGo();
++        Tell(false);
++        reset();
++        dispose();
++        Sleep(700);
++        before = Played();
++        Load(1);
++        Run(1, kSecond);
++        Tell(true);
++        break;
++    case How::Count: break;
++    }
++    const auto after = Until([] { return Heard() > kSecond + 5000; }, 9000) >= 0
++        ? static_cast<int>(GetTickCount64() - start) : -1;
++    g_producing = false;
++    g_quit = true;
++    producer.join();
++    g_audioCoreRuntime.Stop();
++    Check(g_faults == 0, "without a fault");
++    const HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
++    const auto* levels = mapping ? static_cast<const ammod::audio_v2::LevelBlock*>(
++        MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(ammod::audio_v2::LevelBlock))) : nullptr;
++    const auto written = levels ? levels->written.load() : 0;
++    const float level = written ? levels->entries[(written - 1) % 64].rmsLeft : 0.0f;
++    std::printf("      %llu levels, the last is %.3f\n", static_cast<unsigned long long>(written), level);
++    Check(levels && levels->magic == ammod::audio_v2::LevelBlock::kMagic && written > 20 &&
++              level > 0.47f && level < 0.50f, "another program can read the level of what is heard");
 +
-+class FakeDevice final : public IMMDevice {
-+public:
-+    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
-+    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
-+    STDMETHODIMP_(ULONG) Release() override {
-+        const ULONG left = --references_;
-+        if (left == 0) delete this;
-+        return left;
++    std::lock_guard lock(g_dac.mutex);
++    const auto split = std::find(g_dac.played.begin(), g_dac.played.end(), kSecond);
++    Check(after >= 0 && split != g_dac.played.end(), jump ? "the new place is heard from its first frame"
++                                                          : "the next one is heard from its first frame");
++    int expected = 1;
++    std::size_t breaks{}, rest{};
++    for (auto frame = g_dac.played.begin(); frame != split; ++frame) {
++        if (*frame == 0) continue;
++        if (*frame != expected) ++breaks;
++        expected = *frame + 1;
++        if (static_cast<std::size_t>(frame - g_dac.played.begin()) >= before) ++rest;
 +    }
-+    STDMETHODIMP Activate(REFIID, DWORD, PROPVARIANT*, void** object) override {
-+        *object = static_cast<IAudioClient*>(new FakeClient);
-+        return S_OK;
++    std::printf("      after %d ms, %zu frames of the old one, its last is %d of %d\n", after, rest,
++                expected - 1, last);
++    Check(breaks == 0, "the old one without a break");
++    if (ends) Check(expected - 1 == last, "the old one is heard to its last frame");
++    else Check(rest < 14000, "the old one stops at once");
++    expected = kSecond;
++    breaks = 0;
++    for (auto frame = split; frame != g_dac.played.end(); ++frame) {
++        if (*frame == 0) continue;
++        if (*frame != expected) ++breaks;
++        expected = *frame + 1;
 +    }
-+    STDMETHODIMP OpenPropertyStore(DWORD, IPropertyStore**) override { return E_NOTIMPL; }
-+    STDMETHODIMP GetId(LPWSTR*) override { return E_NOTIMPL; }
-+    STDMETHODIMP GetState(DWORD*) override { return E_NOTIMPL; }
-+
-+private:
-+    ~FakeDevice() = default;
-+    std::atomic<ULONG> references_{1};
-+};
-+
-+class FakeEnumerator final : public IMMDeviceEnumerator {
-+public:
-+    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
-+    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
-+    STDMETHODIMP_(ULONG) Release() override {
-+        const ULONG left = --references_;
-+        if (left == 0) delete this;
-+        return left;
-+    }
-+    STDMETHODIMP EnumAudioEndpoints(EDataFlow, DWORD, IMMDeviceCollection**) override { return E_NOTIMPL; }
-+    STDMETHODIMP GetDefaultAudioEndpoint(EDataFlow, ERole, IMMDevice** device) override {
-+        *device = new FakeDevice;
-+        return S_OK;
-+    }
-+    STDMETHODIMP GetDevice(LPCWSTR, IMMDevice** device) override {
-+        *device = new FakeDevice;
-+        return S_OK;
-+    }
-+    STDMETHODIMP RegisterEndpointNotificationCallback(IMMNotificationClient*) override { return E_NOTIMPL; }
-+    STDMETHODIMP UnregisterEndpointNotificationCallback(IMMNotificationClient*) override { return E_NOTIMPL; }
-+
-+private:
-+    ~FakeEnumerator() = default;
-+    std::atomic<ULONG> references_{1};
-+};
-+
-+HRESULT CreateFakeInstance(REFCLSID, IUnknown*, DWORD, REFIID, void** object) {
-+    *object = static_cast<IMMDeviceEnumerator*>(new FakeEnumerator);
-+    return S_OK;
++    Check(breaks == 0, "the new one without a break");
 +}
 +
 +} // namespace
 +
-+#define CoCreateInstance CreateFakeInstance
-+#include "audio_v2/WasapiExclusiveSink.cpp"
-+#undef CoCreateInstance
++int wmain(int count, wchar_t** arguments) {
++    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++    if (count > 1) {
++        Test(static_cast<How>(_wtoi(arguments[1])));
++        return g_failures;
++    }
++    // The hooks keep one runtime for the life of a process: one for each case.
++    int failures{};
++    for (int how = 0; how < static_cast<int>(How::Count); ++how) {
++        const auto number = std::to_wstring(how);
++        failures += static_cast<int>(_wspawnl(_P_WAIT, arguments[0], L"test", number.c_str(), nullptr));
++    }
++    if (failures) std::printf("%d failed\n", failures);
++    else std::printf("all passed\n");
++    return failures != 0;
++}
+diff --git a/mod/tests/PauseReleaseTest.cpp b/mod/tests/PauseReleaseTest.cpp
+new file mode 100644
+index 0000000..e9be809
+--- /dev/null
++++ b/mod/tests/PauseReleaseTest.cpp
+@@ -0,0 +1,1402 @@
++// Pause, release and resume of the exclusive endpoint against a simulated DAC.
++
++#include "SimulatedDac.h"
 +
 +namespace {
-+
-+using namespace ammod::audio_v2;
-+
-+int g_failures{};
-+
-+void Check(bool ok, const char* what) {
-+    std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
-+    std::fflush(stdout);
-+    if (!ok) ++g_failures;
-+}
-+
-+// Everything heard, without silence, must be the frames 1, 2, 3 ... in order.
-+void CheckPlayed(const char* what) {
-+    std::lock_guard lock(g_dac.mutex);
-+    int expected = 1;
-+    std::size_t wrong{}, silence{};
-+    for (const int frame : g_dac.played) {
-+        if (frame == 0) {
-+            ++silence;
-+            continue;
-+        }
-+        if (frame != expected) ++wrong;
-+        expected = frame + 1;
-+    }
-+    std::printf("      %d frames, %zu breaks, %zu silent, %u opens, %u underruns\n",
-+                expected - 1, wrong, silence, g_dac.opens, g_dac.underruns);
-+    Check(expected > 1 && wrong == 0, what);
-+    g_dac.played.clear();
-+    g_dac.opens = 0;
-+    g_dac.underruns = 0;
-+}
-+
-+bool DacFree() {
-+    std::lock_guard lock(g_dac.mutex);
-+    return !g_dac.owner;
-+}
-+
-+void Block(bool blocked) {
-+    std::lock_guard lock(g_dac.mutex);
-+    g_dac.blocked = blocked;
-+}
-+
-+std::size_t Played() {
-+    std::lock_guard lock(g_dac.mutex);
-+    return g_dac.played.size();
-+}
-+
-+bool Playing() {
-+    Sleep(60);
-+    const auto before = Played();
-+    Sleep(120);
-+    return Played() > before + 1000;
-+}
-+
-+template <typename T>
-+int Until(T condition, int limitMs) {
-+    const auto start = GetTickCount64();
-+    while (!condition()) {
-+        if (GetTickCount64() - start > static_cast<ULONGLONG>(limitMs)) return -1;
-+        Sleep(2);
-+    }
-+    return static_cast<int>(GetTickCount64() - start);
-+}
 +
 +class Counter final : public IIntegerPcmSource {
 +public:
@@ -2196,9 +2503,10 @@ index 0000000..705d904
 +    HRESULT Prepare(std::uint32_t) noexcept override { return next_ > end_ ? S_FALSE : S_OK; }
 +    HRESULT Fill(std::int32_t* out, std::uint32_t frames, std::uint32_t& written,
 +                 bool& end) noexcept override {
-+        for (written = 0; written < frames && next_ <= end_; ++written, ++next_)
-+            out[written * 2] = out[written * 2 + 1] =
-+                static_cast<std::int32_t>(static_cast<std::uint32_t>(next_) << 8);
++        for (written = 0; written < frames && next_ <= end_; ++written, ++next_) {
++            out[written * 2] = static_cast<std::int32_t>(static_cast<std::uint32_t>(next_) << 8);
++            out[written * 2 + 1] = out[written * 2] / 2; // another level on the right
++        }
 +        end = next_ > end_;
 +        return S_OK;
 +    }
@@ -2277,6 +2585,147 @@ index 0000000..705d904
 +    CheckPlayed("no frame lost or repeated over the pauses");
 +}
 +
++// The same tone in every container a device can have.
++void TestMeasure() {
++    std::printf("levels of a tone in every format\n");
++    constexpr std::size_t kTone = 4410;
++    const auto tone = [](std::size_t frame, double level) {
++        return static_cast<std::int32_t>(level * 2147483647.0 *
++                                         std::sin(6.283185307179586 * static_cast<double>(frame) / 441.0));
++    };
++    struct Case { PcmFormat format; const char* name; };
++    const Case cases[] = {
++        {{44100, 2, 16, 16, PcmEncoding::SignedInteger, true}, "16 bits"},
++        {{44100, 2, 24, 24, PcmEncoding::SignedInteger, true}, "24 bits"},
++        {{44100, 2, 24, 32, PcmEncoding::SignedInteger, true}, "24 bits in 32"},
++        {{44100, 2, 32, 32, PcmEncoding::SignedInteger, true}, "32 bits"},
++        {{44100, 2, 32, 32, PcmEncoding::IeeeFloat, true}, "32 bits, float"}};
++    std::vector<std::int32_t> canonical(kTone * 2);
++    for (std::size_t i = 0; i < kTone; ++i) {
++        canonical[i * 2] = tone(i, 1.0);
++        canonical[i * 2 + 1] = tone(i, 0.1);
++    }
++    for (const auto& [format, name] : cases) {
++        std::vector<BYTE> packet(canonical.size() * format.containerBits / 8u);
++        const bool packed = PackEndpointPcm32(canonical.data(), packet.data(), canonical.size(), format);
++        float left{}, right{};
++        MeasureLevel(packet.data(), kTone, format, left, right);
++        Check(packed && std::abs(left - 0.70711f) < 0.0001f && std::abs(right - 0.070711f) < 0.0001f, name);
++        auto mono = format;
++        mono.channels = 1;
++        MeasureLevel(packet.data(), kTone * 2, mono, left, right);
++        Check(left == right && std::abs(left - 0.50249f) < 0.0001f, "and both the same for one channel");
++    }
++    const std::vector<BYTE> lowest{0x00, 0x80, 0x00, 0x80};
++    float left{}, right{};
++    MeasureLevel(lowest.data(), 1, cases[0].format, left, right);
++    Check(left == 1.0f && right == 1.0f, "the lowest sample is full scale");
++
++    LevelBlock block{};
++    LevelFeed first, second;
++    first.Publish({1, 1.0f, 1.0f});
++    first.Attach(&block);
++    Check(block.magic == LevelBlock::kMagic && block.version == 1 && block.entryCount == 64 &&
++              block.entryBytes == 16 && block.written == 0, "a new block is empty");
++    for (int i = 0; i < 70; ++i) first.Publish({i, 0.5f, 0.25f});
++    second.Attach(&block);
++    second.Publish({70, 0.5f, 0.25f});
++    Check(block.written == 71 && block.entries[6].qpc == 70 && block.entries[7].qpc == 7,
++          "a block that is there goes on");
++}
++
++// Every frame is its number, so a level says which part of the song it is, and
++// that part has to be heard at the time that goes with it.
++void TestLevels(std::size_t fifo, bool tickClock) {
++    std::printf("levels while it plays, %zu frames of latency, clock in %s\n", fifo,
++                tickClock ? "100 ns" : "bytes");
++    g_dac.fifo = fifo;
++    g_dac.tickClock = tickClock;
++    LevelBlock block{};
++    LevelFeed feed;
++    feed.Attach(&block);
++    WasapiExclusiveSink sink;
++    WasapiSinkConfig config{};
++    config.format = {44100, 2, 24, 24, PcmEncoding::SignedInteger, true};
++    config.periodFrames = 882;
++    config.levelFeed = &feed;
++    constexpr int kFrames = 120000;
++    Counter source(kFrames);
++    LARGE_INTEGER frequency{};
++    QueryPerformanceFrequency(&frequency);
++    std::vector<LevelEntry> entries;
++    int last{};
++    {
++        std::lock_guard lock(g_dac.mutex);
++        g_dac.stretches.clear();
++    }
++    const auto look = [&] {
++        for (const auto written = block.written.load(); entries.size() < written;)
++            entries.push_back(block.entries[entries.size() % LevelBlock::kEntries]);
++        std::lock_guard lock(g_dac.mutex);
++        if (!g_dac.played.empty()) last = std::max(last, g_dac.played.back());
++    };
++    Check(sink.Open(config) == S_OK && sink.Start(source) == S_OK, "sink starts");
++    bool quiet = true;
++    std::vector<std::pair<std::size_t, int>> pauses; // levels so far, last frame heard
++    for (const int stop : {30000, 60000, kFrames + 1}) {
++        while (last < stop && !sink.EndOfStreamComplete() && sink.State() == WasapiSinkState::Running) {
++            Sleep(1);
++            look();
++        }
++        if (stop > kFrames) break;
++        sink.Pause();
++        look();
++        pauses.emplace_back(entries.size(), last);
++        const auto written = block.written.load();
++        if (stop == 60000) Check(sink.ReleaseWhilePaused(), "the device is given back");
++        Sleep(200);
++        quiet = quiet && block.written == written;
++        look();
++        Check(sink.Start(source) == S_OK, "sink starts again");
++    }
++    Check(quiet, "nothing is written in a pause");
++    Check(sink.EndOfStreamComplete(), "the end was played out");
++    look();
++    sink.Close();
++
++    std::vector<double> heard(kFrames + 1); // when each frame was
++    for (std::size_t i = 0; i < g_dac.stretches.size(); ++i) {
++        const auto [since, first] = g_dac.stretches[i];
++        const auto end = i + 1 < g_dac.stretches.size() ? g_dac.stretches[i + 1].second : g_dac.played.size();
++        for (auto at = first; at < end; ++at)
++            if (const int frame = g_dac.played[at]; frame > 0 && frame <= kFrames)
++                heard[static_cast<std::size_t>(frame)] = since + static_cast<double>(at - first) / 44100.0;
++    }
++    // What was sent before a pause and is heard after it was meant for another
++    // time. Parts with silence in them have neighbours that do not fit.
++    const auto frameOf = [&](std::size_t i) { return entries[i].rmsLeft * 8388608.0; };
++    std::size_t fitting{}, close{}, badRight{};
++    double sum{}, worst{};
++    for (std::size_t i = 0; i + 1 < entries.size(); ++i) {
++        const double frame = frameOf(i);
++        if (frame < 3000 || std::abs(frameOf(i + 1) - frame - 441.0) > 3.0) continue;
++        if (std::any_of(pauses.begin(), pauses.end(), [&](const auto& pause) {
++                return i < pause.first && frame + 221 > pause.second;
++            })) continue;
++        ++fitting;
++        const double late = 1000.0 * (static_cast<double>(entries[i].qpc) / static_cast<double>(frequency.QuadPart) -
++                                      heard[static_cast<std::size_t>(frame)]);
++        sum += late;
++        worst = std::max(worst, std::abs(late));
++        if (std::abs(late) < 8.0) ++close;
++        if (std::abs(entries[i].rmsRight * 2.0f - entries[i].rmsLeft) > 0.00001f) ++badRight;
++    }
++    const double mean = fitting ? sum / static_cast<double>(fitting) : 1000.0;
++    std::printf("      %zu levels, %zu of %d parts, %.1f ms off on average, %.1f ms at most, %zu within 8 ms\n",
++                entries.size(), fitting, kFrames / 441, mean, worst, close);
++    Check(fitting > 230 && badRight == 0, "every part of the song has its level");
++    // A busy computer can wake the sink late now and then.
++    Check(std::abs(mean) < 4.0 && close * 10 > fitting * 9, "at the time it is heard");
++    g_dac.fifo = 0;
++    g_dac.tickClock = false;
++}
++
 +struct Player {
 +    AudioCoreRuntime runtime;
 +    std::atomic<bool> producing{}, quit{}, reported{};
@@ -2293,7 +2742,13 @@ index 0000000..705d904
 +    int last{};
 +    int ahead{22050}, packet{4096}; // how much is decoded at once, and in what portions
 +    bool lossy{};                   // decoded before the converter, as AAC is
++    std::atomic<int> stopAfter{8388607}; // the decoder has nothing behind this frame
 +    std::mutex decoding;
++    // The hook lets the runtime move a waiting song's PCM only between two calls
++    // of the decoder.
++    bool lease{};
++    static bool Acquire(void* context) noexcept { return static_cast<Player*>(context)->decoding.try_lock(); }
++    static void Release(void* context) noexcept { static_cast<Player*>(context)->decoding.unlock(); }
 +
 +    static void Event(void* context, AudioCoreRuntimeEvent event, HRESULT) noexcept {
 +        auto* player = static_cast<Player*>(context);
@@ -2369,6 +2824,10 @@ index 0000000..705d904
 +        callbacks.onEvent = &Event;
 +        callbacks.prepareNativeHandoff = &Prepare;
 +        callbacks.nativeHandoffPreservesScheduling = true;
++        if (lease) {
++            callbacks.tryAcquireProducer = &Acquire;
++            callbacks.releaseProducer = &Release;
++        }
 +        runtime.SetPauseReleaseMilliseconds(pauseReleaseMs);
 +        runtime.Start(callbacks);
 +        runtime.SetUiEnabled(true);
@@ -2382,7 +2841,7 @@ index 0000000..705d904
 +            double due{};
 +            while (!quit) {
 +                if (next >= first + ahead) Sleep(5);
-+                if (!producing) {
++                if (!producing || next > stopAfter) {
 +                    due = 0;
 +                    continue;
 +                }
@@ -3027,6 +3486,167 @@ index 0000000..705d904
 +    Check(start >= 0 && player.faults == 0 && player.reported, "the new song plays");
 +}
 +
++// Apple Music goes on to a song of its own shortly before the end of one, and
++// another player wants a third: A is heard whole, nothing of X, W from its start.
++//   'P' the change is answered by a request and a pause, W is chosen in it
++//   'K' no pause, the requests go on until W is chosen
++//   'N' as K, but X comes only after the last request before the end
++//   'M' as N, with a pause right before W is chosen
++//   'O' no request and no pause at all: only printed
++void TestWantedNext(char how, int told, int pauseAfter, int choose) {
++    std::printf("the wanted song comes after Apple's next one, %c: change %d ms before the end, "
++                "pause after %d ms, chosen after %d ms\n", how, told, pauseAfter, choose);
++    constexpr int kEnd = 196 * 1024, kX = 4000000, kW = 6000000;
++    const auto frames = [](int ms) { return ms * 441 / 10; };
++    {
++        std::lock_guard lock(g_dac.mutex);
++        g_dac.played.clear();
++    }
++    std::atomic<ULONGLONG> endHeard{}, wHeard{};
++    std::atomic<bool> done{};
++    std::thread watcher([&] {
++        std::size_t seen{};
++        while (!done) {
++            {
++                std::lock_guard lock(g_dac.mutex);
++                for (; seen < g_dac.played.size(); ++seen) {
++                    if (g_dac.played[seen] == kEnd) endHeard = GetTickCount64();
++                    if (g_dac.played[seen] == kW) wHeard = GetTickCount64();
++                }
++            }
++            Sleep(1);
++        }
++    });
++    ULONGLONG chosen{};
++    bool active{};
++    unsigned faults{};
++    std::size_t rest{};
++    {
++        Player player;
++        player.ahead = 66150;
++        player.packet = 1024;
++        player.stopAfter = kEnd;
++        player.lease = true;
++        player.Begin(2000);
++        player.Tell(true, player.item);
++        player.Tell(true, ++player.item);
++        player.Play();
++        const auto request = [&] { player.runtime.OnTransportReleaseEndpoint(); };
++        // Until so many ms of A are left to be heard.
++        const auto left = [&](int ms) {
++            Until([&] { return Played() + static_cast<std::size_t>(frames(ms)) >= kEnd; }, 8000);
++        };
++        const bool late = how == 'N' || how == 'M';
++        // X is told this long before the end.
++        const int change = late ? 150 : told;
++        if (how != 'O') {
++            for (int ms = late ? 2450 : 2500; late ? ms >= 450 : ms > change; ms -= 500) {
++                left(ms);
++                request();
++            }
++            if (late) {
++                left(200);
++                request();
++            }
++        }
++        left(change);
++        {
++            std::lock_guard lock(player.decoding);
++            player.producing = false;
++            player.stopAfter = 8388607;
++        }
++        rest = kEnd - std::min<std::size_t>(Played(), kEnd);
++        player.Finish(1, kX, true);
++        const auto changed = GetTickCount64();
++        const auto at = [&](int ms) {
++            while (GetTickCount64() < changed + static_cast<ULONGLONG>(ms)) Sleep(1);
++        };
++        if (how == 'P') {
++            at(pauseAfter);
++            request();
++            player.PauseAll();
++        } else if (how != 'O') {
++            for (int ms = late ? 50 : 20; ms < choose; ms += 250) {
++                at(ms);
++                request();
++            }
++        }
++        at(choose);
++        if (how == 'M') player.PauseAll();
++        chosen = GetTickCount64();
++        const auto load = [&] {
++            player.Load(2);
++            player.song = 2;
++            player.first = kW;
++            player.next = kW;
++        };
++        if (how == 'P' || how == 'M') {
++            // As TestChosenInPause does.
++            load();
++            player.producing = true;
++            Sleep(60);
++            player.Tell(false, ++player.item);
++            player.runtime.OnNativeClientStarted(&player.client, S_OK);
++            player.runtime.OnAudioUnitStarted(&player.songs[2].unit);
++            player.Play();
++            player.Tell(true, player.item);
++        } else {
++            {
++                std::lock_guard lock(player.decoding);
++                player.producing = false;
++            }
++            player.Tell(true, ++player.item);
++            player.runtime.BeforeNativeClientStop(&player.client);
++            player.runtime.OnNativeClientStopped(&player.client, S_OK);
++            player.runtime.OnAudioUnitStopped(&player.songs[1].unit);
++            load();
++            player.runtime.OnNativeClientStarted(&player.client, S_OK);
++            player.runtime.OnAudioUnitStarted(&player.songs[2].unit);
++            player.Play();
++        }
++        Until([&] { return wHeard != 0; }, 4000);
++        Sleep(500);
++        active = player.reported;
++        faults = player.faults;
++    }
++    done = true;
++    watcher.join();
++
++    int a = 0, w = kW, x = 0, firstW = 0, wrong = 0;
++    {
++        std::lock_guard lock(g_dac.mutex);
++        for (const int frame : g_dac.played) {
++            if (frame == 0) continue;
++            if (frame >= kW) {
++                if (!firstW) firstW = frame;
++                if (frame != w) ++wrong, w = frame;
++                ++w;
++            } else if (frame >= kX) {
++                ++x;
++            } else if (frame == a + 1 && !firstW) {
++                a = frame;
++            } else {
++                ++wrong;
++            }
++        }
++        g_dac.played.clear();
++        g_dac.opens = 0;
++        g_dac.underruns = 0;
++    }
++    const auto since = [](ULONGLONG from, ULONGLONG to) {
++        return from && to ? static_cast<long long>(to) - static_cast<long long>(from) : -1LL;
++    };
++    std::printf("RESULT %c told=%d pause=%d choose=%d rest=%zu x=%d a=%d/%d firstW=%d wrong=%d "
++                "gap=%lld sound=%lld active=%d faults=%u\n", how, told, pauseAfter, choose,
++                rest * 10 / 441, x * 10 / 441, a, kEnd, firstW, wrong,
++                since(endHeard, wHeard), since(chosen, wHeard), active, faults);
++    if (how == 'O') return; // not wanted; the line above shows what it would be like
++    Check(a == kEnd, "A is heard to its last frame and in order");
++    Check(x == 0, "nothing of Apple's next song is heard");
++    Check(firstW == kW && wrong == 0, "the wanted song is heard from its first frame");
++    Check(active && faults == 0, "without a fault, and Active at the end");
++}
++
 +} // namespace
 +
 +// Another player asks for the device while a lossy song plays. The end of a song
@@ -3155,9 +3775,35 @@ index 0000000..705d904
 +    }
 +}
 +
-+int main(int count, char**) {
++bool g_withoutWanted{};
++
++void TestWantedSongs(int group) {
++    if (g_withoutWanted) return;
++    if (group < 3) {
++        for (const int pauseAfter : {20, 150})
++            for (const int choose : {800, 1300, 1700})
++                TestWantedNext('P', group == 0 ? 1000 : group == 1 ? 500 : 1300, pauseAfter, choose);
++    } else if (group == 3) {
++        for (const int told : {1000, 500, 1300})
++            for (const int choose : {800, 1300, 1700}) TestWantedNext('K', told, 0, choose);
++    } else {
++        for (const char how : {'N', 'M'}) TestWantedNext(how, 150, 0, 1000);
++        TestWantedNext('O', 1000, 0, 1300);
++    }
++}
++
++// Without an argument everything runs. "wanted" and "others" are its two halves,
++// for two processes side by side; any other argument runs a short selection.
++int main(int count, char** arguments) {
 +    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-+    if (count > 1) {
++    const std::string part = count > 1 ? arguments[1] : "";
++    if (part == "wanted") {
++        for (int group = 0; group < 5; ++group) TestWantedSongs(group);
++        std::printf("%d failed\n", g_failures);
++        return g_failures != 0;
++    }
++    g_withoutWanted = part == "others";
++    if (!part.empty() && !g_withoutWanted) {
 +        for (const int toldAfter : {150, -30}) {
 +            TestBorder(500, toldAfter, true);
 +            CheckPlayed("no frame of either lost");
@@ -3175,6 +3821,11 @@ index 0000000..705d904
 +    g_dac.tickClock = false;
 +    for (const int frames : {300, 882, 20000})
 +        for (const bool pause : {false, true}) TestEnd(frames, pause);
++    TestMeasure();
++    for (const std::size_t fifo : {0u, 2000u}) {
++        TestLevels(fifo, fifo != 0);
++        CheckPlayed("no frame touched");
++    }
 +    TestRuntime();
 +    TestNextSong();
 +    CheckPlayed("no frame lost between them");
@@ -3233,12 +3884,17 @@ index 0000000..705d904
 +            TestLastSong(stopped, how != 0, how == 2);
 +            CheckPlayed("nothing but the two songs");
 +        }
++    TestWantedSongs(0);
++    TestWantedSongs(1);
++    TestWantedSongs(2);
++    TestWantedSongs(3);
++    TestWantedSongs(4);
 +    if (g_failures) std::printf("%d failed\n", g_failures);
 +    else std::printf("all passed\n");
 +    return g_failures != 0;
 +}
 diff --git a/mod/tests/README.md b/mod/tests/README.md
-index d12aaf9..ed1d19a 100644
+index d12aaf9..ac7c060 100644
 --- a/mod/tests/README.md
 +++ b/mod/tests/README.md
 @@ -13,14 +13,14 @@ only silence. Stop other playback first. The device must support stereo packed
@@ -3261,7 +3917,7 @@ index d12aaf9..ed1d19a 100644
  cycle when a packet is released into a stopped, previously run exclusive
  stream: IAudioClock parks below the committed end-of-stream position and the
  drain can only fault. Restarting the preserved endpoint queue before releasing
-@@ -30,3 +30,16 @@ hardware.
+@@ -30,3 +30,33 @@ hardware.
  
  These are transport/control tests. They do not establish audible correctness
  or Apple Music lifecycle behavior.
@@ -3277,7 +3933,347 @@ index d12aaf9..ed1d19a 100644
 +every frame it plays. It covers short pauses, giving the device back after a
 +longer one or on request, resuming while another program holds the device, and
 +the first start of a song in that situation, and requires that no frame is lost
-+or repeated. No audio hardware is used.
++or repeated. It also checks the levels for a VU meter: in every format, at the
++time each part is heard, and without touching a sample. No audio hardware is used.
++
++It takes some minutes. `wanted` and `others` as an argument run one half each, so
++that two processes can do it side by side.
++
++# Song end, skip and jump test
++
++```powershell
++cmake --build <build-directory> --config Release --target am_exclusive_reset_test
++<build-directory>\Release\am_exclusive_reset_test.exe
++```
++
++Calls the AudioConverter hooks for a decoded song in the order in which Apple
++does, with stand-ins for Apple's functions and the same simulated device. A
++Reset is the end of a song or a jump, which shows only later. The end has to be
++heard to its last frame, also when the next graph comes first. After a skip or a
++jump nothing of the old place may follow. No audio hardware is used.
+diff --git a/mod/tests/SimulatedDac.h b/mod/tests/SimulatedDac.h
+new file mode 100644
+index 0000000..45d4ed1
+--- /dev/null
++++ b/mod/tests/SimulatedDac.h
+@@ -0,0 +1,317 @@
++// A DAC that exists only in this process. It plays whatever the sink hands it, in
++// real time, and keeps every frame it played, so a lost, repeated or invented
++// frame shows. No audio hardware is touched.
++
++#pragma once
++
++#include "audio_v2/AudioCoreRuntime.h"
++#include "audio_v2/NativeRenderGateProxy.h"
++
++#include <audioclient.h>
++#include <mmdeviceapi.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <utility>
++#include <vector>
++
++namespace {
++
++struct Dac {
++    std::mutex mutex;
++    const void* owner{};
++    bool blocked{};             // held by another program
++    unsigned opens{};
++    std::vector<int> played;    // left channel, 24-bit
++    // From when on, in seconds, the frames from this one on were played. The
++    // device looks at its queue only now and then, but plays evenly in between.
++    std::vector<std::pair<double, std::size_t>> stretches;
++    unsigned underruns{};
++    std::size_t fifo{};         // frames between the endpoint buffers and the converter
++    bool tickClock{};           // the clock counts in 100 ns instead of bytes
++    bool needsBoth{};           // stops as soon as only one endpoint buffer is filled
++} g_dac;
++
++int Read24(const BYTE* p) {
++    return static_cast<int>(static_cast<unsigned>(p[0]) << 8 | static_cast<unsigned>(p[1]) << 16 |
++                            static_cast<unsigned>(p[2]) << 24) >> 8;
++}
++
++class FakeClient final : public IAudioClient, public IAudioRenderClient, public IAudioClock {
++public:
++    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
++    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
++    STDMETHODIMP_(ULONG) Release() override {
++        const ULONG left = --references_;
++        if (left == 0) delete this;
++        return left;
++    }
++    // IAudioClient
++    STDMETHODIMP Initialize(AUDCLNT_SHAREMODE, DWORD, REFERENCE_TIME period, REFERENCE_TIME,
++                            const WAVEFORMATEX* format, LPCGUID) override {
++        std::lock_guard lock(g_dac.mutex);
++        if (g_dac.blocked || g_dac.owner) return AUDCLNT_E_DEVICE_IN_USE;
++        g_dac.owner = this;
++        ++g_dac.opens;
++        rate_ = format->nSamplesPerSec;
++        block_ = format->nBlockAlign;
++        frames_ = static_cast<UINT32>((period * rate_ + 5000000) / 10000000);
++        fifo_ = g_dac.fifo;
++        tickClock_ = g_dac.tickClock;
++        packet_.resize(static_cast<std::size_t>(frames_) * block_);
++        thread_ = std::thread([this] { Run(); });
++        return S_OK;
++    }
++    STDMETHODIMP GetBufferSize(UINT32* frames) override { *frames = frames_; return S_OK; }
++    STDMETHODIMP GetStreamLatency(REFERENCE_TIME* latency) override {
++        *latency = static_cast<REFERENCE_TIME>(fifo_ * 10000000u / rate_);
++        return S_OK;
++    }
++    STDMETHODIMP GetCurrentPadding(UINT32* padding) override { *padding = frames_; return S_OK; }
++    STDMETHODIMP IsFormatSupported(AUDCLNT_SHAREMODE, const WAVEFORMATEX* format, WAVEFORMATEX**) override {
++        return format->wBitsPerSample == 24 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    }
++    STDMETHODIMP GetMixFormat(WAVEFORMATEX**) override { return E_NOTIMPL; }
++    STDMETHODIMP GetDevicePeriod(REFERENCE_TIME*, REFERENCE_TIME*) override { return E_NOTIMPL; }
++    STDMETHODIMP Start() override {
++        std::lock_guard lock(g_dac.mutex);
++        running_ = true;
++        last_ = Now();
++        return S_OK;
++    }
++    STDMETHODIMP Stop() override {
++        std::lock_guard lock(g_dac.mutex);
++        running_ = false;
++        return S_OK;
++    }
++    STDMETHODIMP Reset() override {
++        std::lock_guard lock(g_dac.mutex);
++        queue_.clear();
++        position_ = 0;
++        return S_OK;
++    }
++    STDMETHODIMP SetEventHandle(HANDLE event) override { event_ = event; return S_OK; }
++    STDMETHODIMP GetService(REFIID iid, void** object) override {
++        if (iid == __uuidof(IAudioRenderClient)) *object = static_cast<IAudioRenderClient*>(this);
++        else if (iid == __uuidof(IAudioClock)) *object = static_cast<IAudioClock*>(this);
++        else return E_NOINTERFACE;
++        AddRef();
++        return S_OK;
++    }
++    // IAudioRenderClient
++    STDMETHODIMP GetBuffer(UINT32 frames, BYTE** data) override {
++        std::lock_guard lock(g_dac.mutex);
++        if (frames != frames_ || queue_.size() > packet_.size() + fifo_ * block_)
++            return AUDCLNT_E_BUFFER_TOO_LARGE;
++        *data = packet_.data();
++        return S_OK;
++    }
++    STDMETHODIMP ReleaseBuffer(UINT32, DWORD) override {
++        std::lock_guard lock(g_dac.mutex);
++        queue_.insert(queue_.end(), packet_.begin(), packet_.end());
++        return S_OK;
++    }
++    // IAudioClock
++    STDMETHODIMP GetFrequency(UINT64* frequency) override {
++        *frequency = tickClock_ ? 10000000u : UINT64{rate_} * block_;
++        return S_OK;
++    }
++    STDMETHODIMP GetPosition(UINT64* position, UINT64*) override {
++        std::lock_guard lock(g_dac.mutex);
++        *position = tickClock_ ? (position_ * 10000000u + rate_ - 1) / rate_ : position_ * block_;
++        return S_OK;
++    }
++    STDMETHODIMP GetCharacteristics(DWORD*) override { return E_NOTIMPL; }
++
++private:
++    ~FakeClient() {
++        quit_ = true;
++        if (thread_.joinable()) thread_.join();
++        std::lock_guard lock(g_dac.mutex);
++        if (g_dac.owner == this) g_dac.owner = nullptr;
++    }
++    static double Now() {
++        LARGE_INTEGER count{}, frequency{};
++        QueryPerformanceCounter(&count);
++        QueryPerformanceFrequency(&frequency);
++        return static_cast<double>(count.QuadPart) / static_cast<double>(frequency.QuadPart);
++    }
++    void Run() {
++        double carry{};
++        bool signalled = true; // nothing asked for before the first start
++        while (!quit_) {
++            Sleep(1);
++            bool wanted{};
++            {
++                std::lock_guard lock(g_dac.mutex);
++                if (!running_) continue;
++                const double now = Now(), since = last_;
++                carry += (now - last_) * rate_;
++                last_ = now;
++                const auto frames = static_cast<std::size_t>(carry);
++                carry -= static_cast<double>(frames);
++                const auto kept = g_dac.needsBoth ? fifo_ + frames_ / 2u : 0u;
++                const auto queued = queue_.size() / block_;
++                const auto ready = std::min(frames, queued - std::min(queued, kept));
++                if (ready) g_dac.stretches.emplace_back(since, g_dac.played.size());
++                for (std::size_t i = 0; i < ready; ++i)
++                    g_dac.played.push_back(Read24(&queue_[i * block_]));
++                queue_.erase(queue_.begin(),
++                             queue_.begin() + static_cast<std::ptrdiff_t>(ready * block_));
++                if (frames > ready && position_) ++g_dac.underruns;
++                position_ += ready;
++                // One event whenever a packet's worth of room opens up, and
++                // again after every period that passes without one.
++                const bool room = queue_.size() <= packet_.size() + fifo_ * block_;
++                sinceEvent_ += frames;
++                wanted = room && (!signalled || sinceEvent_ >= frames_ || first_);
++                if (wanted) sinceEvent_ = 0;
++                signalled = room;
++                first_ = false;
++            }
++            if (wanted && event_) SetEvent(event_);
++        }
++    }
++    std::atomic<ULONG> references_{1};
++    std::atomic<bool> quit_{};
++    std::thread thread_;
++    HANDLE event_{};
++    UINT32 rate_{}, block_{}, frames_{};
++    std::vector<BYTE> packet_, queue_;
++    UINT64 position_{};
++    std::size_t fifo_{}, sinceEvent_{};
++    bool tickClock_{};
++    double last_{};
++    bool running_{}, first_{true};
++};
++
++class FakeDevice final : public IMMDevice {
++public:
++    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
++    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
++    STDMETHODIMP_(ULONG) Release() override {
++        const ULONG left = --references_;
++        if (left == 0) delete this;
++        return left;
++    }
++    STDMETHODIMP Activate(REFIID, DWORD, PROPVARIANT*, void** object) override {
++        *object = static_cast<IAudioClient*>(new FakeClient);
++        return S_OK;
++    }
++    STDMETHODIMP OpenPropertyStore(DWORD, IPropertyStore**) override { return E_NOTIMPL; }
++    STDMETHODIMP GetId(LPWSTR*) override { return E_NOTIMPL; }
++    STDMETHODIMP GetState(DWORD*) override { return E_NOTIMPL; }
++
++private:
++    ~FakeDevice() = default;
++    std::atomic<ULONG> references_{1};
++};
++
++class FakeEnumerator final : public IMMDeviceEnumerator {
++public:
++    STDMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
++    STDMETHODIMP_(ULONG) AddRef() override { return ++references_; }
++    STDMETHODIMP_(ULONG) Release() override {
++        const ULONG left = --references_;
++        if (left == 0) delete this;
++        return left;
++    }
++    STDMETHODIMP EnumAudioEndpoints(EDataFlow, DWORD, IMMDeviceCollection**) override { return E_NOTIMPL; }
++    STDMETHODIMP GetDefaultAudioEndpoint(EDataFlow, ERole, IMMDevice** device) override {
++        *device = new FakeDevice;
++        return S_OK;
++    }
++    STDMETHODIMP GetDevice(LPCWSTR, IMMDevice** device) override {
++        *device = new FakeDevice;
++        return S_OK;
++    }
++    STDMETHODIMP RegisterEndpointNotificationCallback(IMMNotificationClient*) override { return E_NOTIMPL; }
++    STDMETHODIMP UnregisterEndpointNotificationCallback(IMMNotificationClient*) override { return E_NOTIMPL; }
++
++private:
++    ~FakeEnumerator() = default;
++    std::atomic<ULONG> references_{1};
++};
++
++HRESULT CreateFakeInstance(REFCLSID, IUnknown*, DWORD, REFIID, void** object) {
++    *object = static_cast<IMMDeviceEnumerator*>(new FakeEnumerator);
++    return S_OK;
++}
++
++} // namespace
++
++#define CoCreateInstance CreateFakeInstance
++#include "audio_v2/WasapiExclusiveSink.cpp"
++#undef CoCreateInstance
++
++namespace {
++
++using namespace ammod::audio_v2;
++
++int g_failures{};
++
++void Check(bool ok, const char* what) {
++    std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
++    std::fflush(stdout);
++    if (!ok) ++g_failures;
++}
++
++// Everything heard, without silence, must be the frames 1, 2, 3 ... in order.
++void CheckPlayed(const char* what) {
++    std::lock_guard lock(g_dac.mutex);
++    int expected = 1;
++    std::size_t wrong{}, silence{};
++    for (const int frame : g_dac.played) {
++        if (frame == 0) {
++            ++silence;
++            continue;
++        }
++        if (frame != expected) ++wrong;
++        expected = frame + 1;
++    }
++    std::printf("      %d frames, %zu breaks, %zu silent, %u opens, %u underruns\n",
++                expected - 1, wrong, silence, g_dac.opens, g_dac.underruns);
++    Check(expected > 1 && wrong == 0, what);
++    g_dac.played.clear();
++    g_dac.opens = 0;
++    g_dac.underruns = 0;
++}
++
++bool DacFree() {
++    std::lock_guard lock(g_dac.mutex);
++    return !g_dac.owner;
++}
++
++void Block(bool blocked) {
++    std::lock_guard lock(g_dac.mutex);
++    g_dac.blocked = blocked;
++}
++
++std::size_t Played() {
++    std::lock_guard lock(g_dac.mutex);
++    return g_dac.played.size();
++}
++
++bool Playing() {
++    Sleep(60);
++    const auto before = Played();
++    Sleep(120);
++    return Played() > before + 1000;
++}
++
++template <typename T>
++int Until(T condition, int limitMs) {
++    const auto start = GetTickCount64();
++    while (!condition()) {
++        if (GetTickCount64() - start > static_cast<ULONGLONG>(limitMs)) return -1;
++        Sleep(2);
++    }
++    return static_cast<int>(GetTickCount64() - start);
++}
++
++} // namespace
 diff --git a/mod/tests/WasapiDrainProbe.cpp b/mod/tests/WasapiDrainProbe.cpp
 index ed42f17..4ed9f95 100644
 --- a/mod/tests/WasapiDrainProbe.cpp

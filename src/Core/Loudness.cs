@@ -13,7 +13,7 @@ public sealed class LoudnessProfile
     public int Count { get; }
     public double Duration => Count * Window;
 
-    private LoudnessProfile(byte[] data, int count) { planes = data; Count = count; }
+    internal LoudnessProfile(byte[] data, int count) { planes = data; Count = count; }
 
     private static float Decibels(byte b) => b == 0 ? float.NegativeInfinity : Floor + (b - 1) * -Floor / 254;
     public float Rms(int channel, int i) => Decibels(planes[channel * Count + i]);
@@ -53,7 +53,7 @@ public sealed class LoudnessProfile
                 if (n > 0 && saved.Length == 8 + n * 4) return new(saved[8..], n);
             }
         }
-        catch (IOException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         if (Analyze(path, duration, cancel) is not { } p) return null;
         try
         {
@@ -64,7 +64,7 @@ public sealed class LoudnessProfile
             p.planes.CopyTo(data, 8);
             File.WriteAllBytes(cache, data);
         }
-        catch (IOException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return p;
     }
 
@@ -96,7 +96,7 @@ public sealed class LoudnessProfile
     }
 
     /// <summary>Heights between 0 and 1. The mean energy of each part, spread over the dynamic range of the song itself:
-    /// with peaks, every bar of a compressed pop song would reach the top.</summary>
+    /// with peaks, every bar of a compressed pop song would reach the top. The curve sets verse and chorus further apart; louder is always taller.</summary>
     public float[] Bars(int count)
     {
         if (count <= 0 || Count == 0) return [];
@@ -112,54 +112,78 @@ public sealed class LoudnessProfile
         if (top <= Floor) return Enumerable.Repeat(0.04f, count).ToArray();
         var audible = levels.Where(l => l > Floor).Order().ToArray();
         var quiet = audible.Length == 0 ? top : audible[audible.Length / 10];
-        var range = Math.Clamp(top - quiet + 3, 8, 30);
-        return levels.Select(l => (float)Math.Clamp(1 - (top - l) / range, 0.04, 1)).ToArray();
+        var range = Math.Clamp(top - quiet + 3, 6, 30);
+        return levels.Select(l => (float)Math.Clamp(Math.Pow(Math.Max(0, 1 - (top - l) / range), 1.25), 0.04, 1)).ToArray();
     }
 }
 
 /// <summary>Prepares the song that plays and the one after it: from memory, then from disk, and only then by reading the file.</summary>
-public sealed class LoudnessStore(Action<Action> post)
+public sealed class LoudnessStore(Action<Action> post, Func<double>? now = null, Func<string, double, CancellationToken, LoudnessProfile?>? load = null)
 {
+    private const int Kept = 6;
+    /// <summary>A file that could not be read may be there a little later: a drive plugged in again, a file fetched from a cloud.</summary>
+    private const double RetrySeconds = 60;
+    private readonly Func<double> now = now ?? (() => Environment.TickCount64 / 1000.0);
+    private readonly Func<string, double, CancellationToken, LoudnessProfile?> load = load ?? LoudnessProfile.Load;
     private readonly Dictionary<string, LoudnessProfile> memory = new(Paths.Comparer);
     private readonly List<string> recent = [];
-    private readonly HashSet<string> failed = new(Paths.Comparer);
+    private readonly Dictionary<string, double> failed = new(Paths.Comparer);
+    private readonly HashSet<string> loading = new(Paths.Comparer);
+    private HashSet<string> current = new(Paths.Comparer);
     private CancellationTokenSource cancel = new();
     private string wanted = "";
     public event Action? Changed;
 
     public LoudnessProfile? Profile(string? path) => path != null && memory.TryGetValue(path, out var p) ? p : null;
-    public bool HasFailed(string path) => failed.Contains(path);
+    public bool HasFailed(string path) => failed.TryGetValue(path, out var at) && now() - at < RetrySeconds;
 
     public void Want(IReadOnlyList<LibraryTrack> tracks)
     {
         var key = string.Join('\n', tracks.Select(t => t.Path));
-        if (key == wanted) return;
-        wanted = key;
-        cancel.Cancel();
-        cancel = new();
-        var token = cancel.Token;
-        var pending = tracks.Where(t => !memory.ContainsKey(t.Path) && !failed.Contains(t.Path)).ToList();
+        if (key != wanted)
+        {
+            wanted = key;
+            current = new(tracks.Select(t => t.Path), Paths.Comparer);
+            foreach (var t in tracks) if (memory.ContainsKey(t.Path)) Touch(t.Path);
+            cancel.Cancel();
+            cancel = new();
+            loading.Clear();
+        }
+        // The same songs again start only what is not under way, such as one whose failure has run out.
+        var pending = tracks.Where(t => !memory.ContainsKey(t.Path) && !HasFailed(t.Path) && loading.Add(t.Path)).ToList();
         if (pending.Count == 0) return;
+        var token = cancel.Token;
         new Thread(() =>
         {
             foreach (var t in pending)
             {
-                var p = LoudnessProfile.Load(t.Path, t.Duration, token);
+                LoudnessProfile? p = null;
+                // Nothing may leave this thread: it would end the app.
+                try { p = load(t.Path, t.Duration, token); }
+                catch (Exception e) { Log.Error("Loudness", e); }
                 if (token.IsCancellationRequested) return;
                 post(() => Finish(t.Path, p));
             }
         }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "Loudness" }.Start();
     }
 
+    private void Touch(string path)
+    {
+        recent.RemoveAll(r => Paths.Same(r, path));
+        recent.Add(path);
+    }
+
     private void Finish(string path, LoudnessProfile? p)
     {
-        if (p == null) failed.Add(path);
+        loading.Remove(path);
+        if (p == null) failed[path] = now();
         else
         {
+            failed.Remove(path);
             memory[path] = p;
-            recent.Remove(path);
-            recent.Add(path);
-            while (recent.Count > 6) { memory.Remove(recent[0]); recent.RemoveAt(0); }
+            Touch(path);
+            // A result that arrives late must not push out what is wanted now.
+            while (recent.Count > Kept && recent.FindIndex(r => !current.Contains(r)) is >= 0 and var i) { memory.Remove(recent[i]); recent.RemoveAt(i); }
         }
         Changed?.Invoke();
     }

@@ -209,7 +209,7 @@ async Task Play(int count, int seed)
         try
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await music.PlayAsync(QueueItem.Of(e, null, PlaybackRoute.AppleMusic, ""), null, limit.Token);
+            await music.PlayAsync(QueueItem.Of(e, null, PlaybackRoute.AppleMusic, ""), null, SongChange.Cut, limit.Token);
             var c = music.Current;
             Say($"song {i + 1}: started after {w.ElapsedMilliseconds} ms, right song {c?.Matches(e)}, at {c?.Position:0.00}, length {c?.Duration:0.00} for {e.Duration:0.00}");
             await Task.Delay(2500);

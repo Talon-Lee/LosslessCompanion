@@ -16,6 +16,7 @@ public sealed class AppModel : IDisposable
     public LoudnessStore Loudness { get; }
     public LocalEngine Engine { get; } = new();
     public ExclusiveBridge Bridge { get; } = new();
+    private readonly StreamLevels streamLevels = new();
     public CatalogSearch Catalog { get; } = new();
     public AppleArtwork AppleArtwork { get; }
     public Player Player { get; }
@@ -72,7 +73,7 @@ public sealed class AppModel : IDisposable
         Merges = new(AppPaths.File("album-merges-v1.json"));
         Folders = new(AppPaths.File("folder-playlists-v1.json"));
         Loudness = new(post);
-        if (Store.Read<MusicSnapshot>(AppPaths.File("music-library-v1.json")) is { } saved) Music = saved;
+        if (Store.Read<MusicSnapshot>(AppPaths.File("music-library-v1.json")) is { Library: not null, Playlists: not null } saved) Music = saved;
         Stream = stream(this);
         Player = new(Engine, Stream, now)
         {
@@ -86,12 +87,13 @@ public sealed class AppModel : IDisposable
             PlayCounted = t => Plays.Record(t.Path, DateTime.UtcNow),
             CurrentSource = i => QueueBuilder.Rematched(i, i.Stream is { } e ? Match(e)?.Track : i.Local, Settings.Preference(i.PlaylistId)),
         };
+        Player.AlbumIds = i => Index.QueueAlbums.Ids(i);
         Player.Changed += () => Loudness.Want(Wanted());
         Library.Changed += Rebuild;
         Library.Progress += (d, t) => post(() => { ScanProgress = (d, t); StatusChanged?.Invoke(); });
         Review.Changed += Rebuild;
         Merges.Changed += Rebuild;
-        Bridge.Changed += () => post(() => StatusChanged?.Invoke());
+        Bridge.Changed += () => post(() => { if (Bridge.Status == null) streamLevels.Close(); StatusChanged?.Invoke(); });
         Stream.Changed += () => post(() =>
         {
             if (Stream.Current is { IsPlaying: true }) Player.StreamStartedByUser();
@@ -166,7 +168,7 @@ public sealed class AppModel : IDisposable
                     if (force || modified != musicModified || Music.Library.Count == 0)
                     {
                         read = MusicDb.Read(file);
-                        Store.Write(AppPaths.File("music-library-v1.json"), read);
+                        Store.TryWrite(AppPaths.File("music-library-v1.json"), read);
                     }
                 }
             }
@@ -204,6 +206,7 @@ public sealed class AppModel : IDisposable
             if (number != buildNumber) return;
             var wanted = wantedBuilds;
             var tracks = Library.Tracks;
+            var all = Library.AllTracks;
             var added = Library.AddedAt;
             var music = Music;
             var decisions = Review.Decisions;
@@ -212,7 +215,7 @@ public sealed class AppModel : IDisposable
             var known = new HashSet<string>(StringComparer.Ordinal);
             var entries = music.Library.Concat(music.Playlists.SelectMany(p => p.Entries)).Where(e => known.Add(e.TrackId)).ToList();
             var matches = MatchResolver.Resolve(tracks, entries, decisions);
-            var index = LibraryIndex.Build(tracks, added, music.Library, matches, decisions, merges);
+            var index = LibraryIndex.Build(tracks, added, music.Library, matches, decisions, merges, all);
             suggestions.Update(music.Library, tracks, matches.Aliases);
             var scores = suggestions.Scores(index.UnmatchedTracks);
             index.Duplicates = MatchResolver.Duplicates(index.UnmatchedTracks, scores, suggestions.Suggester, matches.Matches);
@@ -227,6 +230,8 @@ public sealed class AppModel : IDisposable
                 (Index, Streams, ReviewScores, Suggester, Coverage, FavoriteIds) = (index, streams, scores, suggester, coverage, favorites);
                 PlaylistsById = music.Playlists.ToDictionary(p => p.Id);
                 builtFor = wanted;
+                // Merges of earlier versions get their songs once the library has been read.
+                if (!IsLoading) Merges.LearnContents(all);
                 IndexChanged?.Invoke();
                 Player.RefreshSources();
             });
@@ -235,6 +240,22 @@ public sealed class AppModel : IDisposable
     }
 
     // MARK: Output device
+
+    private readonly StrayOutput stray = new();
+    private string? lastStray;
+    /// <summary>The stream is heard on another device than the one chosen here: which two, otherwise null.</summary>
+    public string? StrayWarning
+    {
+        get
+        {
+            var b = Bridge.Status;
+            var plays = b?.State == BridgeState.Active && Player is { Status: PlaybackStatus.Playing, Current.Route: PlaybackRoute.AppleMusic };
+            return stray.Warns(Settings.DeviceId, b?.EndpointId ?? "", plays, Environment.TickCount64) && Device is { } d ? L.T("{0}，不是所選的 {1}", BridgeDevice ?? "Apple Music", d.Name) : null;
+        }
+    }
+
+    /// <summary>The device Apple Music has opened, when its name is known.</summary>
+    public string? BridgeDevice => Bridge.Status is { } b ? StrayOutput.Name(b.EndpointId, b.Endpoint, Devices) : null;
 
     public AudioDevice? Device => Devices.FirstOrDefault(d => Settings.DeviceId.Length == 0 ? d.IsDefault : d.Id == Settings.DeviceId);
     public string DeviceName => Player.Output?.Device is { Length: > 0 } open ? open : Device?.Name ?? L.T("找不到輸出裝置");
@@ -269,6 +290,8 @@ public sealed class AppModel : IDisposable
     public void Tick()
     {
         Player.Tick();
+        // Nothing else happens when the delay of the warning is over.
+        if (StrayWarning is var warning && warning != lastStray) { lastStray = warning; StatusChanged?.Invoke(); }
         var generation = Engine.State.DeviceGeneration;
         if (generation == deviceGeneration) return;
         if (deviceGeneration >= 0) RefreshDevices();
@@ -336,7 +359,7 @@ public sealed class AppModel : IDisposable
     {
         var list = new List<LibraryTrack>(2);
         if (Player.Current is { } c && (c.Local ?? (c.Stream is { } e ? Match(e)?.Track : null)) is { } t) list.Add(t);
-        if (Player.Index >= 0 && Player.Index + 1 < Player.Queue.Count && Player.Queue[Player.Index + 1].Local is { } n) list.Add(n);
+        if (Player.Upcoming?.Local is { } n && !list.Contains(n)) list.Add(n);
         return list;
     }
 
@@ -358,6 +381,21 @@ public sealed class AppModel : IDisposable
         else Player.Play(items, from == null ? 0 : Math.Max(0, tracks.ToList().IndexOf(from)));
     }
 
+    /// <summary>The whole album from its first song, over and over.</summary>
+    public void Loop(IReadOnlyList<LibraryTrack> tracks)
+    {
+        if (tracks.Count == 0) return;
+        Player.Repeat = RepeatMode.Album;
+        Play(tracks);
+    }
+
+    public void Loop(IReadOnlyList<AlbumSong> songs, string playlist)
+    {
+        if (Items(songs, playlist).Count == 0) return;
+        Player.Repeat = RepeatMode.Album;
+        Play(songs, null, playlist);
+    }
+
     public List<QueueItem> Items(IEnumerable<LibraryTrack> tracks) => tracks.Select(t => QueueItem.Of(t, Apple(t))).ToList();
 
     private static List<QueueItem> Shuffled(List<QueueItem> items) { var a = items.ToArray(); Random.Shared.Shuffle(a); return [.. a]; }
@@ -374,6 +412,16 @@ public sealed class AppModel : IDisposable
             var v = Engine.Levels;
             return (v.RmsL, v.RmsR, zero);
         }
+        // Measured on its way to the DAC, when AMExclusive can do that.
+        if (Bridge is { WaitsForDevice: true, Status: { } b } && b.State != BridgeState.Failed)
+        {
+            streamLevels.Reference.Follow(item.Stream?.TrackId ?? item.Title + "\n" + item.Artist);
+            if (streamLevels.Now() is { } heard)
+            {
+                if (Settings.VUZero == 0 && profile == null) zero = streamLevels.Reference.Value + 2;
+                return Player.Status == PlaybackStatus.Playing ? (heard.Left, heard.Right, zero) : (0, 0, zero);
+            }
+        }
         // Nobody else can hear an exclusive stream, but the matched file is the same recording.
         if (profile == null) return null;
         if (Player.Status != PlaybackStatus.Playing) return (0, 0, zero);
@@ -387,6 +435,7 @@ public sealed class AppModel : IDisposable
         Task.Run(Player.ShutDownAsync).Wait(2500);
         Settings.Flush();
         Bridge.Dispose();
+        streamLevels.Dispose();
         AppleArtwork.Dispose();
         Engine.Dispose();
     }

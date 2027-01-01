@@ -200,6 +200,7 @@ public static class Commands
     {
         yield return Menus.Item(L.T("播放"), () => M.Play(a.Tracks));
         yield return Menus.Item(L.T("隨機播放"), () => M.Play(a.Tracks, shuffled: true));
+        yield return Menus.Item(L.T("循環播放專輯"), () => M.Loop(a.Tracks));
         yield return Menus.Line;
         foreach (var i in Queueing(() => M.Items(a.Tracks))) yield return i;
         yield return Menus.Line;

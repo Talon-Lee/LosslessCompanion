@@ -70,10 +70,10 @@ public sealed class MatchReviewStore(string file)
     {
         var d = Store.Read<MatchDecisions>(file) ?? new();
         // The reader makes plain dictionaries; paths need the file system's idea of equality.
-        return new() { Links = new(d.Links, Paths.Comparer), LocalOnly = new(d.LocalOnly, Paths.Comparer) };
+        return new() { Links = new(d.Links?.Where(l => l.Value != null) ?? [], Paths.Comparer), LocalOnly = new(d.LocalOnly?.OfType<string>() ?? [], Paths.Comparer) };
     }
 
-    private void Set(MatchDecisions d) { Decisions = d; Store.Write(file, d); Changed?.Invoke(); }
+    private void Set(MatchDecisions d) { Decisions = d; Store.TryWrite(file, d); Changed?.Invoke(); }
     public void Link(params (LibraryTrack Track, MusicEntry Entry)[] pairs) => Set(Decisions.Link(pairs));
     public void MarkLocalOnly(IEnumerable<string> paths) => Set(Decisions.MarkLocalOnly(paths));
     public void Undo(params string[] paths) => Set(Decisions.Undo(paths));

@@ -93,6 +93,22 @@ public partial class PlayerTests
 
     private static string L10n(string s) => LosslessCompanion.L.T(s);
 
+    [Fact] public void WhatIsQueuedBehindAFollowedSongComesBeforeAppleMusicsOwnNextOne()
+    {
+        Follows();
+        stream.PlaysOut = true;
+        stream.Current = Theirs("mine");
+        Pass(1);
+        player.PlayNext([S("queued")]);
+        Assert.DoesNotContain("announce", local.Log);
+        stream.Current = stream.Current! with { Position = stream.Current.Duration - 2 };
+        Pass(0.3);
+        Assert.Contains("announce", local.Log);
+        stream.Current = Theirs("their next");
+        player.Tick();
+        Assert.Equal(("stream queued", SongChange.Over), (local.Log[^1], stream.LastChange));
+    }
+
     [Fact] public void AFilePlayingHereHandsTheDacBackAndThenFollows()
     {
         Follows();

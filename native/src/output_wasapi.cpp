@@ -194,7 +194,7 @@ public:
     }
 
     void reset() override {
-        if (client_) client_->Reset();
+        if (client_ && client_->Reset() == AUDCLNT_E_DEVICE_INVALIDATED) lost_ = true;
         if (ring_) ring_->clear();
         clearCounters();
         primed_ = false;
@@ -253,7 +253,12 @@ private:
         const std::vector<Bits> reduced(all.begin() + long(full.size()), all.end());
         for (const auto& depths : {full, reduced}) for (int r : ratesFor(rate, cfg_.allowConversion)) for (const Bits b : depths) {
             WAVEFORMATEXTENSIBLE w = wave(r, b.valid, b.container);
-            hr = client_->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.Format, nullptr);
+            for (int attempt = 0; ; ++attempt) {
+                hr = client_->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.Format, nullptr);
+                if (hr != AUDCLNT_E_DEVICE_IN_USE || attempt == 3) break;
+                Sleep(120);
+            }
+            if (hr == AUDCLNT_E_DEVICE_IN_USE) { hr_ = hr; return errorFor(hr); }
             if (hr != S_OK) { if (hr != AUDCLNT_E_UNSUPPORTED_FORMAT && FAILED(hr)) worst = hr; continue; }
             // Event mode first. A few USB drivers accept the format but not the event, they are polled.
             for (const bool event : {true, false}) {

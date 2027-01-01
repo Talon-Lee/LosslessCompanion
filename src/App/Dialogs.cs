@@ -352,7 +352,7 @@ public static class MergeDialog
         ((Grid)name.Child!).ColumnDefinitions[0].Width = new(10);
         ((Grid)name.Child!).Children[0].IsVisible = false;
         var warning = Ui.Text("", 12, brush: Look.Orange, wraps: true);
-        var go = Keys.Pill(L.T("合併專輯"), null, () => { Dialogs.Close(); m.Merges.Merge(album.Id, all.Where(a => chosen.Contains(a.Id)).Select(a => a.Id), name.Text.Trim() is { Length: > 0 } n && n != album.Title ? n : null); }, true);
+        var go = Keys.Pill(L.T("合併專輯"), null, () => { Dialogs.Close(); var others = all.Where(a => chosen.Contains(a.Id)).ToList(); m.Merges.Merge(album.Id, others.Select(a => a.Id), name.Text.Trim() is { Length: > 0 } n && n != album.Title ? n : null, MergedContents.Of(others.Prepend(album).SelectMany(a => a.Tracks))); }, true);
         List<AlbumGroup> shown = [];
         var grid = new LazyGrid<Panel>(() => new Panel(), (p, i) =>
         {
@@ -360,7 +360,7 @@ public static class MergeDialog
             var art = new ArtworkView(40, Look.SmallArtworkRadius);
             art.Show(Cover.Of(a.Representative));
             var check = new Check("", chosen.Contains(a.Id), on => { if (on) chosen.Add(a.Id); else chosen.Remove(a.Id); Update(); });
-            var row = Ui.Columns("Auto,12,Auto,12,*,12,Auto", check, null, art, null, Ui.Column(1, Ui.Text(a.Title, 13, FontWeight.Medium), Ui.Text($"{a.Artist} · {a.Id}", 12, brush: Look.Secondary)).With(s => s.VerticalAlignment = VerticalAlignment.Center), null, Ui.Digits(L.T("{0} 首", a.Tracks.Count), 12));
+            var row = Ui.Columns("Auto,12,Auto,12,*,12,Auto", check, null, art, null, Ui.Column(1, Ui.Text(a.Title, 13, FontWeight.Medium), Ui.Text($"{a.Artist} · {a.Folder}", 12, brush: Look.Secondary)).With(s => s.VerticalAlignment = VerticalAlignment.Center), null, Ui.Digits(L.T("{0} 首", a.Tracks.Count), 12));
             row.Height = 54;
             var line = new Rowed(row.Margin(10, 0));
             line.PointerPressed += (_, _) => check.IsChecked = check.IsChecked != true;
@@ -377,7 +377,7 @@ public static class MergeDialog
         void Fill(string query)
         {
             var words = SearchText.Tokens(query);
-            shown = all.Where(a => words.Length == 0 || SearchText.Normalize(string.Join('\n', a.Title, a.Artist, a.Id)) is var k && words.All(w => k.Contains(w, StringComparison.Ordinal))).ToList();
+            shown = all.Where(a => words.Length == 0 || SearchText.Normalize(string.Join('\n', a.Title, a.Artist, a.Folder)) is var k && words.All(w => k.Contains(w, StringComparison.Ordinal))).ToList();
             grid.Show(shown.Count);
         }
         var search = new SearchField(L.T("搜尋專輯、歌手或資料夾"), Fill);

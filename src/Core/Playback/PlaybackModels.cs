@@ -9,7 +9,7 @@ public enum PlaybackRoute
 }
 
 public enum RoutePreference { PreferLocal, LocalOnly, AppleMusicOnly }
-public enum RepeatMode { Off, All, One }
+public enum RepeatMode { Off, All, Album, One }
 public enum PlaybackStatus { Idle, Preparing, Playing, Paused }
 
 public static class RouteText
@@ -167,13 +167,16 @@ public static class StreamLookup
     }
 }
 
+/// <summary>What becomes of the song before: it is cut off, it is heard to its end, or that too and Apple Music has already gone on to one of its own.</summary>
+public enum SongChange { Cut, AtEnd, Over }
+
 public interface IStreamTransport
 {
     /// <summary>The song in Apple Music now, or null when it is closed.</summary>
     StreamNowPlaying? Current { get; }
     event Action? Changed;
     /// <summary>Starts this song in Apple Music, coming from another one that it plays now or from nothing. Throws <see cref="StreamException"/> with a message for the user.</summary>
-    Task PlayAsync(QueueItem item, QueueItem? from, CancellationToken cancel);
+    Task PlayAsync(QueueItem item, QueueItem? from, SongChange change, CancellationToken cancel);
     /// <summary>Whether Apple Music goes on from one song to the other by itself, without a gap: they follow each other in the album or playlist it plays from.</summary>
     bool Continues(QueueItem from, QueueItem to);
     /// <summary>Finds a song that comes next, so that it starts at once when asked. What plays goes on. It never fails.</summary>
@@ -190,7 +193,7 @@ public interface IStreamTransport
     bool HoldsDevice { get; }
     /// <summary>Pauses, and returns when the audio device is free for a local file. At the end of a song that is after its last moment, otherwise at once.</summary>
     Task ReleaseAsync(bool atEnd);
-    /// <summary>Says shortly before a song ends that something else follows, or the next one of Apple Music would be heard for a moment.</summary>
+    /// <summary>Says shortly before a song ends that something else follows, or the next one of Apple Music would be heard for a moment. Holds for a second and a half.</summary>
     Task AnnounceAsync();
     Task SeekAsync(double seconds);
     Task NextAsync();
@@ -205,7 +208,7 @@ public sealed class InertStream : IStreamTransport
     public event Action? Changed;
     public void Raise() => Changed?.Invoke();
     public bool Continues(QueueItem from, QueueItem to) => false;
-    public Task PlayAsync(QueueItem item, QueueItem? from, CancellationToken cancel) => throw new StreamException(L.T("這台電腦沒有 Apple Music"), true);
+    public Task PlayAsync(QueueItem item, QueueItem? from, SongChange change, CancellationToken cancel) => throw new StreamException(L.T("這台電腦沒有 Apple Music"), true);
     public Task PrepareAsync(QueueItem item, CancellationToken cancel) => Task.CompletedTask;
     public double StartLead => 0;
     public bool PlaysOut => false;

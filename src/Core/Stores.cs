@@ -8,6 +8,7 @@ public static class AppPaths
     public static string File(string name) => Path.Combine(Support, name);
     public static string Loudness => Path.Combine(Support, "Cache", "Loudness-v1");
     public static string Artwork => Path.Combine(Support, "Cache", "Artwork-v1");
+    public static string Updates => Path.Combine(Support, "Cache", "Updates");
 }
 
 public sealed record PlayRecord(int Count, DateTime LastPlayed);
@@ -15,7 +16,7 @@ public sealed record PlayRecord(int Count, DateTime LastPlayed);
 /// <summary>Kept here and not in the files: writing to them would change their date with every play.</summary>
 public sealed class PlayCountStore(string file)
 {
-    private readonly Dictionary<string, PlayRecord> records = new(Store.Read<Dictionary<string, PlayRecord>>(file) ?? [], Paths.Comparer);
+    private readonly Dictionary<string, PlayRecord> records = new((Store.Read<Dictionary<string, PlayRecord>>(file) ?? []).Where(r => r.Value != null), Paths.Comparer);
     public event Action? Changed;
     public int Count(string path) => records.TryGetValue(path, out var r) ? r.Count : 0;
     public PlayRecord? Of(string path) => records.GetValueOrDefault(path);
@@ -24,23 +25,24 @@ public sealed class PlayCountStore(string file)
     public void Record(string path, DateTime at)
     {
         records[path] = new(Count(path) + 1, at);
-        Store.Write(file, records);
+        Store.TryWrite(file, records);
         Changed?.Invoke();
     }
 
     public void Apply(IEnumerable<FileMove> moves)
     {
         foreach (var m in moves) if (records.Remove(m.From, out var r)) records[m.To] = r;
-        Store.Write(file, records);
+        Store.TryWrite(file, records);
     }
 }
 
 public sealed class AlbumMergeStore(string file)
 {
-    public AlbumMerges Merges { get; private set; } = new() { Merges = new(Store.Read<AlbumMerges>(file)?.Merges ?? [], Paths.Comparer) };
+    public AlbumMerges Merges { get; private set; } = new() { Merges = new(Store.Read<AlbumMerges>(file)?.Merges?.Where(m => m.Value?.Folders != null) ?? [], Paths.Comparer) };
     public event Action? Changed;
-    private void Set(AlbumMerges m) { Merges = m; Store.Write(file, m); Changed?.Invoke(); }
-    public void Merge(string target, IEnumerable<string> sources, string? title) => Set(Merges.Merge(target, sources, title));
+    private void Set(AlbumMerges m) { Merges = m; Store.TryWrite(file, m); Changed?.Invoke(); }
+    public void Merge(string target, IEnumerable<string> sources, string? title, MergedContents? contents = null) => Set(Merges.Merge(target, sources, title, contents));
+    public void LearnContents(IReadOnlyList<LibraryTrack> tracks) { if (Merges.LearnContents(tracks) is var m && m != Merges) Set(m); }
     public void Split(string target) => Set(Merges.Split(target));
     public void Remove(IReadOnlyList<string> folders, string target) => Set(Merges.Remove(folders, target));
 }
@@ -50,10 +52,10 @@ public sealed record FolderPlaylist(string Id, string Name, string Folder);
 /// <summary>A folder shown as a playlist. Only the folder is stored; the songs come from the library each time.</summary>
 public sealed class FolderPlaylistStore(string file)
 {
-    private readonly List<FolderPlaylist> list = Store.Read<List<FolderPlaylist>>(file) ?? [];
+    private readonly List<FolderPlaylist> list = Store.Read<List<FolderPlaylist>>(file)?.Where(p => p is { Name: not null, Folder: not null }).ToList() ?? [];
     public IReadOnlyList<FolderPlaylist> Playlists => list;
     public event Action? Changed;
-    private void Save() { Store.Write(file, list); Changed?.Invoke(); }
+    private void Save() { Store.TryWrite(file, list); Changed?.Invoke(); }
 
     public FolderPlaylist Add(string folder)
     {
@@ -114,6 +116,7 @@ public sealed class AppSettings
     public bool NoVUMeter { get; set; }
     public bool NoWaveform { get; set; }
     public bool NoExclusiveBridge { get; set; }
+    public bool NoAutoUpdate { get; set; }
     /// <summary>0 calibrates by song; otherwise the level in dBFS that reads 0 VU.</summary>
     public double VUZero { get; set; }
     public double WindowWidth { get; set; }
@@ -129,6 +132,12 @@ public sealed class AppSettings
     {
         var s = Store.Read<AppSettings>(file) ?? new();
         s.file = file;
+        // A null in the file would stop the app at every start.
+        s.LibraryFolders ??= [];
+        s.DeviceId ??= "";
+        s.PlaylistPreferences ??= [];
+        s.TrackSorts ??= [];
+        s.Outputs ??= [];
         return s;
     }
 
@@ -140,7 +149,13 @@ public sealed class AppSettings
         timer.Change(400, Timeout.Infinite);
     }
 
-    public void Flush() { if (file.Length > 0) lock (this) Store.Write(file, this); }
+    public void Flush()
+    {
+        if (file.Length == 0) return;
+        // This also runs on the timer's thread, where an error would end the app. A setting changed during the write has its own save coming.
+        try { lock (this) Store.TryWrite(file, this); }
+        catch (InvalidOperationException) { }
+    }
 
     public RoutePreference Preference(string playlist) => PlaylistPreferences.GetValueOrDefault(playlist, DefaultPreference);
     public OutputOptions Output(string device) => Outputs.GetValueOrDefault(device) ?? new();

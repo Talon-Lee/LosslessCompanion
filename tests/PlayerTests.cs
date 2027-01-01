@@ -7,15 +7,18 @@ public partial class PlayerTests
         public LocalState State { get; set; }
         public readonly List<string> Log = [];
         public long Next;
+        public double From;
         public bool Holds;
-        public void Play(string path, double start, long token) { Log.Add("play " + Path.GetFileNameWithoutExtension(path)); Holds = true; State = new() { State = EngineState.Playing, Token = token, Duration = 100 }; }
+        /// <summary>The engine takes until then to let go of the device.</summary>
+        public TaskCompletionSource? Slow;
+        public void Play(string path, double start, long token) { From = start; Log.Add("play " + Path.GetFileNameWithoutExtension(path)); Holds = true; State = new() { State = EngineState.Playing, Token = token, Duration = 100 }; }
         public void SetNext(string? path, long token) { Log.Add("next " + (path == null ? "-" : Path.GetFileNameWithoutExtension(path))); Next = token; }
         public void Prepare(string path) => Log.Add("prepare " + Path.GetFileNameWithoutExtension(path));
         public void Pause() { Log.Add("pause"); State = State with { State = EngineState.Paused }; }
         public void Resume() { Log.Add("resume"); Holds = true; State = State with { State = EngineState.Playing }; }
         public void Seek(double seconds) => State = State with { Position = seconds };
         public void Release() { Log.Add("release"); Holds = false; }
-        public Task StopAsync() { Log.Add("stop"); Holds = false; State = default; return Task.CompletedTask; }
+        public Task StopAsync() { Log.Add("stop"); State = default; if (Slow is { } s) return s.Task.ContinueWith(_ => Holds = false, TaskContinuationOptions.ExecuteSynchronously); Holds = false; return Task.CompletedTask; }
         public void Continue() => State = State with { Token = Next, Position = 0 };
         public void End() => State = new() { State = EngineState.Stopped, EndedToken = State.Token };
     }
@@ -25,14 +28,18 @@ public partial class PlayerTests
         public StreamNowPlaying? Current { get; set; }
         public event Action? Changed { add { } remove { } }
         public Exception? Fails;
+        /// <summary>Only this song fails, when set.</summary>
+        public string? Broken;
         public bool RunsOn;
+        public SongChange LastChange;
         public bool Continues(QueueItem from, QueueItem to) => RunsOn && to.Stream!.TrackNumber == from.Stream!.TrackNumber + 1;
-        public Task PlayAsync(QueueItem i, QueueItem? from, CancellationToken cancel)
+        public Task PlayAsync(QueueItem i, QueueItem? from, SongChange change, CancellationToken cancel)
         {
             var e = i.Stream!;
             Assert.True(StartLead > 0 || !local.Holds, "Apple Music starts while the engine still holds the DAC");
             local.Log.Add("stream " + e.Title);
-            if (Fails != null) return Task.FromException(Fails);
+            LastChange = change;
+            if (Fails != null && (Broken == null || Broken == e.Title)) return Task.FromException(Fails);
             if (Slow != null) return Slow.Task.ContinueWith(_ => { cancel.ThrowIfCancellationRequested(); Current = Playing(e); }, TaskContinuationOptions.ExecuteSynchronously);
             Current = Playing(e);
             return Task.CompletedTask;
@@ -50,7 +57,8 @@ public partial class PlayerTests
         public bool KeepsDevice;
         public bool HoldsDevice => KeepsDevice || Current is { IsPlaying: true };
         public Task ReleaseAsync(bool atEnd) { local.Log.Add(atEnd ? "stream release" : "stream cut"); KeepsDevice = false; if (Current != null) Current = Current with { IsPlaying = false }; return Task.CompletedTask; }
-        public Task SeekAsync(double s) { Current = Current! with { Position = s }; return Task.CompletedTask; }
+        public readonly List<double> Seeks = [];
+        public Task SeekAsync(double s) { Seeks.Add(s); Current = Current! with { Position = s }; return Task.CompletedTask; }
         public Task NextAsync() { local.Log.Add("stream next"); return Task.CompletedTask; }
         public Task PreviousAsync() { local.Log.Add("stream previous"); return Task.CompletedTask; }
     }
@@ -91,6 +99,17 @@ public partial class PlayerTests
         Assert.Single(player.Queue);
         player.Repeat = RepeatMode.One;
         Assert.Equal("next a", local.Log[^1]);
+    }
+
+    [Fact] public void ASongThatTheEngineHasJustGoneOnToIsKeptWhenTheQueueChanges()
+    {
+        player.Play([L("a"), L("b"), L("c")], 0);
+        player.Tick();
+        local.Continue();
+        player.PlayNext([L("x")]);
+        player.Tick();
+        Assert.Equal(("b", "next x"), (player.Current!.Title, local.Log[^1]));
+        Assert.Equal(["a", "b", "x", "c"], player.Queue.Select(i => i.Title));
     }
 
     [Fact] public void AppleMusicStartsOnlyAfterTheEngineLetGo()
@@ -176,9 +195,79 @@ public partial class PlayerTests
         player.Play([L("a"), L("b")], 0);
         local.State = local.State with { State = EngineState.Failed, Error = EngineError.DeviceInUse };
         player.Tick();
-        Assert.Equal(PlaybackStatus.Idle, player.Status);
+        Assert.Equal((PlaybackStatus.Paused, 0), (player.Status, player.Index));
         Assert.NotNull(player.Message);
         Assert.DoesNotContain("play b", local.Log);
+    }
+
+    [Theory, InlineData(EngineError.DeviceLost), InlineData(EngineError.NoDevice), InlineData(EngineError.DeviceInUse)] public void AfterADeviceErrorPlayGoesOnFromTheSamePlace(EngineError error)
+    {
+        player.Play([L("a"), L("b"), L("c")], 1);
+        player.Tick();
+        local.State = local.State with { Position = 42 };
+        player.Tick();
+        local.State = local.State with { State = EngineState.Failed, Error = error };
+        player.Tick();
+        Assert.Equal((PlaybackStatus.Paused, 1, false), (player.Status, player.Index, local.Holds));
+        // Someone plays the same song in Apple Music meanwhile; that is not this one going on.
+        Pass(5);
+        Assert.Equal((PlaybackStatus.Paused, 1), (player.Status, player.Index));
+        player.TogglePause();
+        player.Tick();
+        Assert.Equal((PlaybackStatus.Playing, 1, "play b"), (player.Status, player.Index, local.Log.Last(l => l.StartsWith("play"))));
+        Assert.Equal(42, local.From, 0.3);
+        Assert.Null(player.Message);
+        Assert.Equal(3, player.Queue.Count);
+    }
+
+    [Fact] public void TheSameSongInAppleMusicIsNotTheFileThatCouldNotPlay()
+    {
+        var e = Make.Entry("a", seconds: 100);
+        player.Play([QueueItem.Of(e, Make.Track("a", path: "/m/a.flac"), PlaybackRoute.Local, "p"), L("b")], 0);
+        local.State = local.State with { State = EngineState.Failed, Error = EngineError.DeviceInUse };
+        player.Tick();
+        Pass(3);
+        stream.Current = new("a", "Artist", "Album", 100, 5, true, false);
+        Pass(5);
+        Assert.Equal((PlaybackStatus.Paused, PlaybackRoute.Local, 2), (player.Status, player.Current!.Route, player.Queue.Count));
+    }
+
+    [Fact] public void OneLostFileIsPassedOverAndALostDriveStops()
+    {
+        void Break() { local.State = local.State with { State = EngineState.Failed, Error = EngineError.File }; player.Tick(); }
+        player.Play([L("a"), L("b"), L("c"), L("d"), L("e"), L("f")], 0);
+        Break();
+        Assert.Equal(("play b", 1), (local.Log.Last(l => l.StartsWith("play")), player.Index));
+        Assert.NotNull(player.Message);
+        player.Tick();
+        local.State = local.State with { Position = 3 };
+        player.Tick();
+        Break(); Break();
+        Assert.Equal((3, PlaybackStatus.Preparing), (player.Index, player.Status));
+        Break();
+        // Back where the drive was lost.
+        Assert.Equal((1, PlaybackStatus.Paused), (player.Index, player.Status));
+        Assert.Equal(3, player.Elapsed, 0.3);
+        Assert.NotNull(player.Message);
+        Assert.DoesNotContain("play e", local.Log);
+        player.TogglePause();
+        player.Tick();
+        Assert.Equal((1, PlaybackStatus.Playing), (player.Index, player.Status));
+        Assert.Equal(3, local.From, 0.3);
+    }
+
+    [Fact] public void AppleMusicWaitsForAnEngineThatIsSlowToLetGo()
+    {
+        player.Play([L("a"), S("s")], 0);
+        player.Tick();
+        local.Slow = new();
+        local.End();
+        player.Tick();
+        Pass(1);
+        Assert.DoesNotContain("stream s", local.Log);
+        local.Slow.SetResult();
+        Assert.Contains("stream s", local.Log);
+        Assert.Equal((1, PlaybackStatus.Playing), (player.Index, player.Status));
     }
 
     [Theory, InlineData(false), InlineData(true)] public void TheDacIsAskedForAgainWhenAppleMusicTakesItOnceMore(bool forGood)
@@ -194,7 +283,7 @@ public partial class PlayerTests
             player.Tick();
         }
         player.Tick();
-        Assert.Equal((forGood ? PlaybackStatus.Idle : PlaybackStatus.Playing, forGood), (player.Status, player.Message != null));
+        Assert.Equal((forGood ? PlaybackStatus.Paused : PlaybackStatus.Playing, forGood), (player.Status, player.Message != null));
         Assert.Equal(forGood ? 8 : 3, local.Log.Count(l => l == "play b"));
         Assert.Equal(2, player.Queue.Count);
     }
@@ -203,7 +292,7 @@ public partial class PlayerTests
     {
         stream.Fails = new StreamException("no");
         player.Play([S("a"), S("b"), S("c"), S("d")], 0);
-        Assert.Equal(PlaybackStatus.Idle, player.Status);
+        Assert.Equal((PlaybackStatus.Paused, 2), (player.Status, player.Index));
         Assert.Equal(3, local.Log.Count(l => l.StartsWith("stream ") && l.Length == 8));
     }
 
@@ -264,6 +353,50 @@ public partial class PlayerTests
     }
 
     private void At(double position) { local.State = local.State with { Position = position }; player.Tick(); }
+
+    [Fact] public void TheTimeStandsWhileTheDacIsOpenedAgainAfterALongPause()
+    {
+        player.Play([L("a")], 0);
+        At(10);
+        player.TogglePause();
+        Pass(31);
+        player.TogglePause();
+        local.State = local.State with { State = EngineState.Opening };
+        time += 0.5;
+        Assert.Equal(10, player.Elapsed, 3);
+        player.Tick();
+        time += 0.5;
+        Assert.Equal(10, player.Elapsed, 3);
+    }
+
+    [Fact] public void ASongStoppedBeforeItBeganIsStillTakenBack()
+    {
+        Follows();
+        (stream.Slow, stream.Withdrawal) = (new(), new());
+        player.Play([S("a")], 0);
+        player.Stop();
+        // It was told to play already, and begins now.
+        stream.Current = Theirs("a");
+        Pass(4);
+        Assert.Equal(PlaybackStatus.Idle, player.Status);
+        Assert.DoesNotContain("stream pause", local.Log);
+    }
+
+    [Theory, InlineData(false), InlineData(true)] public void AtTheEndThePlaceOfTheNextSongBeforeItsTitleIsNoJump(bool followed)
+    {
+        Follows();
+        if (followed) { Picks("mine"); player.PlayNext([S("b")]); }
+        else player.Play([S("mine"), S("b")], 0);
+        Pass(6);
+        stream.Current = stream.Current! with { Position = 98 };
+        player.Tick();
+        stream.Current = stream.Current! with { Position = 0.1 };
+        Pass(0.3);
+        Assert.True(player.Elapsed > 97);
+        stream.Current = Theirs("their next", 0.4);
+        Pass(1.3);
+        Assert.Equal("stream b", local.Log.Last(l => l.StartsWith("stream ")));
+    }
 
     [Fact] public void TheNextSongInAppleMusicIsLookedForWhileTheFilePlays()
     {
@@ -361,13 +494,34 @@ public partial class PlayerTests
         (stream.PlaysOut, stream.RunsOn) = (true, next == "same album");
         player.Play([Track(1), next == "file" ? L("b") : Track(2)], 0);
         Pass(3);
-        stream.Current = stream.Current! with { Position = 98.5 };
+        stream.Current = stream.Current! with { Position = 97 };
         player.Tick();
         Assert.DoesNotContain("announce", local.Log);
-        stream.Current = stream.Current! with { Position = 99.3 };
+        stream.Current = stream.Current! with { Position = 97.6 };
         player.Tick();
         player.Tick();
         Assert.Equal(next == "same album" ? 0 : 1, local.Log.Count(l => l == "announce"));
+        // What is said once is forgotten after a second and a half.
+        for (var p = 97.7; p < 99.3; p += 0.1) { stream.Current = stream.Current! with { Position = p }; Pass(0.05); }
+        Assert.InRange(local.Log.Count(l => l == "announce"), next == "same album" ? 0 : 3, next == "same album" ? 0 : 4);
+        stream.Current = new("Own next song", "Other", "X", 200, 0, true, false);
+        player.Tick();
+        if (next == "file") Assert.Equal(["stream release", "play b"], local.Log.Where(l => l != "next -").ToList()[^2..]);
+        if (next == "other album") Assert.Equal(("stream t2", SongChange.Over), (local.Log[^1], stream.LastChange));
+    }
+
+    [Fact] public void ASongIsOnlyCutOffByTheUser()
+    {
+        player.Play([Track(1), Track(5), Track(8)], 0);
+        Pass(3);
+        stream.Current = stream.Current! with { Position = 50 };
+        player.Tick();
+        player.Next();
+        Assert.Equal(("stream t5", SongChange.Cut), (local.Log[^1], stream.LastChange));
+        Pass(3);
+        stream.Current = stream.Current! with { Position = 99.7 };
+        player.Tick();
+        Assert.Equal(("stream t8", SongChange.AtEnd), (local.Log[^1], stream.LastChange));
     }
 
     [Fact] public void AHandOverThatFailsGoesOnWithTheSongAfterIt()
@@ -423,16 +577,17 @@ public partial class PlayerTests
 
     [Fact] public void AWrongTurnIsCorrected()
     {
-        stream.RunsOn = true;
+        (stream.RunsOn, stream.PlaysOut) = (true, true);
         player.Play([Track(1), Track(2), Track(3)], 0);
         Pass(3);
         stream.Current = stream.Current! with { Position = 99.9 };
         Pass(0.2);
         stream.Current = new("Shuffled", "Other", "X", 100, 0, true, false);
+        player.Tick();
+        // Kept silent from the first moment, before it is certain.
+        Assert.Equal(("announce", 0), (local.Log[^1], player.Index));
         Pass(0.5);
-        Assert.Equal(0, player.Index);
-        Pass(0.8);
-        Assert.Equal(("stream t2", 1), (local.Log[^1], player.Index));
+        Assert.Equal(("stream t2", 1, SongChange.Over), (local.Log[^1], player.Index, stream.LastChange));
         Pass(3);
         // Repeats the same song instead of going on.
         stream.Current = stream.Current! with { Position = 99.9 };
@@ -489,7 +644,7 @@ public partial class PlayerTests
         Assert.DoesNotContain("stream pause", local.Log);
         player.Play([S("a"), S("b"), S("c"), S("d")], 0);
         Skip(); Skip(); Skip();
-        Assert.Equal(PlaybackStatus.Idle, player.Status);
+        Assert.Equal((PlaybackStatus.Paused, 2), (player.Status, player.Index));
         Assert.Equal(["stream c", "stream pause"], local.Log[^2..]);
         Assert.False(stream.Current!.IsPlaying);
     }
@@ -524,5 +679,37 @@ public partial class PlayerTests
         player.RefreshSources();
         Assert.Equal(PlaybackRoute.Local, player.Queue[1].Route);
         Assert.Equal("next a", local.Log[^1]);
+    }
+
+    [Fact] public void ASlowStartDoesNotFlashALaterTime()
+    {
+        stream.Slow = new();
+        player.Play([S("a")], 0);
+        var places = new List<double>();
+        player.Changed += () => places.Add(player.Elapsed);
+        time += 3;
+        stream.Slow.SetResult();
+        Assert.Equal(PlaybackStatus.Playing, player.Status);
+        Assert.NotEmpty(places);
+        Assert.All(places, p => Assert.Equal(0, p, 3));
+    }
+
+    [Fact] public void TheShownTimeWaitsRatherThanCountsBack()
+    {
+        player.Play([S("a"), S("b")], 0);
+        void At(double p) { time += 0.1; stream.Current = stream.Current! with { Position = p }; player.Tick(); }
+        At(10.1);
+        Assert.Equal(10.1, player.Shown, 3);
+        At(9.4);
+        Assert.Equal(9.4, player.Elapsed, 3);
+        Assert.Equal(10.1, player.Shown, 3);
+        At(10.3);
+        Assert.Equal(10.3, player.Shown, 3);
+        At(4);   // moved in Apple Music itself
+        Assert.Equal(4, player.Shown, 3);
+        player.Seek(3);
+        Assert.Equal(3, player.Shown, 3);
+        player.Next();
+        Assert.Equal(0, player.Shown, 3);
     }
 }

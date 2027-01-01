@@ -13,6 +13,9 @@ public sealed class AlbumGroup
     public int Year { get; init; }
     public bool IsCompilation { get; init; }
 
+    /// <summary>With several albums in one folder the id also carries the album's name; this is the path.</summary>
+    public string Folder => AlbumGrouping.Folder(Id);
+    public bool SharesFolder => Folder != Id;
     public LibraryTrack Representative => Tracks[0];
     public double TotalDuration => Tracks.Sum(t => t.Duration);
     private int[]? rates;
@@ -114,7 +117,8 @@ public sealed class FormatFilter
     public bool Matches(AlbumGroup a) => IsAll || a.Tracks.Any(Matches);
 }
 
-public sealed record AlbumMerge(List<string> Folders, string? Title);
+/// <summary><see cref="Contents"/>: what was in the folders when they were merged. Records of earlier versions have none.</summary>
+public sealed record AlbumMerge(List<string> Folders, string? Title, MergedContents? Contents = null);
 
 /// <summary>Folders shown as one album. The files stay where they are. The first folder is the main one, and the order is the play order.</summary>
 public sealed class AlbumMerges
@@ -128,18 +132,44 @@ public sealed class AlbumMerges
         return d;
     }
 
-    public AlbumMerges Merge(string target, IEnumerable<string> sources, string? title)
+    public AlbumMerge? Containing(string folder) => Owners().TryGetValue(folder, out var target) ? Merges[target] : null;
+
+    public AlbumMerges Merge(string target, IEnumerable<string> sources, string? title, MergedContents? contents = null)
     {
         var d = new Dictionary<string, AlbumMerge>(Merges, Paths.Comparer);
         var folders = d.TryGetValue(target, out var known) ? known.Folders.ToList() : [target];
+        var recorded = known?.Contents;
         foreach (var s in sources)
         {
             if (Paths.Same(s, target)) continue;
             var group = d.Remove(s, out var m) ? m.Folders : [s];
+            if (m?.Contents is { } more) recorded = recorded?.Union(more) ?? more;
             folders.AddRange(group.Where(f => !folders.Contains(f, Paths.Comparer)));
         }
-        d[target] = new(folders, title);
+        d[target] = new(folders, title, contents == null ? null : recorded?.Union(contents) ?? contents);
         return new() { Merges = d };
+    }
+
+    /// <summary>
+    /// Records made without their songs get them from what the folders hold now. The tracks must be the whole library.
+    /// The same object when there is nothing to fill in.
+    /// </summary>
+    public AlbumMerges LearnContents(IReadOnlyList<LibraryTrack> tracks)
+    {
+        if (Merges.Values.All(m => m.Contents != null)) return this;
+        var grouping = new AlbumGrouping(tracks, this);
+        var albums = tracks.ToLookup(t => grouping.Group(grouping.Part(t)), Paths.Comparer);
+        var d = new Dictionary<string, AlbumMerge>(Merges, Paths.Comparer);
+        var changed = false;
+        foreach (var (target, m) in Merges.Where(x => x.Value.Contents == null))
+        {
+            var present = albums[target].Select(Browser.AlbumFolder).ToHashSet(Paths.Comparer);
+            // A folder that cannot be read now waits for another time, or its album would later pass for an unrelated one.
+            if (present.Count == 0 || !m.Folders.All(f => present.Contains(AlbumGrouping.Folder(f)))) continue;
+            d[target] = m with { Contents = MergedContents.Of(albums[target]) };
+            changed = true;
+        }
+        return changed ? new() { Merges = d } : this;
     }
 
     public AlbumMerges Split(string target)
@@ -191,16 +221,14 @@ public static partial class Browser
     /// <summary>Discs in folders of their own are still one album.</summary>
     public static string AlbumFolder(LibraryTrack t) => DiscFolder().IsMatch(Path.GetFileName(t.Folder)) ? Path.GetDirectoryName(t.Folder) ?? t.Folder : t.Folder;
 
-    public static List<AlbumGroup> Albums(IEnumerable<LibraryTrack> tracks, IReadOnlyDictionary<string, double> addedAt, IReadOnlyDictionary<string, MusicEntry> apple, AlbumMerges merges)
+    /// <summary>Without a grouping, the tracks are the whole library.</summary>
+    public static List<AlbumGroup> Albums(IEnumerable<LibraryTrack> tracks, IReadOnlyDictionary<string, double> addedAt, IReadOnlyDictionary<string, MusicEntry> apple, AlbumMerges merges,
+        AlbumGrouping? grouping = null)
     {
-        var owners = merges.Owners();
-        var folderOf = new Dictionary<string, string>(Paths.Comparer);
-        return tracks.Select(t =>
-            {
-                if (!folderOf.TryGetValue(t.Folder, out var f)) folderOf[t.Folder] = f = AlbumFolder(t);
-                return (Track: t, Folder: f);
-            })
-            .GroupBy(m => owners.GetValueOrDefault(m.Folder, m.Folder), Paths.Comparer).Select(g =>
+        var list = tracks.ToList();
+        grouping ??= new(list, merges);
+        return list.Select(t => (Track: t, Part: grouping.Part(t)))
+            .GroupBy(m => grouping.Group(m.Part), Paths.Comparer).Select(g =>
             {
                 merges.Merges.TryGetValue(g.Key, out var merge);
                 var ordered = Ordered(g.ToList(), merge);
@@ -220,12 +248,12 @@ public static partial class Browser
     }
 
     /// <summary>Across folders the folder comes before the track number, or two first tracks would sit next to each other.</summary>
-    private static List<LibraryTrack> Ordered(List<(LibraryTrack Track, string Folder)> members, AlbumMerge? merge)
+    private static List<LibraryTrack> Ordered(List<(LibraryTrack Track, string Part)> members, AlbumMerge? merge)
     {
         var folders = members.Select(m => m.Track.Folder).Distinct(Paths.Comparer).Order(NaturalOrder.Shared).ToList();
         if (folders.Count < 2) return InPlayOrder(members.Select(m => m.Track));
         var rank = folders.Select((f, i) => (f, i)).ToDictionary(x => x.f, x => x.i, Paths.Comparer);
-        return members.OrderBy(m => Math.Max(0, merge?.Folders.FindIndex(f => Paths.Same(f, m.Folder)) ?? 0)).ThenBy(m => m.Track.DiscNumber).ThenBy(m => rank[m.Track.Folder])
+        return members.OrderBy(m => Math.Max(0, merge?.Folders.FindIndex(f => Paths.Same(f, m.Part)) ?? 0)).ThenBy(m => m.Track.DiscNumber).ThenBy(m => rank[m.Track.Folder])
             .ThenBy(m => m.Track.TrackNumber).ThenBy(m => m.Track.Path, NaturalOrder.Shared).Select(m => m.Track).ToList();
     }
 
@@ -282,14 +310,18 @@ public sealed class LibraryIndex
     /// <summary>Albums of which Apple Music has only a part and the disk has more, by album id.</summary>
     public Dictionary<string, List<AlbumSong>> CompletedAlbums { get; private init; } = [];
     public MatchResolution Matches { get; private init; } = new();
+    public QueueAlbums QueueAlbums { get; private init; } = new();
 
     public static LibraryIndex Build(IReadOnlyList<LibraryTrack> tracks, IReadOnlyDictionary<string, double> addedAt, IReadOnlyList<MusicEntry> library, MatchResolution matches,
-        MatchDecisions decisions, AlbumMerges merges)
+        MatchDecisions decisions, AlbumMerges merges, IReadOnlyList<LibraryTrack>? all = null)
     {
         var apple = matches.Apple;
-        var albums = Browser.Albums(tracks, addedAt, apple, merges);
+        // All also counts what the DAC cannot play, so that ids do not change with the device.
+        var albums = Browser.Albums(tracks, addedAt, apple, merges, new(all ?? tracks, merges));
         var artists = Browser.Artists(albums);
         var musicAlbums = MusicRecents.AllAlbums(library);
+        var owners = AlbumCompletion.Owners(musicAlbums, albums, matches.Matches, apple);
+        var completed = AlbumCompletion.Songs(musicAlbums, albums, matches.Matches, apple, a => merges.Merges.ContainsKey(a.Id), owners);
         var index = new LibraryIndex
         {
             Albums = albums, Artists = artists, ArtistsByName = artists.ToDictionary(a => a.Name, StringComparer.Ordinal), Matches = matches,
@@ -299,7 +331,8 @@ public sealed class LibraryIndex
             LinkedTracks = tracks.Where(t => decisions.Links.ContainsKey(t.Path)).ToList(),
             LocalOnlyTracks = tracks.Where(t => decisions.LocalOnly.Contains(t.Path)).ToList(),
             MusicAlbums = musicAlbums,
-            CompletedAlbums = AlbumCompletion.Songs(musicAlbums, albums, matches.Matches, apple, a => merges.Merges.ContainsKey(a.Id)),
+            CompletedAlbums = completed,
+            QueueAlbums = new(albums, musicAlbums, owners, completed),
         };
         foreach (var a in albums)
         {
@@ -307,6 +340,8 @@ public sealed class LibraryIndex
             index.AlbumsById[a.Id] = a;
             if (merges.Merges.TryGetValue(a.Id, out var m)) foreach (var f in m.Folders) index.AlbumsById[f] = a;
         }
+        // A page that only knows the folder shows the largest album in it. A merged album keeps its own id.
+        foreach (var a in albums.Where(a => a.SharesFolder).OrderByDescending(a => a.Tracks.Count)) index.AlbumsById.TryAdd(a.Folder, a);
         foreach (var a in musicAlbums) foreach (var e in a.Entries) index.MusicAlbumsByTrack[e.TrackId] = a;
         return index;
     }
@@ -326,7 +361,20 @@ public static class AlbumCompletion
     private const int MinimumAlignedSongs = 2, SingleLimit = 3;
 
     public static Dictionary<string, List<AlbumSong>> Songs(IReadOnlyList<MusicAlbum> albums, IReadOnlyList<AlbumGroup> local, IReadOnlyDictionary<string, LocalMatch> matches,
-        IReadOnlyDictionary<string, MusicEntry> apple, Func<AlbumGroup, bool> merged)
+        IReadOnlyDictionary<string, MusicEntry> apple, Func<AlbumGroup, bool> merged, Dictionary<int, int>? owners = null)
+    {
+        var result = new Dictionary<string, List<AlbumSong>>(StringComparer.Ordinal);
+        foreach (var g in (owners ?? Owners(albums, local, matches, apple)).GroupBy(o => o.Value))
+        {
+            var songs = Complete(albums[g.Key], g.Select(o => o.Key).Order().Select(i => local[i]).ToList(), matches, apple, merged);
+            if (songs.Count > albums[g.Key].Entries.Count) result[albums[g.Key].Id] = songs;
+        }
+        return result;
+    }
+
+    /// <summary>Which Apple Music album each local album is, both by position. Those that fit none are left out.</summary>
+    public static Dictionary<int, int> Owners(IReadOnlyList<MusicAlbum> albums, IReadOnlyList<AlbumGroup> local, IReadOnlyDictionary<string, LocalMatch> matches,
+        IReadOnlyDictionary<string, MusicEntry> apple)
     {
         var groupByPath = new Dictionary<string, int>(Paths.Comparer);
         for (var i = 0; i < local.Count; i++) foreach (var t in local[i].Tracks) groupByPath[t.Path] = i;
@@ -356,13 +404,7 @@ public static class AlbumCompletion
             foreach (var i in list) if (!owners.ContainsKey(i) && !local[i].Tracks.Any(t => apple.ContainsKey(t.Path))) owners[i] = (found[0], 0, true);
         }
 
-        var result = new Dictionary<string, List<AlbumSong>>(StringComparer.Ordinal);
-        foreach (var g in owners.GroupBy(o => o.Value.Album))
-        {
-            var songs = Complete(albums[g.Key], g.Select(o => o.Key).Order().Select(i => local[i]).ToList(), matches, apple, merged);
-            if (songs.Count > albums[g.Key].Entries.Count) result[albums[g.Key].Id] = songs;
-        }
-        return result;
+        return owners.ToDictionary(o => o.Key, o => o.Value.Album);
     }
 
     /// <summary>Songs on a "best of" match the original album too, so the name has to agree, or several positions.</summary>

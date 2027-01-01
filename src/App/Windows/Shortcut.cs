@@ -11,27 +11,35 @@ public static class Shortcut
 
     public static int Create()
     {
+        // System.AppUserModel.ID
+        var link = Link("Lossless Companion", "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3", 5, Platform.AppId);
+        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(File, true);
+        return 0;
+    }
+
+    /// <summary>A link to this program with one property set.</summary>
+    internal static object Link(string description, string format, int id, string text, string arguments = "")
+    {
         var exe = Environment.ProcessPath!;
         var link = (IShellLink)Activator.CreateInstance(Type.GetTypeFromCLSID(new("00021401-0000-0000-C000-000000000046"))!)!;
         link.SetPath(exe);
         link.SetWorkingDirectory(Path.GetDirectoryName(exe)!);
         link.SetIconLocation(exe, 0);
-        link.SetDescription("Lossless Companion");
+        link.SetDescription(description);
+        if (arguments.Length > 0) link.SetArguments(arguments);
         var store = (IPropertyStore)link;
-        // System.AppUserModel.ID
-        var key = new PropertyKey { Format = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
-        var value = new PropertyValue { Type = 31, Text = Marshal.StringToCoTaskMemUni(Platform.AppId) };
-        store.SetValue(ref key, ref value);
-        store.Commit();
-        Marshal.FreeCoTaskMem(value.Text);
-        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(File, true);
-        return 0;
+        var key = new PropertyKey { Format = new(format), Id = id };
+        var value = new PropertyValue { Type = 31, Text = Marshal.StringToCoTaskMemUni(text) };
+        try { store.SetValue(ref key, ref value); store.Commit(); }
+        finally { Marshal.FreeCoTaskMem(value.Text); }
+        return link;
     }
 
     /// <summary>What the app itself has written outside its folder for settings.</summary>
     public static int Remove()
     {
         System.IO.File.Delete(File);
+        TaskbarMenu.Clear();
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\AppUserModelId\" + Platform.AppId, false);
         return 0;
     }

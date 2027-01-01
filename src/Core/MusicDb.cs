@@ -43,6 +43,8 @@ public static class MusicDb
         if (raw.Length < 160 || !raw.AsSpan(0, 4).SequenceEqual("hfma"u8)) throw new InvalidDataException("Not a musicdb file");
         var header = (int)U32(raw, 4);
         if (header < 88 || header >= raw.Length) throw new InvalidDataException("Bad header");
+        // The zlib stream of a file that is still being written ends early without a complaint, and half a library would pass for all of it.
+        if (U32(raw, 8) > raw.Length) throw new InvalidDataException("Incomplete file");
         var payload = raw.AsSpan(header).ToArray();
         var limit = U32(raw, 84);
         var crypt = limit > 0 && limit < payload.Length ? (int)limit : payload.Length;
@@ -201,7 +203,7 @@ public static class MusicDb
         var library = order.Where(s => s.Title.Length > 0).Select((s, i) => Entry(s, i + 1)).ToList();
         var byId = library.ToDictionary(e => e.TrackId, StringComparer.Ordinal);
         List<MusicEntry> Entries(List l) => l.Songs.Select((id, i) => byId.TryGetValue(id.ToString("X16"), out var e) ? e.At(i + 1) : null).OfType<MusicEntry>().ToList();
-        var playlists = lists.Where(l => Kept(l, songs, lists)).Select(l => new MusicPlaylist { Id = l.Id.ToString("X16"), Name = l.Name, IsSmart = l.Smart, Entries = Entries(l) }).ToList();
+        var playlists = lists.Where(l => Kept(l, songs, lists)).DistinctBy(l => l.Id).Select(l => new MusicPlaylist { Id = l.Id.ToString("X16"), Name = l.Name, IsSmart = l.Smart, Entries = Entries(l) }).ToList();
 
         var (chosen, has) = Favourites(songs, lists);
         if (!has)

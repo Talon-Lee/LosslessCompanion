@@ -130,7 +130,7 @@ std::pair<const Mark*, double> LcEngine::heard() const {
     uint64_t p = marks_.front().at;
     if (device_) {
         p = snapFrames_;
-        if (state_ == LC_PLAYING) {
+        if (state_ == LC_PLAYING && p > 0) {  // nothing to extrapolate during the lead-in
             const double age = std::chrono::duration<double>(Clock::now() - snapTime_).count();
             p += uint64_t(std::clamp(age, 0.0, 0.05) * format_.rate);
         }
@@ -259,8 +259,9 @@ void LcEngine::begin(const Track& t, double start, bool paused) {
     if (start <= 0 || start >= info.duration) start = 0;
     { std::lock_guard l(m_); marks_ = {Mark{0, t, start, info, false}}; state_ = LC_OPENING; queued_ = snapFrames_ = 0; }
     // With the same format the device stays open, so the DAC neither relocks nor clicks.
-    if (fits(*d)) { out_->pause(); out_->reset(); }
-    else {
+    bool reuse = fits(*d);
+    if (reuse) { out_->pause(); out_->reset(); reuse = !out_->lost(); }
+    if (!reuse) {
         const LcError e = openDevice(*d);
         if (e != LC_OK) { fail(e); return; }
     }
@@ -449,15 +450,17 @@ void LcEngine::handle(const Command& c) {
     }
     case Kind::resume: {
         if (state_ != LC_PAUSED) break;
-        if (!device_) {
+        if (device_) {
+            { std::lock_guard l(m_); snapTime_ = Clock::now(); }
+            if (out_->start()) { std::lock_guard l(m_); state_ = LC_PLAYING; break; }
+            handle({Kind::release, {}});  // unplugged while paused: let the dead client go and open again
+        }
+        {
             Track t;
             double at;
             { std::lock_guard l(m_); if (marks_.empty()) break; t = marks_[0].track; at = marks_[0].from; }
             begin(t, at, false);
-            break;
         }
-        { std::lock_guard l(m_); snapTime_ = Clock::now(); }
-        if (go()) { std::lock_guard l(m_); state_ = LC_PLAYING; }
         break;
     }
     }
