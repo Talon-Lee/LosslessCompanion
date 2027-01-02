@@ -42,10 +42,11 @@ private struct BridgeEvent: Codable {
     var phaseError: Double?
     var underruns: Int?
     var gaps: Int?
-    /// level 專用：上次回報之後的平方和與樣本數
+    /// level 專用：上次回報之後的平方和與樣本數，和量完的時間（uptime 奈秒）
     var left: Float?
     var right: Float?
     var frames: Int?
+    var time: UInt64?
 }
 
 /// 橋接目前的狀態，給訊號路徑與除錯用
@@ -114,7 +115,7 @@ final class BridgeRing: @unchecked Sendable {
     let lastDacEnd = Atomic<Int>(Int.min)
     /// 換歌要換取樣率時先靜音，避免舊取樣率的片段在重設期間漏出去
     let muted = Atomic<Bool>(false)
-    /// App 沒有系統錄音權限時，VU 錶改用這裡量到的電平。平常不量
+    /// App 沒有系統錄音權限時，VU 錶和波形改用這裡量到的電平。平常不量
     private let measures = Atomic<Bool>(false)
     /// 一直往上加的平方和（Double 的位元）與樣本數。只有 IOProc 寫，讀的人自己減掉上次的值，兩邊都不用鎖
     private let energyLeft = Atomic<UInt64>(0)
@@ -173,6 +174,8 @@ final class BridgeRing: @unchecked Sendable {
         delta.store(Int.min, ordering: .relaxed)
         lastDacEnd.store(Int.min, ordering: .relaxed)
         muted.store(false, ordering: .relaxed)
+        // 換取樣率之前量到的不能算進新的
+        _ = takeLevel()
     }
 }
 
@@ -572,7 +575,8 @@ enum StreamBridgeHelper {
                     return
                 }
                 guard let level = core.takeLevel() else { return }
-                send(BridgeEvent(kind: .level, left: level.left, right: level.right, frames: level.frames))
+                send(BridgeEvent(kind: .level, sampleRate: core.configuration?.rate, left: level.left, right: level.right,
+                                 frames: level.frames, time: LiveLevelAccumulator.now()))
             }
             source.resume()
             meter = source
@@ -746,7 +750,7 @@ final class StreamBridgeClient {
         if running { send(BridgeCommand(kind: .mute, muted: muted)) }
     }
 
-    /// 請輔助程序量接下來幾秒的電平給 VU 錶。它本來就在收 Music 的聲音，不需要系統錄音權限
+    /// 請輔助程序量接下來幾秒的電平給 VU 錶與波形。它本來就在收 Music 的聲音，不需要系統錄音權限
     func measureLevels() {
         if isRunning { send(BridgeCommand(kind: .measure)) }
     }
@@ -907,7 +911,8 @@ final class StreamBridgeClient {
                                                 phaseError: event.phaseError ?? 0, underruns: event.underruns ?? 0, gaps: event.gaps ?? 0)
                 DispatchQueue.main.async { self.onStatus?(status) }
             case .level:
-                LiveLevelMeter.recordFromBridge(left: event.left ?? 0, right: event.right ?? 0, frames: event.frames ?? 0)
+                LiveLevelMeter.recordFromBridge(left: event.left ?? 0, right: event.right ?? 0, frames: event.frames ?? 0,
+                                                sampleRate: event.sampleRate ?? 0, time: event.time ?? LiveLevelAccumulator.now())
             }
         }
     }

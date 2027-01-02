@@ -48,7 +48,7 @@ final class SupportTests: XCTestCase {
             (isChinese ? "播放列表" : "playlists", .playlists), (isChinese ? "掃描" : "scanning", .scanning),
             (isChinese ? "喇叭" : "speakers", .wrongDevice), (isChinese ? "其他 App" : "other apps", .otherApps),
             (isChinese ? "開頭" : "start", .startCut), (isChinese ? "取樣率" : "sample rate", .formatDiffers),
-            (isChinese ? "回報" : "report", .report),
+            (isChinese ? "波形" : "waveform", .streamWaveform), (isChinese ? "回報" : "report", .report),
         ]
         for (word, topic) in words { XCTAssertTrue(found(word).contains(topic.id), "\(word) → \(topic)") }
         XCTAssertEqual(Set(words.map(\.1)), Set(SupportTopic.allCases), "每一題都要試過一個詞")

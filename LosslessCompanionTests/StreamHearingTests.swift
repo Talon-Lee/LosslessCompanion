@@ -7,6 +7,7 @@
 
 import CoreAudio
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import LosslessCompanion
 
@@ -148,6 +149,31 @@ final class StreamHearingTests: XCTestCase {
         wait("要發現收不到聲音") { self.heard == [.silent] }
         fake.failures = 0
         wait("建得起來就恢復") { self.heard == [.silent, .heard] }
+    }
+
+    /// 沒有 tap 時波形也要收得到橋接量的電平
+    func testLevelsAreCollectedWithoutATap() {
+        fake.failures = .max
+        let ticks = Atomic<Int>(0)
+        monitor.onTick = { ticks.add(1, ordering: .relaxed) }
+        monitor.start(deviceUID: "DAC", verifies: false)
+        wait("每個週期都要收一次") { ticks.load(ordering: .relaxed) > 20 }
+        monitor.stop()
+        monitor.onTick = nil
+    }
+
+    /// 下一首會重建沒有聲音的 tap，橋接剛量到的還沒收，不能跟著清掉
+    func testRestartingASilentTapKeepsTheBridgeLevels() {
+        LiveLevelMeter.accumulator.reset()
+        defer { LiveLevelMeter.accumulator.reset() }
+        fake.isAllowed = false
+        monitor.start(deviceUID: "DAC", verifies: false)
+        wait("要發現收不到聲音") { self.heard == [.silent] }
+        LiveLevelMeter.accumulator.record(left: 1, right: 1, frames: 2_205, sampleRate: 44_100, isMixed: true)
+        let count = fake.taps.count
+        monitor.start(deviceUID: "DAC", verifies: false)
+        wait("重建過") { self.fake.taps.count > count }
+        XCTAssertEqual(LiveLevelMeter.accumulator.blocks(after: 0).count, 1)
     }
 
     /// 播到一半改用 AirPlay：這台 Mac 沒有聲音，聽到過的 tap 也沒有東西可以量
@@ -302,17 +328,50 @@ final class StreamHearingTests: XCTestCase {
         XCTAssertEqual(samples[0], 0.5, "只讀，不改樣本")
     }
 
+    /// 分成幾次讀都一樣：樣本數與能量一個都不少、不重複。換取樣率時，之前量到的不能算進新的
+    func testEveryMeasuredSampleIsReportedOnce() {
+        let ring = BridgeRing()
+        ring.setMeasuring(true)
+        let samples = [Float](repeating: 0.5, count: 2 * 480)
+        var frames = 0, energy = 0.0
+        for index in 1...2_000 {
+            ring.measure(samples, frames: 480)
+            guard index % 7 == 0 || index == 2_000, let level = ring.takeLevel() else { continue }
+            frames += level.frames
+            energy += Double(level.left)
+        }
+        XCTAssertEqual(frames, 2_000 * 480)
+        XCTAssertEqual(energy, 2_000 * 480 * 0.25, accuracy: 0.01)
+
+        ring.measure(samples, frames: 480)
+        ring.reset()
+        XCTAssertNil(ring.takeLevel())
+        ring.measure(samples, frames: 480)
+        XCTAssertEqual(ring.takeLevel()?.frames, 480)
+    }
+
+    /// 橋接的塊要帶著自己的取樣率、量完的時間和來源，波形才放得對位置
+    func testABridgeBlockKeepsItsRateAndTime() {
+        Thread.sleep(forTimeInterval: 1.05)
+        LiveLevelMeter.accumulator.reset()
+        defer { LiveLevelMeter.accumulator.reset() }
+        let time = LiveLevelAccumulator.now() - 30_000_000
+        LiveLevelMeter.recordFromBridge(left: 1, right: 2, frames: 9_600, sampleRate: 192_000, time: time)
+        XCTAssertEqual(LiveLevelMeter.accumulator.blocks(after: 0),
+                       [LiveLevelBlock(time: time, left: 1, right: 2, frames: 9_600, sampleRate: 192_000, isMixed: true)])
+    }
+
     /// 兩個來源不能同時記：tap 有聲音時不收橋接的，tap 安靜一秒之後才收
     func testOnlyOneSourceFillsTheMeter() {
         LiveLevelMeter.accumulator.reset()
         defer { LiveLevelMeter.accumulator.reset() }
         func level() -> Float { LiveLevelMeter.accumulator.rms(at: LiveLevelAccumulator.now(), window: 0.05, delay: 0).left }
-        LiveLevelMeter.recordFromTap(left: 0.25 * 512, right: 0, frames: 512)
-        LiveLevelMeter.recordFromBridge(left: 512, right: 512, frames: 512)
+        LiveLevelMeter.recordFromTap(left: 0.25 * 512, right: 0, frames: 512, sampleRate: 44_100)
+        LiveLevelMeter.recordFromBridge(left: 512, right: 512, frames: 512, sampleRate: 44_100, time: LiveLevelAccumulator.now())
         XCTAssertEqual(level(), 0.5, accuracy: 0.0001)
 
         Thread.sleep(forTimeInterval: 1.05)
-        LiveLevelMeter.recordFromBridge(left: 512, right: 512, frames: 512)
+        LiveLevelMeter.recordFromBridge(left: 512, right: 512, frames: 512, sampleRate: 44_100, time: LiveLevelAccumulator.now())
         XCTAssertEqual(level(), 1, accuracy: 0.0001)
     }
 

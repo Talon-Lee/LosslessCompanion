@@ -7,6 +7,9 @@
 //  原生側欄與工具列的材質畫不進圖片，這裡用相同元件排出版面。
 //  正式執行的實機測試由 DebugControl 負責。
 //
+//  串流波形：LC_PREVIEW_STREAMWAVE=half|gap|full|none|live 搭配 LC_PREVIEW_FOLLOW。live 用假的 tap 塊與位置回報
+//  走完整條記錄路徑，會寫快取，一定要用 CFFIXED_USER_HOME 隔開。
+//
 
 #if DEBUG
 import AppKit
@@ -46,6 +49,8 @@ enum PreviewHarness {
         if let path = environment["LC_PREVIEW_RAW"], let raw = try? String(contentsOfFile: path, encoding: .utf8) {
             model.playlists.debugReplace(MusicPlaylistParser.parse(raw.trimmingCharacters(in: .newlines)))
         }
+        // 預覽平常只讀快取；放了假音檔的隔離家目錄要掃一次才看得到本地歌曲
+        if environment["LC_PREVIEW_SCAN"] != nil { model.library.rescan() }
         // 專輯要等比對跑完才有資料，LC_PREVIEW_WAIT 可以多等一下
         DispatchQueue.main.asyncAfter(deadline: .now() + (Double(environment["LC_PREVIEW_WAIT"] ?? "") ?? 2.5)) {
             if usesRealWindow { navigate(model) }
@@ -115,6 +120,70 @@ enum PreviewHarness {
             try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
             print("LC_DONE")
             fflush(stdout)
+        }
+    }
+
+    // MARK: - 串流波形
+
+    private static var liveWave: [DispatchSourceTimer] = []
+
+    /// 假歌的響度（dBFS）：前奏、主歌、副歌、橋段、淡出，上面疊一點起伏。截圖用的本地假音檔也照這條曲線做
+    private static func songLevel(at time: TimeInterval, duration: TimeInterval) -> Double {
+        let fraction = time / duration
+        let sections: [(end: Double, level: Double)] = [(0.06, -24), (0.24, -17), (0.38, -11), (0.52, -18), (0.66, -11),
+                                                        (0.74, -29), (0.92, -9), (1, -9)]
+        var level = sections.first { fraction < $0.end }?.level ?? -9
+        if fraction > 0.92 { level -= (fraction - 0.92) / 0.08 * 34 }
+        return level + 2.5 * sin(time * 1.9) + 1.5 * sin(time * 0.71) + sin(time * 5.3)
+    }
+
+    private static func showStreamWave(_ mode: String, model: AppModel) {
+        guard let item = model.player.currentItem, let key = item.streamLoudnessKey else { return }
+        if mode == "live" { return startLiveWave(item, model: model) }
+        // 停住播放位置，截圖才固定
+        model.player.togglePause()
+        let heard: [ClosedRange<Double>]
+        switch mode {
+        case "half": heard = [0...0.38]
+        case "gap": heard = [0...0.2, 0.38...0.55]
+        case "full": heard = [0...1]
+        default: return
+        }
+        var loudness = StreamLoudness(key: key, duration: item.duration)
+        loudness.volume = 100
+        for window in loudness.levels.indices {
+            let time = (Double(window) + 0.5) * LoudnessProfile.windowSeconds
+            guard heard.contains(where: { $0.contains(time / item.duration) }) else { continue }
+            loudness.store(window: window, db: Float(songLevel(at: time, duration: item.duration)))
+        }
+        MainActor.assumeIsolated { StreamLoudnessStore.shared.debugShow(loudness) }
+    }
+
+    /// 和正式串流一樣的節奏：每秒約 86 塊電平進 tap 的緩衝，每 0.1 秒收一次，每秒回報一次位置
+    private static func startLiveWave(_ item: QueueItem, model: AppModel) {
+        guard let trackID = item.stream?.trackID else { return }
+        let store = MainActor.assumeIsolated { StreamLoudnessStore.shared }
+        store.musicVolume(MusicProcessing(volume: 100, isEQEnabled: false))
+        let frames = 512, sampleRate = 44_100.0
+        let duration = item.duration, from = model.player.clock.elapsed
+        let began = LiveLevelAccumulator.now()
+        let position: () -> TimeInterval = { min(duration, from + Double(LiveLevelAccumulator.now() - began) / 1e9) }
+        func every(_ interval: Double, on queue: DispatchQueue, _ run: @escaping () -> Void) {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(1))
+            timer.setEventHandler(handler: run)
+            timer.resume()
+            liveWave.append(timer)
+        }
+        let tap = DispatchQueue(label: "PreviewTap", qos: .userInteractive)
+        every(Double(frames) / sampleRate, on: tap) {
+            let sum = Float(pow(10, songLevel(at: position(), duration: duration) / 10) * Double(frames))
+            LiveLevelMeter.recordFromTap(left: sum, right: sum, frames: frames, sampleRate: sampleRate)
+        }
+        every(0.1, on: tap) { store.collect() }
+        every(1, on: .main) {
+            model.player.clock.report(position())
+            model.player.onStreamReport?(position(), trackID)
         }
     }
 
@@ -207,11 +276,14 @@ enum PreviewHarness {
         // 使用者直接在 Music 播的歌，參數是 trackID 或歌名的一部分
         if let song = environment["LC_PREVIEW_FOLLOW"],
            let entry = model.playlists.library.first(where: { $0.trackID == song || $0.title.contains(song) }) {
+            let wave = environment["LC_PREVIEW_STREAMWAVE"]
             InertStreamTransport.previewTrack = MusicCurrentTrack(trackID: entry.trackID, title: entry.title, artist: entry.artist,
                                                                   album: entry.album, duration: entry.duration,
-                                                                  position: entry.duration * 0.38, isPlaying: true)
+                                                                  position: entry.duration * (wave == "gap" ? 0.55 : 0.38), isPlaying: true)
             model.player.followMusicIfPlaying()
             navigation.showsPlayer = environment["LC_PREVIEW_PLAYER"] != nil
+            if let wave { showStreamWave(wave, model: model) }
+            if environment["LC_PREVIEW_SIMULATE"] != nil { model.simulateStreaming() }
         }
         if environment["LC_PREVIEW_PLAYING"] != nil,
            let playlist = model.playlists.playlists.first(where: { !$0.isSmart && !$0.entries.isEmpty }) {

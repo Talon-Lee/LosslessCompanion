@@ -44,6 +44,17 @@ enum LevelMath {
     }
 }
 
+/// 一個回呼塊。time 是塊結束時的 uptime（奈秒），left、right 是平方和
+struct LiveLevelBlock: Equatable {
+    var time: UInt64
+    var left: Float
+    var right: Float
+    var frames: Int
+    var sampleRate: Double
+    /// 橋接量到的：裡面是所有 App 的聲音，tap 只聽得到 Music
+    var isMixed = false
+}
+
 /// 多個回呼塊的環狀紀錄。寫入端是即時執行緒，讀取端是主執行緒
 final class LiveLevelAccumulator: @unchecked Sendable {
     private struct Block {
@@ -51,6 +62,8 @@ final class LiveLevelAccumulator: @unchecked Sendable {
         var left: Float = 0
         var right: Float = 0
         var frames: Int32 = 0
+        var isMixed = false
+        var sampleRate = 0.0
     }
 
     private static let slotCount = 256
@@ -73,9 +86,10 @@ final class LiveLevelAccumulator: @unchecked Sendable {
     static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
     /// 即時執行緒呼叫。拿不到鎖就放棄這一塊
-    func record(left: Float, right: Float, frames: Int) {
+    func record(left: Float, right: Float, frames: Int, sampleRate: Double = 0, time: UInt64 = now(), isMixed: Bool = false) {
         guard os_unfair_lock_trylock(lock) else { return }
-        slots[head] = Block(time: Self.now(), left: left, right: right, frames: Int32(truncatingIfNeeded: frames))
+        slots[head] = Block(time: time, left: left, right: right, frames: Int32(truncatingIfNeeded: frames),
+                            isMixed: isMixed, sampleRate: sampleRate)
         head = (head + 1) % Self.slotCount
         os_unfair_lock_unlock(lock)
     }
@@ -107,6 +121,22 @@ final class LiveLevelAccumulator: @unchecked Sendable {
         return (LevelMath.rms(sumOfSquares: sumL, frames: frames), LevelMath.rms(sumOfSquares: sumR, frames: frames))
     }
 
+    /// time 之後的塊，舊的在前
+    func blocks(after time: UInt64) -> [LiveLevelBlock] {
+        var result = [LiveLevelBlock]()
+        // 拿鎖之前就配置好，持鎖期間越短，回呼越不容易漏掉
+        result.reserveCapacity(Self.slotCount)
+        os_unfair_lock_lock(lock)
+        for offset in 0..<Self.slotCount {
+            let block = slots[(head + offset) % Self.slotCount]
+            guard block.frames > 0, block.time > time else { continue }
+            result.append(LiveLevelBlock(time: block.time, left: block.left, right: block.right, frames: Int(block.frames),
+                                         sampleRate: block.sampleRate, isMixed: block.isMixed))
+        }
+        os_unfair_lock_unlock(lock)
+        return result
+    }
+
     func reset() {
         os_unfair_lock_lock(lock)
         for index in 0..<Self.slotCount { slots[index] = Block() }
@@ -123,16 +153,17 @@ enum LiveLevelMeter {
     private static let bridgeWait: UInt64 = 1_000_000_000
 
     /// tap 的 IO 回呼
-    static func recordFromTap(left: Float, right: Float, frames: Int) {
-        tapTime.store(LiveLevelAccumulator.now(), ordering: .relaxed)
-        accumulator.record(left: left, right: right, frames: frames)
+    static func recordFromTap(left: Float, right: Float, frames: Int, sampleRate: Double) {
+        let now = LiveLevelAccumulator.now()
+        tapTime.store(now, ordering: .relaxed)
+        accumulator.record(left: left, right: right, frames: frames, sampleRate: sampleRate, time: now)
     }
 
-    /// 橋接的輔助程序送來的。同一段聲音只能記一次：tap 一秒內記過就用 tap 的
-    static func recordFromBridge(left: Float, right: Float, frames: Int) {
+    /// 橋接的輔助程序送來的，time 是它量完的時間（uptime 各個程序共用）。同一段聲音只能記一次：tap 一秒內記過就用 tap 的
+    static func recordFromBridge(left: Float, right: Float, frames: Int, sampleRate: Double, time: UInt64) {
         let tap = tapTime.load(ordering: .relaxed)
         guard frames > 0, tap == 0 || LiveLevelAccumulator.now() &- tap > bridgeWait else { return }
-        accumulator.record(left: left, right: right, frames: frames)
+        accumulator.record(left: left, right: right, frames: frames, sampleRate: sampleRate, time: time, isMixed: true)
     }
 
     /// 取樣窗長度

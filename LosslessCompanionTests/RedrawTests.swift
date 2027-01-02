@@ -6,6 +6,7 @@
 //
 
 import Combine
+import SwiftUI
 import XCTest
 @testable import LosslessCompanion
 
@@ -123,6 +124,53 @@ final class RedrawTests: XCTestCase {
         let id = UUID(), bars = [Float](repeating: 0.5, count: 100)
         XCTAssertEqual(wave(0.500), wave(0.504))
         XCTAssertNotEqual(wave(0.500), wave(0.516))
+    }
+
+    /// 串流邊聽邊記，長條數不變、內容會變
+    func testTheWaveformRedrawsWhenABarsContentChanges() {
+        let id = UUID(), unknown = LoudnessProfile.unknownBar
+        func wave(_ bars: [Float]) -> Waveform { Waveform(id: id, bars: bars, played: 0, playhead: nil, scale: 2, ink: .black) }
+        XCTAssertEqual(wave([0.5, unknown]), wave([0.5, unknown]))
+        XCTAssertNotEqual(wave([0.5, 0.5]), wave([0.5, 0.6]))
+        XCTAssertNotEqual(wave([0.5, unknown]), wave([0.5, 0.04]))
+    }
+
+    @MainActor
+    func testUnheardStretchesAreDrawnAsAThinLine() throws {
+        // 100 根、寬 300：前 40 根聽過，後面沒聽過；播到第 60 根
+        let bars = (0..<100).map { $0 < 40 ? Float(0.8) : LoudnessProfile.unknownBar }
+        let wave = Waveform(id: UUID(), bars: bars, played: 60, playhead: nil, scale: 2, ink: .black).frame(width: 300, height: 14)
+        let renderer = ImageRenderer(content: wave)
+        renderer.scale = 2
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        /// x 這一欄畫了幾個像素高、最深多深
+        func column(_ x: CGFloat) -> (height: Int, alpha: CGFloat) {
+            let alphas = (0..<bitmap.pixelsHigh).map { bitmap.colorAt(x: Int(x * 2), y: $0)?.alphaComponent ?? 0 }
+            return (alphas.filter { $0 > 0.01 }.count, alphas.max() ?? 0)
+        }
+        let heard = column(16), playedLine = column(150), unplayedLine = column(250)
+        XCTAssertEqual(unplayedLine.height, 6, "細線是 3 pt")
+        XCTAssertEqual(playedLine.height, 6)
+        XCTAssertGreaterThan(heard.height, 16)
+        XCTAssertEqual(unplayedLine.alpha, 0.14, accuracy: 0.02)
+        XCTAssertGreaterThan(playedLine.alpha, 0.7)
+        // 長條之間有縫，沒聽過的段落是連著的
+        XCTAssertTrue((120..<140).allSatisfy { column(CGFloat($0) + 0.5).height == 6 })
+    }
+
+    /// 只有一根沒聽過的長條比細線的圓角還窄，播到哪裡、有沒有懸停都要畫得出來
+    @MainActor
+    func testSingleUnheardBarsAreDrawnAtEveryPosition() throws {
+        let bars = (0..<20).map { $0.isMultiple(of: 2) ? Float(0.8) : LoudnessProfile.unknownBar }
+        for (played, playhead) in (0...20).flatMap({ [($0, nil), ($0, CGFloat($0) * 3)] as [(Int, CGFloat?)] }) {
+            let wave = Waveform(id: UUID(), bars: bars, played: played, playhead: playhead, scale: 2, ink: .black).frame(width: 60, height: 14)
+            let renderer = ImageRenderer(content: wave)
+            renderer.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            // 第 11 根（x 33–36 的中間）
+            let alpha = bitmap.colorAt(x: 69, y: bitmap.pixelsHigh / 2)?.alphaComponent ?? 0
+            XCTAssertGreaterThan(alpha, played > 11 ? 0.7 : 0.1, "\(played)")
+        }
     }
 
     // MARK: - 對 Music 的查詢

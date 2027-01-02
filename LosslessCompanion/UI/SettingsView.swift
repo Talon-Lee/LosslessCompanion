@@ -651,7 +651,7 @@ enum SettingsItem: String, CaseIterable {
         case .forcesMaxVolume:
             return String(localized: "macOS 音量滑桿控制的是 DAC 自己的音量，不是 100% 時 DAC 可能會縮放數位訊號。開啟後本地與 Apple Music 播放時都拉到最大，停止時還原；串流的大小聲用播放列的滑桿調整。DAC 直接推耳機或主動喇叭時聲音會突然變大，請先確認後級音量。")
         case .waveform, .vuMeter:
-            return String(localized: "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。")
+            return String(localized: "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。Apple Music 串流沒辦法事先分析，波形會邊聽邊記下來，還沒聽過的部分是細線，下次播放直接顯示。結果存在快取。串流的波形與 VU 錶需要「僅限系統錄音」權限。Hog 模式沒有這個權限也能用，只是要等幾秒。")
         case .vuReference:
             return String(localized: "依歌曲校準：0 VU 對在每首歌副歌的音量再高 2 dB，看得出一首歌裡的起伏，但不能比較歌與歌。固定基準：指針代表實際電平，可以比較不同歌曲哪首比較大聲；母帶很大聲的歌在 −18 dBFS 會常頂到 +3。")
         case .musicPlayback:

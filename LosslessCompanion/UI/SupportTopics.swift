@@ -36,7 +36,7 @@ enum PrivacyPane: String {
 enum SupportTopic: String, CaseIterable, Identifiable {
     case vuMeter, permissionLost, playlists, scanning
     case hogDisabled, bridgeFailed, wrongDevice, deviceHeld, otherApps
-    case startCut, formatDiffers
+    case streamWaveform, startCut, formatDiffers
     case report
 
     /// 設定搜尋與捲動用的識別碼
@@ -46,7 +46,7 @@ enum SupportTopic: String, CaseIterable, Identifiable {
         switch self {
         case .vuMeter, .permissionLost, .playlists, .scanning: return .permissions
         case .hogDisabled, .bridgeFailed, .wrongDevice, .deviceHeld, .otherApps: return .dac
-        case .startCut, .formatDiffers: return .playback
+        case .streamWaveform, .startCut, .formatDiffers: return .playback
         case .report: return .report
         }
     }
@@ -62,6 +62,7 @@ enum SupportTopic: String, CaseIterable, Identifiable {
         case .wrongDevice: return String(localized: "聲音從別的裝置出來")
         case .deviceHeld: return String(localized: "停止播放後 DAC 還是被佔用")
         case .otherApps: return String(localized: "其他 App 的聲音混進音樂")
+        case .streamWaveform: return String(localized: "Apple Music 的歌沒有波形")
         case .startCut: return String(localized: "歌曲開頭被切掉")
         case .formatDiffers: return String(localized: "取樣率或位元深度和歌曲不同")
         case .report: return String(localized: "回報問題")
@@ -100,6 +101,9 @@ enum SupportTopic: String, CaseIterable, Identifiable {
         case .otherApps:
             return [String(localized: "把其他 App 調成靜音，或在它們的設定裡選別的輸出裝置。"),
                     String(localized: "想完全隔開就播放本地檔案，這時 LosslessCompanion 獨佔 DAC。")]
+        case .streamWaveform:
+            return [String(localized: "從頭播一次。波形是邊聽邊記的，還沒聽過的部分是細線。"),
+                    String(localized: "播過還是細線的話，在「僅限系統錄音」打開 LosslessCompanion。")]
         case .startCut:
             return [String(localized: "把「切換取樣率後等待」調長一點。"),
                     String(localized: "播放一首取樣率不同的本地歌曲，聽聽看開頭是否完整。")]
@@ -133,6 +137,8 @@ enum SupportTopic: String, CaseIterable, Identifiable {
             return String(localized: "Hog 模式停止後會保留 DAC 10 分鐘，馬上再播時開頭才不會少一段。本地檔案停止時就交還，暫停則是 30 秒後。")
         case .otherApps:
             return String(localized: "播放 Apple Music 時，使用系統預設輸出的 App 會和音樂走同一條路。")
+        case .streamWaveform:
+            return String(localized: "Apple Music 的歌不能事先分析，下次播放才有完整的波形。Hog 模式沒有這個權限也會記，只是會少幾秒。")
         case .startCut:
             return String(localized: "有些 DAC 換取樣率後，要等一下才會出聲。每台 DAC 分開記住，只影響本地檔案。")
         case .formatDiffers:
@@ -145,7 +151,7 @@ enum SupportTopic: String, CaseIterable, Identifiable {
     /// 問題在系統設定裡解決時，直接打開那一頁
     var systemSettings: URL? {
         switch self {
-        case .vuMeter: return StreamSilence.permission.settingsURL
+        case .vuMeter, .streamWaveform: return StreamSilence.permission.settingsURL
         case .permissionLost: return PrivacyPane.all.url
         case .playlists: return PrivacyPane.automation.url
         case .scanning: return PrivacyPane.files.url
@@ -160,6 +166,7 @@ enum SupportTopic: String, CaseIterable, Identifiable {
         case .playlists: return .sync
         case .hogDisabled, .bridgeFailed, .deviceHeld: return .hogMode
         case .wrongDevice: return .outputDevice
+        case .streamWaveform: return .waveform
         case .startCut: return .lockIn
         default: return nil
         }
@@ -177,6 +184,7 @@ enum SupportTopic: String, CaseIterable, Identifiable {
         case .wrongDevice: return [String(localized: "喇叭、耳機、沒有聲音")]
         case .deviceHeld: return [String(localized: "獨佔、放開、其他 App 沒有聲音")]
         case .otherApps: return [String(localized: "通知音效、瀏覽器、影片")]
+        case .streamWaveform: return [String(localized: "細線、響度、權限")]
         case .startCut: return [String(localized: "前奏、少一段、延遲")]
         case .formatDiffers: return [String(localized: "無損、Hi-Res、音質、訊號路徑")]
         case .report: return [String(localized: "聯絡、客服、錯誤、版本")]

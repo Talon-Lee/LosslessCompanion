@@ -24,6 +24,8 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var message: String?
     /// 本地播放因為沒有資料夾讀取權限而失敗（照常改用串流，另外通知 App 顯示提示）
     var onFolderAccessDenied: (() -> Void)?
+    /// Music 回報的位置與歌曲，照單全收（串流響度用）。通知沒有位置，是 nil
+    var onStreamReport: ((_ position: TimeInterval?, _ trackID: String?) -> Void)?
     @Published var repeatMode = RepeatMode.off {
         // 引擎可能已經排好接下來的歌，換模式要重新排
         didSet { if repeatMode != oldValue { updateUpcoming() } }
@@ -858,6 +860,7 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private func handleStream(_ event: StreamEvent) {
+        onStreamReport?(nil, event.trackID)
         noteReported(event.trackID)
         if handleEnding(event) || handleAutoplayWatch(event) { return }
         guard now() >= ignoreMusicUntil, !isHoldingMusic else {
@@ -1067,6 +1070,8 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private func handleProgress(_ position: TimeInterval, trackID: String?) {
+        // 串流響度只從這裡拿 Music 回報的原始位置，要在下面任何判斷與修改之前
+        onStreamReport?(position, trackID)
         noteReported(trackID)
         guard musicActive, status == .playing, let item = currentItem else { return }
         if let trackID, isOutgoing(trackID) {

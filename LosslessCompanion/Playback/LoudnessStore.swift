@@ -2,7 +2,7 @@
 //  LoudnessStore.swift
 //  LosslessCompanion
 //
-//  替目前這首與下一首本地歌曲備妥響度資料：先查記憶體，再查磁碟快取，都沒有才在背景分析。
+//  替目前這首與下一首本地歌曲（以及配到同長度本地檔的串流）備妥響度資料：先查記憶體，再查磁碟快取，都沒有才在背景分析。
 //  整個流程只讀檔案，不經過播放引擎。
 //
 
@@ -51,14 +51,17 @@ final class LoudnessStore: ObservableObject {
 
     private func refresh(player: PlaybackCoordinator, settings: AppSettings) {
         var paths = [String]()
-        if settings.showsVUMeter || settings.showsWaveform, player.status != .idle {
-            if let item = player.currentItem, item.route == .local, let local = item.local { paths.append(local.path) }
-            if let index = player.currentIndex, player.queue.indices.contains(index + 1) {
-                let next = player.queue[index + 1]
-                if next.route == .local, let local = next.local, !paths.contains(local.path) { paths.append(local.path) }
-            }
+        // 串流只有波形用得到檔案，VU 錶聽的是 tap
+        func path(of item: QueueItem) -> String? {
+            item.route == .local || settings.showsWaveform ? item.waveformFile?.path : nil
         }
-        let current = paths.first.flatMap { player.currentItem?.local?.path == $0 ? $0 : nil }
+        var current: String?
+        if settings.showsVUMeter || settings.showsWaveform, player.status != .idle {
+            current = player.currentItem.flatMap(path)
+            if let current { paths.append(current) }
+            if let index = player.currentIndex, player.queue.indices.contains(index + 1),
+               let next = path(of: player.queue[index + 1]), !paths.contains(next) { paths.append(next) }
+        }
         if current != currentPath {
             currentPath = current
             currentProfile = current.flatMap { memory[$0] }

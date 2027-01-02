@@ -174,6 +174,7 @@ final class AppModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var rateMatcher: StreamRateMatcher?
     private let sampleMonitor: StreamSampleMonitor
+    private let streamLoudness = MainActor.assumeIsolated { StreamLoudnessStore.shared }
     private var musicTransport: AppleMusicTransport?
     private var engineTransport: EngineTransport?
     let streamBridge = StreamBridgeClient()
@@ -212,7 +213,10 @@ final class AppModel: ObservableObject {
             let music = AppleMusicTransport()
             musicVolume.transport = music
             musicTransport = music
-            music.onSeek = { sampleMonitor.beginSegment() }
+            music.onSeek = { [streamLoudness] in
+                sampleMonitor.beginSegment()
+                streamLoudness.seeked()
+            }
             stream = music
             let engine = EngineTransport { [settings] uid in
                 // 輔助程序要讀到原本的音量，結束時才還原得回去
@@ -353,6 +357,7 @@ final class AppModel: ObservableObject {
 
         sampleMonitor.onState = { [weak self] state in self?.streamSampling = state }
         sampleMonitor.onHearing = { [weak self] hearing in self?.hearingChanged(hearing) }
+        sampleMonitor.onTick = { [streamLoudness] in streamLoudness.collect() }
         Timer.publish(every: Self.streamWatchInterval, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
@@ -370,8 +375,8 @@ final class AppModel: ObservableObject {
                 self?.updateSampling(isMusicPlaying: self?.rateMatcher?.isMusicPlaying == true)
             }
             .store(in: &cancellables)
-        // VU 錶開關也決定 tap 要不要開
-        settings.$showsVUMeter
+        // VU 錶與波形的開關也決定 tap 要不要開
+        settings.$showsVUMeter.combineLatest(settings.$showsWaveform)
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -917,6 +922,7 @@ final class AppModel: ObservableObject {
         player.stopForTermination()
         volumeHold.release()
         routing.releaseNow()
+        streamLoudness.flush()
     }
 
     /// 等這個程序結束、DAC 交還後才開新的，兩邊才不會同時搶輸出
@@ -1113,6 +1119,7 @@ final class AppModel: ObservableObject {
         musicTransport?.readProcessing { [weak self] music in
             guard let self else { return }
             streamPath.music = music
+            streamLoudness.musicVolume(music)
             hearingChanged(hearing)
         }
     }
@@ -1123,7 +1130,7 @@ final class AppModel: ObservableObject {
         let reason = StreamSilence.reason(hearing: hearing, music: streamPath.music, isBridging: isBridging)
         if reason != streamSilence { streamSilence = reason }
         // 輔助程序量幾秒就停，watchStream 每兩秒會再走到這裡
-        if isBridging, hearing == .silent, settings.showsVUMeter { streamBridge.measureLevels() }
+        if isBridging, hearing == .silent, settings.showsLevels { streamBridge.measureLevels() }
     }
 
     var streamRows: [StreamCheckRow] {
@@ -1187,7 +1194,7 @@ final class AppModel: ObservableObject {
     private func watchStream() {
         // 開始播的當下 DAC 還在獨佔、或 App 打開時 Music 已經在播，都會錯過開始聽的時機
         if player.activeRoute == .appleMusic, player.status == .playing, !sampleMonitor.isListening,
-           settings.verifiesStreamSamples || settings.showsVUMeter {
+           settings.verifiesStreamSamples || settings.showsLevels {
             updateSampling(isMusicPlaying: true)
         }
         guard player.activeRoute == .appleMusic, rateMatcher?.isMusicPlaying == true else {
@@ -1218,8 +1225,8 @@ final class AppModel: ObservableObject {
 
     private func updateSampling(isMusicPlaying: Bool) {
         let verifies = settings.verifiesStreamSamples
-        // 驗證關閉但 VU 錶開著時，tap 只用來量音量
-        guard verifies || settings.showsVUMeter else { return sampleMonitor.stop() }
+        // 驗證關閉但 VU 錶或波形開著時，tap 只用來量音量
+        guard verifies || settings.showsLevels else { return sampleMonitor.stop() }
         guard isMusicPlaying else { return sampleMonitor.stopSoon() }
         // 橋接時 Music 輸出到 Bridge，要在那裡聽
         let device = StreamBridgeClient.isActive ? StreamBridgeConstants.bridgeUID : routing.currentUID

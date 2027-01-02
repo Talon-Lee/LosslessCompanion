@@ -74,11 +74,23 @@ struct LoudnessProfile: Equatable {
             let mean = energy / Float(end - start)
             levels[bar] = mean > 0 ? max(Self.floorDB, 10 * log10f(mean)) : Self.floorDB
         }
+        let (top, range) = Self.envelopeScale(levels, maxRangeDB: maxRangeDB, minRangeDB: minRangeDB)
+        return levels.map { Self.barHeight($0, top: top, range: range) }
+    }
+
+    /// 長條還沒聽過、高度未知
+    static let unknownBar: Float = -1
+
+    /// 由各長條的電平（dB）決定頂端與動態範圍。串流邊聽邊長出來的波形用同一套公式
+    static func envelopeScale(_ levels: [Float], maxRangeDB: Float = 30, minRangeDB: Float = 8) -> (top: Float, range: Float) {
         let top = levels.max() ?? 0
         let audible = levels.filter { $0 > Self.floorDB }.sorted()
         let quiet = audible.isEmpty ? top : audible[audible.count / 10]
-        let range = min(maxRangeDB, max(minRangeDB, top - quiet + 3))
-        return levels.map { max(0.04, min(1, 1 - (top - $0) / range)) }
+        return (top, min(maxRangeDB, max(minRangeDB, top - quiet + 3)))
+    }
+
+    static func barHeight(_ level: Float, top: Float, range: Float) -> Float {
+        max(0.04, min(1, 1 - (top - level) / range))
     }
 
     // MARK: Cache format

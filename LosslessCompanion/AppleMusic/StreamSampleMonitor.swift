@@ -99,7 +99,7 @@ final class MusicProcessTap: MusicTap {
         if let sums = LevelMath.sumsOfSquares(buffers) {
             if sums.left + sums.right > 0 { soundFlag.store(true, ordering: .relaxed) }
             // 從來沒有聲音就不記，讓橋接量到的電平代替
-            if hasSound { LiveLevelMeter.recordFromTap(left: sums.left, right: sums.right, frames: sums.frames) }
+            if hasSound { LiveLevelMeter.recordFromTap(left: sums.left, right: sums.right, frames: sums.frames, sampleRate: sampleRate) }
         }
 
         // 樣本檢查只認得兩聲道交錯
@@ -191,6 +191,8 @@ final class StreamSampleMonitor {
     var onHearing: ((StreamHearing) -> Void)?
     /// 正在聽，或剛要開始聽
     var isListening: Bool { listening.load(ordering: .relaxed) }
+    /// 正在聽的時候每個週期一次，在自己的佇列。沒有 tap 也要：橋接量到的電平一樣要收
+    var onTick: (() -> Void)?
 
     private static let ringCapacity = 1 << 21
     private static let scratchSamples = 1 << 15
@@ -233,7 +235,7 @@ final class StreamSampleMonitor {
         self.host = host
     }
 
-    /// verifies 為 false 時 tap 只供 VU 錶使用：樣本直接丟棄，不分析、不回報狀態
+    /// verifies 為 false 時 tap 只供 VU 錶與波形使用：樣本直接丟棄，不分析、不回報狀態
     func start(deviceUID: String, verifies: Bool = true) {
         listening.store(true, ordering: .relaxed)
         queue.async { [self] in
@@ -389,9 +391,10 @@ final class StreamSampleMonitor {
         // 一直建不起來的也算聽不到，重試時不能重新計時
         if tap != nil { watch.restart() }
         tap?.stop()
+        // 沒有聲音的 tap 什麼都沒記，裡面只有橋接量到的，波形可能還沒收
+        if tap?.hasSound == true { LiveLevelMeter.accumulator.reset() }
         tap = nil
         tappedUID = nil
-        LiveLevelMeter.accumulator.reset()
     }
 
     private func tick() {
@@ -404,6 +407,7 @@ final class StreamSampleMonitor {
         // 規格還沒到時讓樣本留在緩衝裡
         if analyzer != nil || discardsSamples { drain() }
         listen()
+        onTick?()
     }
 
     private func listen() {

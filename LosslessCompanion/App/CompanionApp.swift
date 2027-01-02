@@ -99,8 +99,10 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
             NSApp.setActivationPolicy(.prohibited)
         }
         if case .testing = AppRuntime.current {} else {
-            // 響度波形與 VU 錶的資料：只讀檔案，不經過播放引擎
+            // 響度波形與 VU 錶的資料：只讀檔案與 tap 的電平，不經過播放引擎
             LoudnessStore.shared.attach(to: AppModel.shared.player, settings: AppSettings.shared)
+            StreamLoudnessStore.shared.attach(to: AppModel.shared.player, settings: AppSettings.shared,
+                                              volume: AppModel.shared.musicVolume)
         }
         if AppRuntime.current.isLive {
             spaceMonitor = SpaceKeyMonitor(player: AppModel.shared.player)

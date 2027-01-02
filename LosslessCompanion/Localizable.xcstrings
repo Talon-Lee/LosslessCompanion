@@ -1046,6 +1046,26 @@
         }
       }
     },
+    "Apple Music 的歌不能事先分析，下次播放才有完整的波形。Hog 模式沒有這個權限也會記，只是會少幾秒。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music songs can’t be analyzed in advance, so the full waveform appears the next time you play them. Hog mode also records it without this permission, but a few seconds may be missing."
+          }
+        }
+      }
+    },
+    "Apple Music 的歌沒有波形": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music songs have no waveform"
+          }
+        }
+      }
+    },
     "Apple Music 資料庫": {
       "localizations": {
         "en": {
@@ -1186,6 +1206,16 @@
         }
       }
     },
+    "從頭播一次。波形是邊聽邊記的，還沒聽過的部分是細線。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play the song once from the start. The waveform is recorded as you listen, and parts you haven’t heard yet are a thin line."
+          }
+        }
+      }
+    },
     "換個歌名或歌手試試，或改用檔案位置找。": {
       "localizations": {
         "en": {
@@ -1226,6 +1256,16 @@
         }
       }
     },
+    "播過還是細線的話，在「僅限系統錄音」打開 LosslessCompanion。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If it’s still a thin line after playing, turn on LosslessCompanion in “System Audio Recording Only”."
+          }
+        }
+      }
+    },
     "月霧": {
       "localizations": {
         "en": {
@@ -1246,12 +1286,12 @@
         }
       }
     },
-    "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。結果存在快取。Apple Music 串流沒有波形，VU 錶需要系統音訊錄音權限。": {
+    "本地歌曲第一次播放時會在背景讀檔分析響度，不影響播放。Apple Music 串流沒辦法事先分析，波形會邊聽邊記下來，還沒聽過的部分是細線，下次播放直接顯示。結果存在快取。串流的波形與 VU 錶需要「僅限系統錄音」權限。Hog 模式沒有這個權限也能用，只是要等幾秒。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The first time a local song plays, its loudness is analyzed from the file in the background without affecting playback, and the result is cached. Apple Music streams have no waveform, and the VU meter needs system audio recording permission."
+            "value": "The first time a local song plays, its loudness is analyzed from the file in the background without affecting playback. Apple Music streams cannot be analyzed in advance, so their waveform is learned as you listen: parts you have not heard yet stay a thin line, and the next time the song plays it is already there. Results are cached. The waveform and VU meter of streams need the “System Audio Recording Only” permission. Hog mode works without it, after a few seconds."
           }
         }
       }
@@ -2625,6 +2665,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "This only changes how albums appear in the app. Files stay where they are, and you can undo the merge anytime."
+          }
+        }
+      }
+    },
+    "細線、響度、權限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "thin line, loudness, permission"
           }
         }
       }

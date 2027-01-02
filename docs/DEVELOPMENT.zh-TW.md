@@ -202,6 +202,8 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 訊號路徑面板會列出串流的編碼、DAC 格式、音量、音效、混音、裝置與中斷。在設定開啟「驗證串流樣本」後，App 用 Core Audio tap 讀 Music 的輸出，只計算，不儲存音訊。需要系統音訊錄音權限。
 
+串流沒有檔案可以分析，波形是邊聽邊記的（`Playback/StreamLoudness.swift`）：tap 量到的電平，等 Music 每秒回報的位置確認了時間軸，才寫到歌曲上對應的 50 毫秒視窗，只存響度。沒有系統音訊錄音權限時 tap 全是零；Hog 模式橋接中會在 5 秒後改用輔助程序量的電平（`LiveLevelMeter.recordFromBridge`），那幾秒當成沒聽過。輔助程序量到的是所有 App 的聲音，所以暫停之後的一律不記。配對到長度相符（差 2 秒內）的本地檔案時，直接用檔案分析的結果；其他的存在 `Caches/LosslessCompanionHog/StreamLoudness-v1`。
+
 實測結果（XMOS、macOS 26.3）：
 
 - tap 本身不改動樣本：24-bit 測試音 1,084,720 個樣本全部相同。

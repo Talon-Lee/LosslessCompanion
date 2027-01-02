@@ -669,15 +669,16 @@ struct PlaybackProgress: View {
     }
 }
 
-/// 波形的長條資料依寬度重新取樣，換歌或改變寬度才重算
+/// 波形的長條資料依寬度重新取樣，換歌、改變寬度或串流聽到新的段落才重算。
+/// 沒變時回傳同一個陣列，`Waveform` 比對起來不花時間
 private final class EnvelopeCache {
-    private var key: (id: UUID, bars: Int)?
+    private var key: (id: UUID, revision: Int, bars: Int)?
     private var values = [Float]()
 
-    func bars(for profile: LoudnessProfile, count: Int) -> [Float] {
-        if let key, key.id == profile.id, key.bars == count { return values }
-        values = profile.envelope(bars: count)
-        key = (profile.id, count)
+    func bars(id: UUID, revision: Int, count: Int, make: (Int) -> [Float]) -> [Float] {
+        if let key, key.id == id, key.revision == revision, key.bars == count { return values }
+        values = make(count)
+        key = (id, revision, count)
         return values
     }
 }
@@ -703,7 +704,7 @@ private final class EscapeWatcher {
     deinit { stop() }
 }
 
-/// 進度條，可拖曳，按住 Option 微調。本地歌曲且響度資料備妥時畫成響度波形，否則是細線，懸停時變粗
+/// 進度條，可拖曳，按住 Option 微調。有響度資料時畫成響度波形（本地歌曲讀檔分析，串流邊聽邊記），否則是細線，懸停時變粗
 struct Scrubber: View {
     /// 拖曳中的時間，沒有在拖是 nil
     @Binding var preview: TimeInterval?
@@ -714,6 +715,8 @@ struct Scrubber: View {
     @EnvironmentObject private var player: PlaybackCoordinator
     @EnvironmentObject private var settings: AppSettings
     @ObservedObject private var loudness = LoudnessStore.shared
+    /// 只有進度條看它：每秒更新一次，別的畫面不必跟著重算
+    @ObservedObject private var streams = StreamLoudnessStore.shared
     @State private var dragFraction: Double?
     @State private var tracker = ScrubTracker()
     @State private var isHovering = false
@@ -733,21 +736,24 @@ struct Scrubber: View {
     /// 上下多出來的點擊範圍。進度條只有 10 到 14 點高，差一點就會按到面板而打開播放頁
     private static let hitMargin: CGFloat = 7
 
-    private var localPath: String? {
-        guard let item = player.currentItem, item.route == .local else { return nil }
-        return item.local?.path
+    /// 資料還沒到時也先留好波形的高度，到了版面才不會跳動
+    private var reservesWaveform: Bool {
+        guard settings.showsWaveform, let item = player.currentItem else { return false }
+        return item.waveformFile != nil || item.route == .appleMusic && item.duration > 0
     }
 
-    /// 分析還沒完成時也先留好波形的高度，完成後版面才不會跳動
-    private var reservesWaveform: Bool { settings.showsWaveform && localPath != nil }
-
     var body: some View {
-        let profile = settings.showsWaveform ? loudness.profile(for: localPath) : nil
+        let item = settings.showsWaveform ? player.currentItem : nil
+        let profile = loudness.profile(for: item?.waveformFile?.path)
+        let stream = profile == nil ? streams.loudness(for: item) : nil
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Color.clear
                 if let profile {
-                    waveform(profile, width: geometry.size.width)
+                    waveform(id: profile.id, revision: 0, width: geometry.size.width) { profile.envelope(bars: $0) }
+                }
+                else if let stream {
+                    waveform(id: stream.id, revision: stream.revision, width: geometry.size.width) { stream.envelope(bars: $0) }
                 }
                 else {
                     line(width: geometry.size.width)
@@ -831,13 +837,13 @@ struct Scrubber: View {
         }
     }
 
-    private func waveform(_ profile: LoudnessProfile, width: CGFloat) -> some View {
-        let bars = envelopes.bars(for: profile, count: Waveform.count(width: width))
+    private func waveform(id: UUID, revision: Int, width: CGFloat, envelope: (Int) -> [Float]) -> some View {
+        let bars = envelopes.bars(id: id, revision: revision, count: Waveform.count(width: width), make: envelope)
         let isActive = isHovering || dragFraction != nil
         let ink = Theme.ink
         return InterpolatedPlayback(minimumInterval: Waveform.interval(width: width, duration: clock.duration, scale: displayScale, isActive: isActive)) { position in
             let fraction = dragFraction ?? (clock.duration > 0 ? min(1, position / clock.duration) : 0)
-            Waveform(id: profile.id, bars: bars, played: Waveform.played(fraction: fraction, count: bars.count),
+            Waveform(id: id, bars: bars, played: Waveform.played(fraction: fraction, count: bars.count),
                      playhead: isActive ? ((width * fraction - 0.5) * displayScale).rounded() / displayScale : nil,
                      scale: displayScale, ink: ink)
                 .equatable()
@@ -845,7 +851,7 @@ struct Scrubber: View {
     }
 }
 
-/// 響度波形。播過的長條比較深，懸停或拖曳時多一條播放線。
+/// 響度波形。串流還沒聽過的段落（`LoudnessProfile.unknownBar`）畫成細線，才不會和安靜的段落混在一起。播過的長條比較深，懸停或拖曳時多一條播放線。
 /// 畫面上的東西一兩秒才變一次（下一根長條變深），所以只在真的變了才重畫，也不必每一格都去看
 struct Waveform: View, Equatable {
     let id: UUID
@@ -861,7 +867,7 @@ struct Waveform: View, Equatable {
     private static let barWidth: CGFloat = 2
 
     static func == (a: Waveform, b: Waveform) -> Bool {
-        a.id == b.id && a.bars.count == b.bars.count && a.played == b.played && a.playhead == b.playhead && a.scale == b.scale && a.ink == b.ink
+        a.id == b.id && a.bars == b.bars && a.played == b.played && a.playhead == b.playhead && a.scale == b.scale && a.ink == b.ink
     }
 
     static func count(width: CGFloat) -> Int { max(1, Int(width / barPitch)) }
@@ -886,15 +892,42 @@ struct Waveform: View, Equatable {
             func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
             var playedPath = Path()
             var unplayedPath = Path()
+            // 還沒聽過的段落和沒有波形時的細線同一個樣子
+            var linePath = Path()
+            var playedLinePath = Path()
+            func barX(_ index: Int) -> CGFloat {
+                snap((CGFloat(index) + 0.5) * size.width / CGFloat(bars.count) - Self.barWidth / 2)
+            }
+            let lineHeight: CGFloat = playhead == nil ? 3 : 5
+            let lineY = snap((size.height - lineHeight) / 2)
+            let playedEdge = snap(CGFloat(played) * size.width / CGFloat(bars.count))
+            var unknownStart: Int?
             for (index, level) in bars.enumerated() {
+                if level == LoudnessProfile.unknownBar {
+                    let first = unknownStart ?? index
+                    unknownStart = first
+                    // 連著的沒聽過的長條畫成一段
+                    if index + 1 < bars.count, bars[index + 1] == LoudnessProfile.unknownBar { continue }
+                    unknownStart = nil
+                    let left = first == 0 ? 0 : barX(first)
+                    let right = index == bars.count - 1 ? snap(size.width) : barX(index) + Self.barWidth
+                    func capsule(to end: CGFloat) -> Path {
+                        Path(roundedRect: CGRect(x: left, y: lineY, width: end - left, height: lineHeight), cornerRadius: lineHeight / 2)
+                    }
+                    linePath.addPath(capsule(to: right))
+                    let end = min(right, playedEdge)
+                    if end > left { playedLinePath.addPath(capsule(to: end)) }
+                    continue
+                }
                 let height = snap(max(2, CGFloat(level) * size.height * grow))
-                let center = (CGFloat(index) + 0.5) * size.width / CGFloat(bars.count)
-                let rect = CGRect(x: snap(center - Self.barWidth / 2), y: snap((size.height - height) / 2), width: Self.barWidth, height: height)
+                let rect = CGRect(x: barX(index), y: snap((size.height - height) / 2), width: Self.barWidth, height: height)
                 let bar = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2)
                 if index < played { playedPath.addPath(bar) } else { unplayedPath.addPath(bar) }
             }
             context.fill(unplayedPath, with: .color(ink.opacity(0.2)))
             context.fill(playedPath, with: .color(ink.opacity(0.75)))
+            context.fill(linePath, with: .color(ink.opacity(0.14)))
+            context.fill(playedLinePath, with: .color(ink.opacity(0.75)))
             if let playhead {
                 context.fill(Path(CGRect(x: playhead, y: 0, width: 1, height: size.height)), with: .color(ink.opacity(0.9)))
             }

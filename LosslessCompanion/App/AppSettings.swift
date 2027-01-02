@@ -16,6 +16,9 @@ enum AppPaths {
     /// 響度分析結果。檔案內容有變時 key 也會變，舊檔留著不影響，清掉快取資料夾即可
     static let loudnessCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("LosslessCompanionHog/Loudness-v1")
+    /// Apple Music 串流邊聽邊記下的響度
+    static let streamLoudnessCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("LosslessCompanionHog/StreamLoudness-v1")
     static let losslessSwitcherLibraryCache = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("LosslessSwitcher/library-v1.json")
 }
@@ -228,7 +231,10 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    /// 進度條畫成響度波形，只在本地歌曲且響度資料備妥時顯示
+    /// VU 錶和串流的波形都要量 Music 的電平，開著一個就要聽
+    var showsLevels: Bool { showsVUMeter || showsWaveform }
+
+    /// 進度條畫成響度波形：本地歌曲讀檔分析，串流邊聽邊記，沒有資料時是細線
     @Published var showsWaveform: Bool {
         didSet { defaults.set(showsWaveform, forKey: Key.showsWaveform) }
     }
