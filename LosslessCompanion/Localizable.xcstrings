@@ -7263,6 +7263,482 @@
         }
       }
     },
+    "%@已還原到 v%@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ You are back on v%2$@."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@已還原到 v%2$@。"
+          }
+        }
+      }
+    },
+    "App 不在固定的位置，macOS 不讓它更新自己。請下載安裝檔，裝到「應用程式」。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app is not in a permanent place, so macOS does not let it update itself. Download the installer and install it in Applications."
+          }
+        }
+      }
+    },
+    "App 所在的資料夾不能寫入，請下載安裝檔更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The folder with the app is read-only. Download the installer to update."
+          }
+        }
+      }
+    },
+    "App 沒有順利結束，所以沒有替換。關掉其他對話框後再試一次。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app did not quit, so nothing was replaced. Close any other dialogs and try again."
+          }
+        }
+      }
+    },
+    "GitHub 暫時限制查詢次數，請一小時後再試。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub is limiting requests for now. Try again in an hour."
+          }
+        }
+      }
+    },
+    "GitHub 頁面": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub Page"
+          }
+        }
+      }
+    },
+    "LosslessCompanion 要更新自己，需要取得這個 App 的擁有權。只需要這一次。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LosslessCompanion needs to own this app to update itself. This is only needed once."
+          }
+        }
+      }
+    },
+    "macOS 不允許替換 App。到「系統設定 › 隱私權與安全性 › App 管理」允許 LosslessCompanion，或用安裝檔更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS did not allow the app to be replaced. Allow LosslessCompanion in System Settings › Privacy & Security › App Management, or use the installer."
+          }
+        }
+      }
+    },
+    "macOS 打不開新版。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS could not open the new version."
+          }
+        }
+      }
+    },
+    "v%@ 可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v%@ available"
+          }
+        }
+      }
+    },
+    "每 12 小時向 GitHub 讀取一次公開的版本清單。有新版時，側邊欄的「設定」旁邊會出現版本號；按下更新才會下載與重新啟動。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reads the public list of releases on GitHub every 12 hours. A new version appears next to Settings in the sidebar; it is downloaded and the app restarted only when you choose to update."
+          }
+        }
+      }
+    },
+    "下載中斷了。檢查網路連線後再試一次。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download was interrupted. Check your connection and try again."
+          }
+        }
+      }
+    },
+    "下載安裝檔": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Installer"
+          }
+        }
+      }
+    },
+    "下載的檔案不完整或已經損壞，沒有安裝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download is incomplete or damaged. Nothing was installed."
+          }
+        }
+      }
+    },
+    "下載的檔案和這一版的資訊不符，沒有安裝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download does not match this release. Nothing was installed."
+          }
+        }
+      }
+    },
+    "下載的檔案沒有通過簽章檢查，沒有安裝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download did not pass the signature check. Nothing was installed."
+          }
+        }
+      }
+    },
+    "好": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      }
+    },
+    "已更新到 v%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated to v%@"
+          }
+        }
+      }
+    },
+    "收件匣正在處理檔案，做完才能更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The inbox is processing files. You can update when it is done."
+          }
+        }
+      }
+    },
+    "新版一打開就結束了。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new version quit as soon as it opened."
+          }
+        }
+      }
+    },
+    "新版需要比較新的 macOS，請先更新系統。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new version needs a newer macOS. Update macOS first."
+          }
+        }
+      }
+    },
+    "更新並重新啟動": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update and Restart"
+          }
+        }
+      }
+    },
+    "更新沒有完成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Not Completed"
+          }
+        }
+      }
+    },
+    "更新的途中被中斷了。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The update was interrupted."
+          }
+        }
+      }
+    },
+    "有新版本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Version Available"
+          }
+        }
+      }
+    },
+    "查看 v%@ 的更新內容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See what's new in v%@"
+          }
+        }
+      }
+    },
+    "檢查更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates"
+          }
+        }
+      }
+    },
+    "檢查更新…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates…"
+          }
+        }
+      }
+    },
+    "正在下載更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading update"
+          }
+        }
+      }
+    },
+    "正在改動音樂檔案，做完才能更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Music files are being changed. You can update when that is done."
+          }
+        }
+      }
+    },
+    "正在檢查…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking…"
+          }
+        }
+      }
+    },
+    "正在檢查下載的檔案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking the download"
+          }
+        }
+      }
+    },
+    "正在重新啟動": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restarting"
+          }
+        }
+      }
+    },
+    "無法啟動更新程序，沒有安裝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The updater could not be started. Nothing was installed."
+          }
+        }
+      }
+    },
+    "無法替換 App。可以再試一次，或用安裝檔更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app could not be replaced. Try again, or use the installer."
+          }
+        }
+      }
+    },
+    "無法讀取下載的安裝檔，沒有安裝。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The downloaded installer could not be read. Nothing was installed."
+          }
+        }
+      }
+    },
+    "無法連線至 GitHub 檢查更新，請稍後再試。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reach GitHub to check for updates. Try again later."
+          }
+        }
+      }
+    },
+    "略過此版本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip This Version"
+          }
+        }
+      }
+    },
+    "目前使用的是最新版本（v%@）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have the latest version (v%@)."
+          }
+        }
+      }
+    },
+    "磁碟空間不足。清出一些空間後再試一次。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is not enough disk space. Free up some space and try again."
+          }
+        }
+      }
+    },
+    "等檔案處理完就重新啟動": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restarting when files are done"
+          }
+        }
+      }
+    },
+    "自動檢查更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates Automatically"
+          }
+        }
+      }
+    },
+    "這次更新包含功能改善與問題修正。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This update has improvements and fixes."
+          }
+        }
+      }
+    },
+    "這次連 LosslessCompanion Bridge 也要換新，請下載安裝檔更新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This update also replaces LosslessCompanion Bridge. Download the installer to update."
+          }
+        }
+      }
+    },
+    "重新啟動時會停止播放，待播清單也會清空。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restarting stops playback and clears the queue."
+          }
+        }
+      }
+    },
+    "重試": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Again"
+          }
+        }
+      }
+    },
+    "音訊輸出還沒有交還，所以沒有替換。停止播放後再試一次。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The audio output was still in use, so nothing was replaced. Stop playback and try again."
+          }
+        }
+      }
+    },
     "VU 錶收不到 Apple Music 的聲音": {
       "localizations": {
         "en": {

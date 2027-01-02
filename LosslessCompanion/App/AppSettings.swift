@@ -132,6 +132,7 @@ final class AppSettings: ObservableObject {
         static let showsWaveform = "showsWaveform"
         static let vuFixedZeroDBFS = "vuFixedZeroDBFS"
         static let colorTheme = "colorTheme"
+        static let checksForUpdates = "LC.Update.ChecksAutomatically"
     }
 
     private let defaults = UserDefaults.standard
@@ -239,6 +240,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showsWaveform, forKey: Key.showsWaveform) }
     }
 
+    /// 到 GitHub 看有沒有新版。只有檢查是自動的，更新要使用者按下才開始
+    @Published var checksForUpdates: Bool {
+        didSet { defaults.set(checksForUpdates, forKey: Key.checksForUpdates) }
+    }
+
     /// 以裝置 UID 為索引，每台 DAC 的鎖定時間不同
     @Published private var deviceOutputOptions: [String: OutputOptions] {
         didSet { defaults.set(try? JSONEncoder().encode(deviceOutputOptions), forKey: Key.outputOptions) }
@@ -273,6 +279,7 @@ final class AppSettings: ObservableObject {
         processesInbox = defaults.object(forKey: Key.processesInbox) as? Bool ?? true
         showsVUMeter = defaults.object(forKey: Key.showsVUMeter) as? Bool ?? true
         showsWaveform = defaults.object(forKey: Key.showsWaveform) as? Bool ?? true
+        checksForUpdates = defaults.object(forKey: Key.checksForUpdates) as? Bool ?? true
         vuReference = VUReference(storedValue: defaults.object(forKey: Key.vuFixedZeroDBFS) as? Double)
         #if DEBUG
         if ProcessInfo.processInfo.environment["LC_STREAM_VERIFY"] != nil { verifiesStreamSamples = true }

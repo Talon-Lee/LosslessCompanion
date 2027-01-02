@@ -130,6 +130,38 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 `Tools/checkpoint.sh` 在本機留備份：檔案有變動時，把 git 沒有忽略的檔案存成 `refs/checkpoints/` 底下的 commit；`dist/` 的 App 有變動時，打包到 `Backups/`。它不會改動工作目錄、索引或分支，也不會刪除舊備份。一般的 push 不會送出這些 commit，不要用 `git push --mirror`。`list` 列出備份，`restore-help` 印出還原的指令。
 
+## 程式內自動更新
+
+程式在 `LosslessCompanion/Update/`。檢查是自動的，更新一定要使用者按下。
+
+1. **檢查**（`UpdateFeed`、`UpdateManager`）：讀 GitHub 的 release 清單，只看 `mac-v` 開頭、不是草稿也不是預先發行、而且 `LosslessCompanion-<版本>.dmg` 已經上傳完成的，取版本最高的一個。打開 3 秒後檢查，之後每 30 分鐘看一次 12 小時的冷卻到了沒。失敗不記時間。
+2. **下載與檢查**（`UpdatePackage`、`UpdateVerifier`）：比對大小與 SHA-256，用 `hdiutil` 唯讀掛載，用 `pkgutil --expand-full` 取出 App，不執行安裝程式。簽章要完整、bundle ID 相同、憑證是 `UpdateVerifier.certificates` 列出的其中一張；版本要等於 release 寫的，而且比目前新。
+3. **替換**（`UpdateHelper`、`BundleSwap`）：同一個執行檔以 `--update-helper` 啟動成輔助程序。它準備好了 App 才結束；等 App 與獨佔輸出的輔助程序都結束後，再檢查一次，用 `RENAME_SWAP` 一次對調，然後打開新版。新版跑了 2 秒會回報，輔助程序才刪掉舊版。沒有回報就結束的話，換回舊版並說明原因。
+4. **紀錄**（`UpdateJournal`）：`~/Library/Application Support/LosslessCompanionHog/Update/`，只在更新途中存在。中途斷電或被強制結束，下次打開 App 時會照它收拾。
+
+暫存資料夾用系統的 `.itemReplacementDirectory`，和 App 在同一個磁碟區。掛載點另外放在 `$TMPDIR`：macOS 26 不讓任何程式讀取掛載在 `TemporaryItems` 裡面的磁碟。暫存的名稱都不以 `.app` 結尾，不然 Launch Services 會多登記一個 App，Dock 圖示會認錯。
+
+### 測試
+
+```bash
+Tools/update-test.sh
+```
+
+它另外建置一份測試用的 App（`…UpdateTest`，Release 的最佳化加上 `DEBUG` 條件，預覽模式，暫存的家目錄），做出正常的、損壞的、別張憑證的安裝檔，實際跑完下載、替換、重新打開與還原，並檢查有沒有留下程序、掛載點與暫存檔。不會碰到 Music、DAC、音樂庫與 `dist/`。`list` 列出所有項目，可以只跑其中幾項；`window` 會有視窗來到最前面幾秒；`stress` 連續更新 20 次，`applications` 在「應用程式」放一份測試副本，`github` 唯讀地查詢一次真的 release。Debug 組建才有的 `LC_UPDATE_*` 環境變數寫在 `UpdateDebug.swift`，Release 裡沒有。
+
+沒辦法自動測的只有 App 屬於系統管理員時的密碼視窗（`InstallLocation.takeOwnership`）。
+
+### 發行新版
+
+App 只認得符合下面條件的 release，少一項就不會更新：
+
+- tag 是 `mac-v<版本>`，版本等於 `MARKETING_VERSION`，而且比上一版高。`CURRENT_PROJECT_VERSION` 也要加 1。
+- 附件的檔名是 `LosslessCompanion-<版本>.dmg`，由 `Installer/build.sh` 做出來。不要改名，也不要事後換掉檔案。
+- 用鑰匙圈裡的「LosslessCompanion Local Signing」簽，這是 `Installer/build.sh` 的預設。它最後會用和 App 相同的條件檢查一次做好的 dmg，沒通過就不留下檔案。**這張憑證不見的話，已經裝好的舊版就再也不能自動更新**，請備份它的私鑰。要換憑證時，先發一版把新憑證的雜湊加進 `UpdateVerifier.certificates`（仍用舊憑證簽），之後的版本才能用新的簽。
+- 說明分英文與 `## 繁體中文` 兩段，更新視窗只顯示介面語言的那一段。第一段在 `---` 結束。只想給網頁看的（例如安裝步驟）放在 `<!-- lc:web-only -->` 與 `<!-- /lc:web-only -->` 之間。
+- 0.3 是 ad-hoc 簽章，從它換到第一個有自動更新的版本時，macOS 會重新詢問一次權限；給使用者的步驟在 App 的「設定 › 支援」。
+- 這一版一定要連 Bridge 一起換的話，在說明裡加一行 `<!-- lc:needs-installer -->`，App 就不在程式內替換，改成請使用者下載安裝檔。從舊版一次跳好幾版時，中間任何一版有這行都算。
+
 ## 第一次執行
 
 需要 macOS 26。第一次開啟時會詢問：
@@ -151,7 +183,7 @@ TEST_RUNNER_LC_STRESS_SEED=42 xcodebuild test -scheme LosslessCompanion -destina
 
 ## 驗證狀態
 
-單元測試超過 900 項，播放流程全部使用假的傳輸層；佇列變動另外逐樣本比對引擎輸出。以下是在真實的 Apple Music 與 XMOS DAC 上實測的結果。
+單元測試超過 1,100 項，播放流程全部使用假的傳輸層；佇列變動另外逐樣本比對引擎輸出。以下是在真實的 Apple Music 與 XMOS DAC 上實測的結果。
 
 | 項目 | 結果 |
 |---|---|

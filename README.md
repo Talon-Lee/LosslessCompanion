@@ -79,6 +79,8 @@ During playback only the parts that change are updated (the status, the VU needl
 
 **Updating from 0.2**: quit LosslessCompanion with ⌘Q, then install as above. The old version in Applications and an old Bridge are replaced, and your settings and library data stay. The Bridge in 0.3 works the same as the one in 0.2, so if you already have it you can untick it and the sound will not stop. If your old version is somewhere else, delete it afterwards.
 
+**Later updates**: from 0.4 on, the app can update itself, see [Automatic updates](#automatic-updates). 0.3 and earlier cannot, so install the next version once as above. The signature changes that one time, so macOS asks for the permissions again; Settings › Support in the app lists the steps.
+
 You can also build it yourself:
 
 ```bash
@@ -254,6 +256,17 @@ The inbox workflow is based on the music import steps of [NexTags](https://githu
 
 Right-click the app's Dock icon for the current song, Repeat, Play/Pause, Next and Previous, like Apple Music's Dock menu. While the app is in the background, each new song shows a notification with its title, artist, album and artwork; clicking it brings the app back. Turn the notifications off in Settings › Playback and Output.
 
+### Automatic updates
+
+When there is a new version, a small label such as "v0.4 available" appears next to Settings at the bottom left of the sidebar. Click it to see what is new, then click Update and Restart. The app downloads the new version, checks it, replaces itself and opens again.
+
+- **Nothing is updated until you click.** Restarting stops playback and clears the queue, so the app never restarts on its own. Your settings, library data and macOS permissions stay.
+- **You can check at any time** with LosslessCompanion › Check for Updates… in the menu bar or in Settings › About. Skip This Version hides a version you do not want.
+- **Checking contacts GitHub**, after the app opens and then about every 12 hours. It only reads this project's public list of releases and sends nothing about you or your library. To stop it, turn off Settings › About › Check for Updates Automatically. The app then connects only when you click Check for Updates….
+- **Every download is checked** by SHA-256 and signature. A version that is not signed with the same certificate is not installed. If the new version does not open, the old one is put back.
+- **Updating replaces the app, not the Bridge.** A few versions may need a new Bridge too. The window then says so and lets you download the installer instead.
+- Keep the app in a folder you can change, such as Applications. On a read-only disk, or when it is opened straight from the dmg, you get the installer download instead.
+
 ### Settings
 
 Open Settings at the bottom left of the sidebar. The search field finds a setting in any category:
@@ -323,11 +336,12 @@ LosslessCompanion/
   Library/      local scanning, artwork, matching, review, file organizing
   AppleMusic/   AppleScript, playlist sync, sample rate switching, stream checks
   Playback/     playback coordinator and transports
+  Update/       checks for, downloads and switches to a new version
   UI/           interface
 LosslessCompanionTests/   unit tests
 Driver/         LosslessCompanion Bridge virtual audio device (adapted from BlackHole)
 Installer/      scripts and contents of the dmg
-Tools/          measurement tools for clock drift, clock locking, bridging and sample comparison, and checkpoint.sh for local backups
+Tools/          measurement tools for clock drift, clock locking, bridging and sample comparison, checkpoint.sh for local backups, and update-test.sh, which tests the automatic update
 docs/           documentation images and development notes
 ```
 

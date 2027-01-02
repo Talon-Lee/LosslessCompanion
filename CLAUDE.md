@@ -4,10 +4,10 @@ macOS player (SwiftUI, macOS 26) that plays local files bit-perfect and acts as 
 
 ## Layout
 
-- `LosslessCompanion/`: app sources (`App`, `AppleMusic`, `Engine`, `Library`, `Playback`, `UI`), `Localizable.xcstrings`.
+- `LosslessCompanion/`: app sources (`App`, `AppleMusic`, `Engine`, `Library`, `Playback`, `UI`, `Update`), `Localizable.xcstrings`.
 - `LosslessCompanionTests/`: unit tests.
 - `Driver/`: HAL plugin with `build.sh`, `install.sh` (needs sudo; the user runs it in Terminal.app), `uninstall.sh`, `probe`.
-- `Tools/`: measurement tools (`bridge`, `clocklock`, `compare`, `drift`, `feed`, `setrate`); build them from the `.swift` files.
+- `Tools/`: measurement tools (`bridge`, `clocklock`, `compare`, `drift`, `feed`, `setrate`); build them from the `.swift` files. `update-test.sh` tests in-app updates end to end.
 - `docs/DEVELOPMENT.zh-TW.md`: developer notes. `README.md` and `README.zh-TW.md` are the user guides.
 - `dist/LosslessCompanion.app`: the installed build the user runs every day (git-ignored).
 - `Archive/` and `Backups/`: old versions and dated backups, local only (listed in `.git/info/exclude`). Never edit or build from them.
@@ -39,6 +39,16 @@ Ask the user first. The app is their everyday player.
    The certificate is "LosslessCompanion Local Signing" in the login keychain. Signing can wait on a keychain prompt; the user should choose 永遠允許. Check `codesign -dr - dist/LosslessCompanion.app` shows `certificate leaf`.
 5. Relaunch with `open dist/LosslessCompanion.app`.
 6. Check the Dock. If the kept-in-Dock tile has no running dot (a second LosslessCompanion icon appears instead), the Dock missed the swapped bundle: unregister build copies in `/tmp` with `lsregister -u <path>` (lsregister lives in `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/`; `lsregister -dump` lists them) and run `killall Dock`.
+
+## Releasing (in-app updates)
+
+Installed copies (0.4 and later) update themselves from GitHub releases. A release that breaks one of these rules is ignored or refused by every installed copy. Publish only when the user asks.
+
+- Tag `mac-v<version>`, equal to `MARKETING_VERSION` and higher than the last one. Raise `CURRENT_PROJECT_VERSION` too.
+- Asset name `LosslessCompanion-<version>.dmg`, made by `Installer/build.sh <Release app> <output folder>`. It signs with the local certificate by default and checks the finished dmg with the same rules as the app. Never publish a `SIGN_IDENTITY=-` build: it cannot be used for in-app updates.
+- The certificate hash is listed in `UpdateVerifier.certificates`. Losing the private key ends in-app updates for every installed copy. To change certificates, first ship a version that lists both and is still signed with the old one.
+- Notes: English first, then `## 繁體中文`. Text between `<!-- lc:web-only -->` and `<!-- /lc:web-only -->` is not shown in the app. Add `<!-- lc:needs-installer -->` when the Bridge must be replaced too; the app then offers the installer instead of updating itself.
+- After changing anything in `LosslessCompanion/Update/` or `Installer/`, run `Tools/update-test.sh` (`list` shows the scenarios). It uses test copies only.
 
 ## Automatic checkpoints and backups
 

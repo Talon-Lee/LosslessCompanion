@@ -8,7 +8,9 @@ LosslessCompanion
    安裝 Bridge 時，所有聲音會中斷幾秒，請先停止播放。
 
 更新
-- 先結束 LosslessCompanion，再照上面的步驟安裝。「應用程式」裡的舊版和舊的
+- 從 0.4 開始可以直接在 App 裡更新：側欄左下角出現新版時點一下，或用選單
+  「LosslessCompanion › 檢查更新…」。這樣更新不會換 Bridge，也不會中斷其他聲音。
+- 用安裝檔更新：先結束 LosslessCompanion，再照上面的步驟安裝。「應用程式」裡的舊版和舊的
   Bridge 會直接換新，設定和音樂庫資料都會留著。
 - 舊版如果放在別的地方，安裝後請把它刪掉，只留「應用程式」裡的那一份。
 
@@ -30,7 +32,10 @@ Install
    stops all sound for a few seconds, so stop playback first.
 
 Update
-- Quit LosslessCompanion, then install as above. The old version in Applications and
+- From 0.4 on, the app can update itself: click the new version at the bottom left of
+  the sidebar, or choose LosslessCompanion > Check for Updates… This does not replace
+  the Bridge and does not stop other sound.
+- With the installer: quit LosslessCompanion, then install as above. The old version in Applications and
   an old Bridge are replaced; your settings and library data stay.
 - If your old version is somewhere else, delete it afterwards and keep only the one
   in Applications.

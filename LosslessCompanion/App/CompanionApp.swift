@@ -17,6 +17,12 @@ enum CompanionEntry {
         if CommandLine.arguments.contains(StreamBridgeHelper.launchFlag) {
             StreamBridgeHelper.run()
         }
+        if CommandLine.arguments.contains(UpdateHelper.launchFlag) {
+            UpdateHelper.run()
+        }
+        #if DEBUG
+        UpdateDebug.runFaults()
+        #endif
         CompanionApp.main()
     }
 }
@@ -55,6 +61,7 @@ struct CompanionApp: App {
             PlayerCommands(player: model.player, navigation: model.navigation)
             // 只有一個音樂庫，開第二個視窗沒有意義
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) { UpdateMenuButton() }
             CommandGroup(replacing: .appSettings) {
                 SettingsMenuButton(navigation: model.navigation)
             }
@@ -117,7 +124,9 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
             TrackChangeNotifier.start(player: AppModel.shared.player, settings: AppSettings.shared,
                                       requestsAuthorization: AppRuntime.current.isLive)
         }
+        if AppRuntime.current.isLive { UpdateManager.shared.start(checksAutomatically: AppSettings.shared.checksForUpdates) }
         #if DEBUG
+        if case .preview = AppRuntime.current, UpdateDebug.isTesting { UpdateDebug.start(.shared) }
         DebugControl.shared.start()
         if case .preview = AppRuntime.current {
             PreviewHarness.start(model: .shared)
@@ -150,6 +159,7 @@ final class CompanionDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        UpdateManager.shared.applicationWillTerminate()
         AppModel.shared.prepareForTermination()
     }
 }

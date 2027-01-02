@@ -169,6 +169,7 @@ struct RootView: View {
         .sheet(item: $navigation.organizeRequest) { OrganizeSheet(request: $0).themedBackground() }
         .sheet(item: $navigation.mergeRequest) { AlbumMergeSheet(request: $0).themedBackground() }
         .sheet(item: $navigation.exportRequest) { ExportSheet(request: $0).themedBackground() }
+        .updateSheet()
         .overlay {
             // 蓋住整個視窗：另開視窗在全螢幕時會跳到別的桌面
             if navigation.showsPlayer {
@@ -738,6 +739,7 @@ struct SidebarView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
             settingsButton
+                .overlay(alignment: .trailing) { UpdatePill() }
             HStack(spacing: 6) {
                 switch footerStatus {
                 case .scanning:

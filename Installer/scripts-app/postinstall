@@ -1,0 +1,9 @@
+#!/bin/zsh
+# 安裝程式裝出來的 App 屬於 root，App 就不能更新自己。把它改成目前登入的使用者的，之後更新不用再輸入密碼。
+# 做不到也沒關係：App 更新時會自己再問一次，所以不讓安裝失敗
+[[ $3 == / ]] || exit 0
+app=/Applications/LosslessCompanion.app
+user=$(/usr/bin/stat -f %Su /dev/console)
+[[ -d $app && ! -L $app && -n $user && $user != root && $user != loginwindow && $user != _mbsetupuser ]] || exit 0
+/usr/sbin/chown -RhP "$user:$(/usr/bin/id -gn "$user")" "$app"
+exit 0

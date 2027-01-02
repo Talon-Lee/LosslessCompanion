@@ -342,7 +342,9 @@ final class ExportJob: ObservableObject {
 
     func start(destination: URL) {
         state = .running
+        FileWork.shared.begin()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
+            defer { DispatchQueue.main.async { FileWork.shared.end() } }
             do {
                 try write(to: destination)
                 DispatchQueue.main.async { self.state = .finished(destination) }

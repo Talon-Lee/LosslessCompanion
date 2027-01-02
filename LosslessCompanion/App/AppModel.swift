@@ -979,11 +979,13 @@ final class AppModel: ObservableObject {
             return
         }
         let organizer = self.organizer
+        FileWork.shared.begin()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try organizer.run(request) { done, total in DispatchQueue.main.async { progress(done, total) } }
             }
             DispatchQueue.main.async {
+                FileWork.shared.end()
                 if case .success(let outcome) = result { self?.finish(outcome.record) }
                 completion(result)
             }
@@ -996,9 +998,11 @@ final class AppModel: ObservableObject {
             return
         }
         let organizer = self.organizer
+        FileWork.shared.begin()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try organizer.undo(record) }
             DispatchQueue.main.async {
+                FileWork.shared.end()
                 guard let self else { return }
                 switch result {
                 case .success:

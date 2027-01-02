@@ -26,7 +26,7 @@ enum PreviewHarness {
 
     /// LC_PREVIEW 的格式：頁面[:參數]，例如 playlist:2、search:周杰倫、album:10
     static func start(model: AppModel) {
-        NSApp.setActivationPolicy(.accessory)
+        if !UpdateDebug.has("front") { NSApp.setActivationPolicy(.accessory) }
         let usesRealWindow = environment["LC_PREVIEW_ROOT"] != nil
         if usesRealWindow {
             // 不改配色設定：那會寫進和正式版共用的偏好設定
@@ -43,6 +43,8 @@ enum PreviewHarness {
         if environment["LC_PREVIEW_NOACCESS"] != nil { model.injectPreviewNoAccess() }
         // 閒置時播放列上的說明
         if environment["LC_PREVIEW_IDLEMESSAGE"] != nil { model.player.noteMusicRestarted() }
+        // 更新的膠囊與視窗，見 UpdateManager.injectPreview
+        if let state = environment["LC_PREVIEW_UPDATE"] { MainActor.assumeIsolated { UpdateManager.shared.injectPreview(state) } }
         if let mode = environment["LC_PREVIEW_STREAM"] { model.injectPreviewStreamCheck(hasProblem: mode == "warn") }
         // VU 錶的位置改成收不到聲音的說明
         if environment["LC_PREVIEW_SILENT"] != nil { model.hearingChanged(.silent) }
@@ -349,6 +351,9 @@ private struct PreviewComposite: View {
             }
             if let request = navigation.reviewRequest {
                 sheet { MatchReviewSheet(request: request) }
+            }
+            if UpdateManager.shared.isWindowShown {
+                sheet { UpdateSheet() }
             }
             if let request = navigation.localMatchRequest {
                 sheet { LocalMatchPickerSheet(request: request) }

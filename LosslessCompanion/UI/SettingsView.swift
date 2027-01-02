@@ -521,6 +521,13 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.link)
             }
             .settingsAnchor(.about)
+            Toggle(SettingsItem.updates.title, isOn: $settings.checksForUpdates)
+                .settingsAnchor(.updates)
+                .onChange(of: settings.checksForUpdates) { UpdateManager.shared.setChecksAutomatically(settings.checksForUpdates) }
+            Text(SettingsItem.updates.detail ?? "")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryInk)
+            UpdateCheckRow()
         }
     }
 
@@ -590,7 +597,7 @@ enum SettingsItem: String, CaseIterable {
     case waveform, vuMeter, vuReference
     case sync, musicPlayback, autoplay, hogMode, verifiesStream
     case review, organizeHistory
-    case about
+    case about, updates
 
     var category: SettingsCategory {
         switch self {
@@ -601,7 +608,7 @@ enum SettingsItem: String, CaseIterable {
         case .waveform, .vuMeter, .vuReference: return .meters
         case .sync, .musicPlayback, .autoplay, .hogMode, .verifiesStream: return .appleMusic
         case .review, .organizeHistory: return .review
-        case .about: return .about
+        case .about, .updates: return .about
         }
     }
 
@@ -630,6 +637,7 @@ enum SettingsItem: String, CaseIterable {
         case .review: return String(localized: "未匹配校閱")
         case .organizeHistory: return String(localized: "檔案整理紀錄")
         case .about: return String(localized: "關於")
+        case .updates: return String(localized: "自動檢查更新")
         }
     }
 
@@ -662,6 +670,8 @@ enum SettingsItem: String, CaseIterable {
             return String(localized: "Apple Music 輸出到虛擬裝置，由本 App 獨佔 DAC 原樣轉送，取樣率跟著每首歌切換。Music 停止 10 分鐘後交還 DAC。")
         case .verifiesStream:
             return String(localized: "檢查 Music 的輸出有沒有被改動。需要系統音訊錄音權限，只計算，不儲存音訊。")
+        case .updates:
+            return String(localized: "每 12 小時向 GitHub 讀取一次公開的版本清單。有新版時，側邊欄的「設定」旁邊會出現版本號；按下更新才會下載與重新啟動。")
         case .colorScheme, .language, .outputDevice, .defaultSource, .dacVolume, .sync, .review, .organizeHistory, .about:
             return nil
         }
@@ -687,6 +697,7 @@ enum SettingsItem: String, CaseIterable {
                     String(localized: "清除所有校閱…")]
         case .organizeHistory: return [String(localized: "復原")]
         case .about: return ["LosslessCompanion"]
+        case .updates: return [String(localized: "檢查更新…"), "GitHub"]
         case .autoplay: return ["Autoplay"]
         case .trackNotifications: return [String(localized: "macOS 的通知設定關閉了 LosslessCompanion，要先在系統設定中允許。")]
         case .keepsRunning, .lockIn, .dacVolume, .forcesMaxVolume, .waveform, .vuMeter, .sync, .musicPlayback, .verifiesStream:
