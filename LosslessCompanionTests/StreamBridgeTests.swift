@@ -126,4 +126,18 @@ final class RateSwitchGateTests: XCTestCase {
         XCTAssertTrue(script.hasSuffix("end tell"))
         XCTAssertFalse(script.contains("volume"))
     }
+
+    /// 輔助程序已經結束時，寫給它的指令只能失敗，不能讓 SIGPIPE 結束整個 App
+    func testWritingToADeadHelperDoesNotEndTheApp() throws {
+        let before = signal(SIGPIPE, SIG_DFL)
+        defer { signal(SIGPIPE, before) }
+        let pipe = Pipe.toHelper()
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        helper.standardInput = pipe
+        try helper.run()
+        helper.waitUntilExit()
+        try pipe.fileHandleForReading.close()
+        for _ in 0..<3 { XCTAssertThrowsError(try pipe.fileHandleForWriting.write(contentsOf: Data("{}\n".utf8))) }
+    }
 }

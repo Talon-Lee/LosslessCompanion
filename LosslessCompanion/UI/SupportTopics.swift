@@ -74,7 +74,8 @@ enum SupportTopic: String, CaseIterable, Identifiable {
         switch self {
         case .vuMeter:
             return [StreamSilence.permission.advice,
-                    String(localized: "重新打開 LosslessCompanion，再播放一首歌。")]
+                    String(localized: "重新打開 LosslessCompanion，再播放一首歌。"),
+                    String(localized: "系統完整保護（SIP）關閉時，VU 錶也不會動。要打開它，進入 macOS 復原，從「工具程式」打開「終端機」，執行「csrutil enable」，再重新啟動。")]
         case .permissionLost:
             return [String(localized: "在「隱私權與安全性」找到失效的權限，把 LosslessCompanion 關掉再打開。"),
                     String(localized: "「僅限系統錄音」要先移除，再加回來。"),

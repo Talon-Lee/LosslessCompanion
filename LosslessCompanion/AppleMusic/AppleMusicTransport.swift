@@ -18,13 +18,23 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     private let runner: MusicScriptRunner
     /// 送出播放指令；測試時換掉，才不會真的控制 Music
     private let send: (String, @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) -> Void
+    /// 問現在的位置。測試時換掉
+    private let ask: (@escaping (Result<NSAppleEventDescriptor, MusicScriptError>, Date) -> Void) -> Void
+    private let isMusicRunning: () -> Bool
+    /// 送出暫停，回傳有沒有送成。測試時換掉
+    private let pauseMusic: () -> Bool
     /// 每要求播一首就加一，等橋接時被取代的指令就不送了
     private var playRequest = 0
+    /// 每跳一次就加一。查詢和跳轉排在同一條佇列，跳之前就問的位置，答案一定是舊的
+    private var seekRequest = 0
+    private var soughtPosition: TimeInterval = 0
     private var playerState: String?
     private var loadedTrackID: String?
     private var pollTimer: Timer?
     private var isPolling = false
     private(set) var progressAge: TimeInterval = 0
+    /// 上一次問到的位置，和它是不是在往前走
+    private var lastAnswer: (position: TimeInterval, date: Date, isAdvancing: Bool)?
 
     var isStopped: Bool { playerState == "Stopped" }
 
@@ -34,11 +44,19 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     /// 串流時 Music 可能要四秒多才真的停下
     private static let pauseTimeout: TimeInterval = 6
     private static let pollInterval: TimeInterval = 1
+    /// 兩次位置在這之內才能拿來比
+    private static let answerLifetime: TimeInterval = 3
 
     init(runner: MusicScriptRunner = .shared,
-         send: ((String, @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) -> Void)? = nil) {
+         send: ((String, @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) -> Void)? = nil,
+         ask: ((@escaping (Result<NSAppleEventDescriptor, MusicScriptError>, Date) -> Void) -> Void)? = nil,
+         isMusicRunning: (() -> Bool)? = nil,
+         pauseMusic: (() -> Bool)? = nil) {
         self.runner = runner
         self.send = send ?? { runner.run($0, completion: $1) }
+        self.ask = ask ?? { runner.timedPoll(MusicScripts.playerProgress, completion: $0) }
+        self.isMusicRunning = isMusicRunning ?? { runner.isMusicRunning }
+        self.pauseMusic = pauseMusic ?? Self.sendPauseEvent
         super.init()
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(playerInfoChanged(_:)),
@@ -99,7 +117,9 @@ final class AppleMusicTransport: NSObject, StreamTransport {
 
     func seek(to seconds: TimeInterval) {
         onSeek?()
-        runner.run(MusicScripts.seek(to: seconds)) { _ in }
+        seekRequest &+= 1
+        soughtPosition = seconds
+        send(MusicScripts.seek(to: seconds)) { _ in }
     }
 
     func setVolume(_ volume: Int) {
@@ -128,9 +148,9 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     }
 
     func pauseIfPlaying(completion: @escaping () -> Void) {
-        guard runner.isMusicRunning else { return completion() }
+        guard isMusicRunning() else { return completion() }
         if let playerState {
-            guard playerState == "Playing" else { return completion() }
+            guard playerState == "Playing" || isHeardPlaying else { return completion() }
             sendPause(completion: completion)
             return
         }
@@ -148,12 +168,7 @@ final class AppleMusicTransport: NSObject, StreamTransport {
 
     /// 送出後不等回覆，改等狀態通知並設上限：已經不在播放的 Music 不會再回報
     private func sendPause(completion: @escaping () -> Void) {
-        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Music")
-        let event = NSAppleEventDescriptor(eventClass: Self.eventClass, eventID: Self.pauseEvent,
-                                           targetDescriptor: target,
-                                           returnID: AEReturnID(kAutoGenerateReturnID),
-                                           transactionID: AETransactionID(kAnyTransactionID))
-        guard (try? event.sendEvent(options: [.noReply], timeout: 1)) != nil else { return completion() }
+        guard pauseMusic() else { return completion() }
 
         let deadline = Date().addingTimeInterval(Self.pauseTimeout)
         func check() {
@@ -179,16 +194,21 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     }
 
     func readCurrentTrack(completion: @escaping (MusicCurrentTrack?) -> Void) {
-        guard runner.isMusicRunning else { return completion(nil) }
-        runner.run(MusicScripts.currentTrack) { result in
+        guard isMusicRunning() else { return completion(nil) }
+        let request = seekRequest
+        send(MusicScripts.currentTrack) { [weak self] result in
             guard case .success(let list) = result, list.numberOfItems == 7,
                   let trackID = list.atIndex(1)?.stringValue, MusicScripts.isIdentifier(trackID) else { return completion(nil) }
+            let duration = max(0, list.atIndex(5)?.doubleValue ?? 0)
+            var position = max(0, list.atIndex(6)?.doubleValue ?? 0)
+            // 問了之後又拖到別處：答案裡的位置是拖之前的
+            if let self, self.seekRequest != request { position = duration > 0 ? min(self.soughtPosition, duration) : self.soughtPosition }
             completion(MusicCurrentTrack(trackID: trackID,
                                          title: list.atIndex(2)?.stringValue ?? "",
                                          artist: list.atIndex(3)?.stringValue ?? "",
                                          album: list.atIndex(4)?.stringValue ?? "",
-                                         duration: max(0, list.atIndex(5)?.doubleValue ?? 0),
-                                         position: max(0, list.atIndex(6)?.doubleValue ?? 0),
+                                         duration: duration,
+                                         position: position,
                                          isPlaying: list.atIndex(7)?.booleanValue ?? true))
         }
     }
@@ -201,17 +221,35 @@ final class AppleMusicTransport: NSObject, StreamTransport {
         runner.run(MusicScripts.previousTrack) { _ in }
     }
 
+    /// 通知可能漏掉：以為它停著，位置卻一直在往前走。這時照樣要送暫停，否則怎麼按都沒有反應
+    private var isHeardPlaying: Bool {
+        guard let lastAnswer, lastAnswer.isAdvancing else { return false }
+        return Date().timeIntervalSince(lastAnswer.date) < Self.answerLifetime
+    }
+
+    private static func sendPauseEvent() -> Bool {
+        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Music")
+        let event = NSAppleEventDescriptor(eventClass: eventClass, eventID: pauseEvent,
+                                           targetDescriptor: target,
+                                           returnID: AEReturnID(kAutoGenerateReturnID),
+                                           transactionID: AETransactionID(kAnyTransactionID))
+        return (try? event.sendEvent(options: [.noReply], timeout: 1)) != nil
+    }
+
     private func poll() {
         // Music 被關掉時不會送出通知
-        guard runner.isMusicRunning else {
+        guard isMusicRunning() else {
             setPositionPolling(false)
             onEvent?(.stopped)
             return
         }
-        runner.timedPoll(MusicScripts.playerProgress) { [weak self] result, date in
-            guard let self, self.isPolling, case .success(let descriptor) = result,
+        let request = seekRequest
+        ask { [weak self] result, date in
+            guard let self, self.isPolling, self.seekRequest == request, case .success(let descriptor) = result,
                   descriptor.numberOfItems == 2, let position = descriptor.atIndex(1)?.doubleValue else { return }
             self.progressAge = max(0, Date().timeIntervalSince(date))
+            let isAdvancing = self.lastAnswer.map { position > $0.position && date.timeIntervalSince($0.date) < Self.answerLifetime } ?? false
+            self.lastAnswer = (position, date, isAdvancing)
             self.onProgress?(position, descriptor.atIndex(2)?.stringValue)
         }
     }

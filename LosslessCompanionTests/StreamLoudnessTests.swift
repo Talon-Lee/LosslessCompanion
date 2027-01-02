@@ -27,8 +27,8 @@ private final class Simulator {
     let recorder = StreamLoudnessRecorder()
     var random: SeededRandom
     var now = 1_000.0
-    let sampleRate: Double
-    let frames: Int
+    var sampleRate: Double
+    var frames: Int
     /// 一塊的左右平方和：(歌, 起點位置)
     var sums: (String, Double) -> (Float, Float)
     var durations = [String: Double]()
@@ -42,8 +42,21 @@ private final class Simulator {
     var repeatsOne = false
 
     /// 電平從哪裡來。橋接每 50 毫秒多一點送一塊，裡面是所有 App 的聲音，沒有聲音時也照送
-    enum Source { case tap, bridge, none }
+    /// meter：tap 和橋接都可能在，經過 App 真正的 LiveLevelMeter 取捨
+    enum Source { case tap, bridge, none, meter }
     var source = Source.tap
+    /// meter 專用。tap 要聽到過聲音才會記；沒有權限時一直是 0
+    var hasTap = true { didSet { tapHasSound = false } }
+    var tapIsAllowed = true
+    var bridgeMeasures = true { didSet { dropMix() } }
+    /// 橋接的塊經過管線才到
+    var bridgeDelay: () -> Double = { 0 }
+    var collectInterval = 0.1
+    private var tapHasSound = false
+    private var bridgeArrival = 0.0
+    private var lastBlock: UInt64 = 0
+    /// 記錄器收到的每一塊
+    var onBlocks: (([LiveLevelBlock]) -> Void)?
     /// 別的 App 每一步的平方和，只有橋接聽得到
     var noise: Float = 0
     private var mix: (left: Float, right: Float, frames: Int) = (0, 0, 0)
@@ -112,6 +125,12 @@ private final class Simulator {
         after(startAfter) { [self] in isAudible = true }
     }
 
+    /// 輔助程序重新開始量、換取樣率時，量到一半的不算（StreamBridge 的 measure() 與 ring.reset()）
+    func dropMix() {
+        mix = (0, 0, 0)
+        nextMix = now + 0.05
+    }
+
     private func report() {
         guard let track else { return }
         var delay = chance(reportDelay)
@@ -128,9 +147,9 @@ private final class Simulator {
     }
 
     func run(_ seconds: Double) {
-        let step = Double(frames) / sampleRate
         let end = now + seconds
         while now < end {
+            let step = Double(frames) / sampleRate
             let time = UInt64((now + step) * 1e9)
             var sound: (Float, Float)?
             if let track, isAudible, !isStalled {
@@ -141,9 +160,22 @@ private final class Simulator {
             if source == .tap, let (left, right) = sound {
                 blocks.append(LiveLevelBlock(time: time, left: left, right: right, frames: frames, sampleRate: sampleRate))
             }
-            if source == .bridge {
+            if source == .meter, hasTap, let (left, right) = sound {
+                if tapIsAllowed, left + right > 0 { tapHasSound = true }
+                if tapHasSound { LiveLevelMeter.recordFromTap(left: left, right: right, frames: frames, sampleRate: sampleRate, time: time) }
+            }
+            if source == .bridge || source == .meter && bridgeMeasures {
                 mix = (mix.left + (sound?.0 ?? 0) + noise, mix.right + (sound?.1 ?? 0) + noise, mix.frames + frames)
-                if now + step >= nextMix {
+                if now + step >= nextMix, source == .meter {
+                    let mix = mix, rate = sampleRate
+                    bridgeArrival = max(bridgeArrival, now + step + bridgeDelay())
+                    after(bridgeArrival - now) {
+                        LiveLevelMeter.recordFromBridge(left: mix.left, right: mix.right, frames: mix.frames, sampleRate: rate, time: time)
+                    }
+                    self.mix = (0, 0, 0)
+                    nextMix = now + step + chance(0.05...0.06)
+                }
+                else if now + step >= nextMix {
                     blocks.append(LiveLevelBlock(time: time, left: mix.left, right: mix.right, frames: mix.frames, sampleRate: sampleRate, isMixed: true))
                     mix = (0, 0, 0)
                     nextMix = now + step + chance(0.05...0.06)
@@ -162,7 +194,7 @@ private final class Simulator {
                 if polls { report() }
             }
             if now >= nextTick {
-                nextTick = now + 0.1
+                nextTick = now + collectInterval
                 flush()
                 checksLimits?()
             }
@@ -171,6 +203,12 @@ private final class Simulator {
     }
 
     private func flush() {
+        if source == .meter {
+            // 和 StreamLoudnessWorker.pull 一樣
+            blocks = LiveLevelMeter.accumulator.blocks(after: lastBlock)
+            if let last = blocks.last { lastBlock = last.time }
+            onBlocks?(blocks)
+        }
         recorder.add(blocks, now: now)
         blocks.removeAll(keepingCapacity: true)
     }
@@ -488,7 +526,8 @@ final class StreamLoudnessTests: XCTestCase {
         recorder.report(position: 5, trackID: "a", at: 105)
         recorder.report(position: 6, trackID: "a", at: 106)
         let loudness = try XCTUnwrap(recorder.loudness)
-        for index in 80..<90 { XCTAssertEqual(storedDB(loudness.levels[index]), -10, accuracy: 0.4, "\(index)") }
+        XCTAssertEqual(loudness.levels[80], 0, "橋接的第一塊不知道前面有沒有聲音，不算")
+        for index in 81..<90 { XCTAssertEqual(storedDB(loudness.levels[index]), -10, accuracy: 0.4, "\(index)") }
         XCTAssertEqual(loudness.levels[90], 0, "1 毫秒不夠算一個視窗")
     }
 
@@ -990,5 +1029,175 @@ final class StreamLoudnessTests: XCTestCase {
         XCTAssertEqual(misplaced, 0)
         XCTAssertLessThanOrEqual(worstPending, StreamLoudnessRecorder.pendingLimit + 0.1)
         XCTAssertLessThanOrEqual(worstBuffer, StreamLoudnessRecorder.alignWindows)
+    }
+
+    /// tap 和橋接隨時來來去去，中間換取樣率、有靜音、有斷層、管線塞住：
+    /// 同一段聲音不能算兩次，不能憑空多出聲音，靜音和別的 App 的聲音不能記成這首歌
+    func testRandomLevelSourcesNeverInventSound() {
+        let keys = (0..<4).map { "s\($0)" }
+        let silence = 12.0...18.0
+        /// 每 30 秒有 6 秒的數位靜音，其他時候每首在自己的電平帶裡爬
+        func level(_ key: String, _ position: Double) -> Double? {
+            if silence.contains(position.truncatingRemainder(dividingBy: 30)) { return nil }
+            return -10 - 15 * Double(keys.firstIndex(of: key)!) + position.truncatingRemainder(dividingBy: 10) / 10 * 8 - 4
+        }
+        var wrongSong = 0, misplaced = 0, silentStored = 0, twice = 0, checked = 0, switches = 0
+        var heard = 0.0, played = 0.0, worstExtra = 0.0
+        defer {
+            LiveLevelMeter.recordFromTap(left: 0, right: 0, frames: 0, sampleRate: 0, time: 0)
+            LiveLevelMeter.accumulator.reset()
+        }
+        for seed in 0..<300 {
+            LiveLevelMeter.recordFromTap(left: 0, right: 0, frames: 0, sampleRate: 0, time: 0)
+            LiveLevelMeter.accumulator.reset()
+            let sim = Simulator(seed: UInt64(seed) + 50_000) { _, _ in (0, 0) }
+            sim.sums = { [unowned sim] key, position in level(key, position).map { block($0, frames: sim.frames) } ?? (0, 0) }
+            sim.source = .meter
+            sim.tapIsAllowed = seed % 3 != 0
+            sim.reportDelay = 0.01...0.5
+            sim.lateChance = 0.05
+            sim.collectInterval = 0.25
+            sim.bridgeDelay = { [unowned sim] in sim.chance(0...1) < 0.01 ? sim.chance(0.5...2) : sim.chance(0...0.02) }
+            for key in keys { sim.durations[key] = sim.chance(40...90) }
+            sim.recorder.setVolume(100, at: 0)
+
+            var seen = Set<UInt64>(), total = 0.0, last: LiveLevelBlock?, changes = 0
+            let started = sim.now
+            sim.onBlocks = { blocks in
+                for block in blocks {
+                    if !seen.insert(block.time << 1 | (block.isMixed ? 1 : 0)).inserted { twice += 1 }
+                    total += Double(block.frames) / block.sampleRate
+                    if let last, last.isMixed != block.isMixed { changes += 1 }
+                    last = block
+                }
+                // 換來源時最多重疊橋接的一塊，記錄器會再切掉
+                worstExtra = max(worstExtra, total - (sim.now - started) - Double(changes + 1) * 0.07)
+            }
+            var saved = [String: StreamLoudness](), current = keys[0], isPaused = false
+
+            func verify() {
+                guard let loudness = sim.recorder.loudness else { return }
+                saved[loudness.key] = loudness
+                let song = keys.firstIndex(of: loudness.key)!
+                for (index, byte) in loudness.levels.enumerated() where byte != 0 {
+                    checked += 1
+                    let position = (Double(index) + 0.5) * window, cycle = position.truncatingRemainder(dividingBy: 30)
+                    if cycle > silence.lowerBound + 1.3, cycle < silence.upperBound - 1.3 { silentStored += 1; continue }
+                    // 靜音的邊緣、鋸齒跳回去的附近，一個視窗會混到兩端
+                    guard cycle < silence.lowerBound - 1.3 || cycle > silence.upperBound + 1.3 else { continue }
+                    let db = storedDB(byte)
+                    if Int(((-10 - db) / 15).rounded()) != song { wrongSong += 1; continue }
+                    let expected = position.truncatingRemainder(dividingBy: 10)
+                    guard expected > 1.3, expected < 8.7 else { continue }
+                    if abs((db + 10 + 15 * Double(song) + 4) / 8 * 10 - expected) > 1.2 { misplaced += 1 }
+                }
+            }
+            func change(_ key: String) {
+                verify()
+                current = key
+                isPaused = false
+                sim.noise = 0
+                sim.isAudible = true
+                sim.polls = true
+                sim.recorder.endSong(at: sim.now)
+                if let loudness = sim.recorder.loudness { saved[loudness.key] = loudness }
+                sim.begin(key, saved: saved[key])
+                sim.after(sim.chance(0.2...2)) { sim.load(key, eventDelay: sim.chance(0.02...0.25)) }
+            }
+
+            change(current)
+            for _ in 0..<16 {
+                let from = sim.now
+                sim.run(sim.chance(1...6))
+                if !isPaused { played += sim.now - from }
+                switch Int(sim.chance(0...7.999)) {
+                case 0: change(keys[(keys.firstIndex(of: current)! + 1 + Int(sim.chance(0...2.999))) % 4])
+                case 1 where !isPaused:
+                    sim.seek(to: sim.chance(0...(sim.durations[current]! - 5)), applyAfter: sim.chance(0.02...0.25))
+                case 2:
+                    if isPaused { sim.resume(startAfter: sim.chance(0.02...0.25)) }
+                    else { sim.pause(stopAfter: sim.chance(0.02...0.25)) }
+                    // 暫停時別的 App 出聲
+                    sim.noise = isPaused ? 0 : Float(sim.frames)
+                    isPaused.toggle()
+                case 3: sim.hasTap.toggle()
+                case 4: sim.bridgeMeasures.toggle()
+                case 5: sim.tapIsAllowed.toggle()
+                // 換取樣率：裝置停一下再用新的格式送
+                case 6:
+                    sim.isStalled = true
+                    sim.run(sim.chance(0.05...0.6))
+                    sim.sampleRate = [44_100, 48_000, 96_000, 192_000].filter { $0 != sim.sampleRate }[Int(sim.chance(0...2.999))]
+                    sim.frames = [512, 1_024, 4_096][Int(sim.chance(0...2.999))]
+                    if sim.noise > 0 { sim.noise = Float(sim.frames) }
+                    sim.dropMix()
+                    sim.isStalled = false
+                default:
+                    sim.isStalled = true
+                    sim.run(sim.chance(0.3...3))
+                    sim.isStalled = false
+                }
+                if sim.position >= sim.durations[current]! - 0.5 { change(keys[(keys.firstIndex(of: current)! + 1) % 4]) }
+            }
+            verify()
+            heard += total
+            switches += changes
+        }
+        print("LEVELS 視窗 \(checked)，換來源 \(switches) 次，收到 \(Int(heard)) 秒，播放 \(Int(played)) 秒；歌不對 \(wrongSong)，位置不對 \(misplaced)，記了靜音 \(silentStored)，重複 \(twice)，多出 \(worstExtra)")
+        XCTAssertGreaterThan(checked, 20_000)
+        XCTAssertGreaterThan(switches, 300)
+        XCTAssertEqual(wrongSong, 0)
+        XCTAssertEqual(misplaced, 0)
+        XCTAssertEqual(silentStored, 0)
+        XCTAssertEqual(twice, 0, "同一塊不能收兩次")
+        XCTAssertLessThanOrEqual(worstExtra, 0, "收到的聲音不能比過的時間長")
+    }
+
+    /// 暫停時橋接的塊還塞在管線裡：之後才到的是別的 App 的聲音，接著播時不能算進來
+    func testSoundHeardWhilePausedIsNotTheSong() throws {
+        let recorder = StreamLoudnessRecorder()
+        recorder.setVolume(100, at: 0)
+        recorder.begin(.init(key: "a", trackID: "a", duration: 60, saved: nil), at: 100)
+        func add(from start: Double, to end: Double, db: Double) {
+            let blocks = stride(from: start + 0.05, through: end + 0.001, by: 0.05).map { time in
+                let (left, right) = block(db, frames: 2_400)
+                return LiveLevelBlock(time: UInt64(time * 1e9), left: left, right: right, frames: 2_400, sampleRate: 48_000, isMixed: true)
+            }
+            recorder.add(blocks, now: end)
+        }
+        // 塊晚半秒才到，暫停的時候手上一塊都沒有
+        add(from: 100, to: 100.5, db: -20)
+        for second in 1...5 {
+            add(from: 98.5 + Double(second) + (second == 1 ? 1 : 0), to: 99.5 + Double(second), db: -20)
+            recorder.report(position: Double(second), trackID: "a", at: 100 + Double(second))
+        }
+        recorder.pause(at: 105)
+        recorder.add([], now: 105.4)
+        add(from: 104.5, to: 105, db: -20)
+        add(from: 105, to: 115, db: 0)
+        recorder.resume(at: 115)
+        for second in 6...9 {
+            add(from: 109 + Double(second), to: 110 + Double(second), db: -20)
+            recorder.report(position: Double(second), trackID: "a", at: 110 + Double(second))
+        }
+        let levels = try XCTUnwrap(recorder.loudness).levels.filter { $0 != 0 }
+        XCTAssertGreaterThan(levels.count, 120)
+        for level in levels { XCTAssertEqual(storedDB(level), -20, accuracy: 0.4) }
+    }
+
+    /// 跳轉之前的聲音在新的時間軸確認之後才到，不能放到跳過去的地方
+    func testLateBlocksFromBeforeASeekAreDropped() throws {
+        let recorder = StreamLoudnessRecorder()
+        recorder.setVolume(100, at: 0)
+        recorder.begin(.init(key: "a", trackID: "a", duration: 60, saved: nil), at: 100)
+        for second in 1...4 { recorder.report(position: Double(second), trackID: "a", at: 100 + Double(second)) }
+        recorder.seeked()
+        for second in 5...6 { recorder.report(position: 35 + Double(second), trackID: "a", at: 100 + Double(second)) }
+        let (left, right) = block(-10, frames: 2_400)
+        recorder.add(stride(from: 103.05, to: 105, by: 0.05).map {
+            LiveLevelBlock(time: UInt64($0 * 1e9), left: left, right: right, frames: 2_400, sampleRate: 48_000, isMixed: true)
+        }, now: 106)
+        for second in 7...9 { recorder.report(position: 35 + Double(second), trackID: "a", at: 100 + Double(second)) }
+        XCTAssertEqual(recorder.loudness?.heardCount, 0)
     }
 }

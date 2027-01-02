@@ -166,6 +166,15 @@ private struct HelperError: LocalizedError {
     let errorDescription: String?
 }
 
+extension Pipe {
+    /// 寫指令給輔助程序用。它已經結束時，寫入只會失敗；一般的管線會送 SIGPIPE，把整個 App 一起帶走
+    static func toHelper() -> Pipe {
+        let pipe = Pipe()
+        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        return pipe
+    }
+}
+
 /// App 這一端的播放介面。方法會阻塞到輔助程序回應，請勿在主執行緒呼叫 play 與 stop。
 /// 回呼一律在主執行緒執行
 final class BitPerfectClient {
@@ -339,7 +348,7 @@ final class BitPerfectClient {
         let helper = Process()
         helper.executableURL = executable
         helper.arguments = [BitPerfectHelper.launchFlag]
-        let commandPipe = Pipe()
+        let commandPipe = Pipe.toHelper()
         let eventPipe = Pipe()
         helper.standardInput = commandPipe
         helper.standardOutput = eventPipe

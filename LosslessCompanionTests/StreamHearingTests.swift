@@ -17,7 +17,8 @@ private final class FakeTap: MusicTap {
     let musicPID: pid_t = 1
     let gaps = 0
     let hasSound: Bool
-    private(set) var isStopped = false
+    private let stopped = Mutex(false)
+    var isStopped: Bool { stopped.withLock { $0 } }
 
     init(uid: String, rate: Double, hasSound: Bool) {
         self.uid = uid
@@ -25,7 +26,7 @@ private final class FakeTap: MusicTap {
         self.hasSound = hasSound
     }
 
-    func stop() { isStopped = true }
+    func stop() { stopped.withLock { $0 = true } }
 }
 
 /// 假的 Music 與裝置。時間每問一次就過半秒，不必真的等
@@ -92,12 +93,12 @@ final class StreamHearingTests: XCTestCase {
     func testSilenceIsNoticedWithoutVerifyingSamples() {
         fake.isAllowed = false
         monitor.start(deviceUID: "DAC", verifies: false)
-        wait("要發現收不到聲音") { self.heard == [.silent] }
+        wait("要發現收不到聲音") { self.heard == [.quiet, .silent] }
 
         // 在系統設定允許之後回到 App
         fake.isAllowed = true
         monitor.retryIfSilent()
-        wait("允許之後要恢復") { self.heard == [.silent, .heard] }
+        wait("允許之後要恢復") { self.heard == [.quiet, .silent, .heard] }
         XCTAssertEqual(fake.listening, ["DAC"])
     }
 
@@ -106,16 +107,16 @@ final class StreamHearingTests: XCTestCase {
         monitor.start(deviceUID: "DAC", verifies: true)
         monitor.beginTrack(id: "A")
         monitor.setFormat(StreamFormat(sampleRate: 96_000, bitDepth: 24), reference: .none, makeSource: nil)
-        wait("要發現收不到聲音") { self.heard == [.silent] }
+        wait("要發現收不到聲音") { self.heard == [.quiet, .silent] }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-        XCTAssertEqual(heard, [.silent], "不能來回跳")
+        XCTAssertEqual(heard, [.quiet, .silent], "不能來回跳")
     }
 
     /// 開始播下一首時也會再試一次
     func testTheNextSongTriesAgain() {
         fake.isAllowed = false
         monitor.start(deviceUID: "DAC", verifies: false)
-        wait("要發現收不到聲音") { self.heard == [.silent] }
+        wait("要發現收不到聲音") { self.heard == [.quiet, .silent] }
         fake.isAllowed = true
         monitor.start(deviceUID: "DAC", verifies: false)
         wait("允許之後要恢復") { self.heard.last == .heard }
@@ -146,9 +147,9 @@ final class StreamHearingTests: XCTestCase {
     func testATapThatNeverStartsIsSilence() {
         fake.failures = .max
         monitor.start(deviceUID: "DAC", verifies: false)
-        wait("要發現收不到聲音") { self.heard == [.silent] }
+        wait("要發現收不到聲音") { self.heard == [.quiet, .silent] }
         fake.failures = 0
-        wait("建得起來就恢復") { self.heard == [.silent, .heard] }
+        wait("建得起來就恢復") { self.heard == [.quiet, .silent, .heard] }
     }
 
     /// 沒有 tap 時波形也要收得到橋接量的電平
@@ -168,7 +169,7 @@ final class StreamHearingTests: XCTestCase {
         defer { LiveLevelMeter.accumulator.reset() }
         fake.isAllowed = false
         monitor.start(deviceUID: "DAC", verifies: false)
-        wait("要發現收不到聲音") { self.heard == [.silent] }
+        wait("要發現收不到聲音") { self.heard == [.quiet, .silent] }
         LiveLevelMeter.accumulator.record(left: 1, right: 1, frames: 2_205, sampleRate: 44_100, isMixed: true)
         let count = fake.taps.count
         monitor.start(deviceUID: "DAC", verifies: false)
@@ -216,12 +217,27 @@ final class StreamHearingTests: XCTestCase {
     func testAQuietStartIsNotAProblem() {
         var watch = HearingWatch()
         let start = Date(timeIntervalSince1970: 0)
-        for second in 0..<5 { watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(Double(second))) }
-        XCTAssertEqual(watch.state, .unknown)
-        watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(5))
-        XCTAssertEqual(watch.state, .silent)
-        watch.update(hasSound: true, isOutputRunning: true, at: start.addingTimeInterval(6))
+        for second in 0..<20 {
+            watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(Double(second)))
+            XCTAssertEqual(watch.state, second < 5 ? .unknown : .quiet)
+            XCTAssertNil(StreamSilence.reason(hearing: watch.state, music: MusicProcessing()), "只憑開頭十幾秒的靜音，不能說收不到")
+        }
+        watch.update(hasSound: true, isOutputRunning: true, at: start.addingTimeInterval(20))
         XCTAssertEqual(watch.state, .heard)
+    }
+
+    func testSilenceThatGoesOnIsReported() {
+        var watch = HearingWatch()
+        let start = Date(timeIntervalSince1970: 0)
+        for second in 0...20 { watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(Double(second))) }
+        XCTAssertEqual(watch.state, .silent)
+        XCTAssertEqual(StreamSilence.reason(hearing: watch.state, music: MusicProcessing()), .permission)
+    }
+
+    /// 音量是 0 有 Music 的回報為證，不必再等
+    func testAKnownReasonIsShownAtOnce() {
+        XCTAssertEqual(StreamSilence.reason(hearing: .quiet, music: MusicProcessing(volume: 0)), .muted)
+        XCTAssertEqual(StreamSilence.reason(hearing: .quiet, music: MusicProcessing(isAirPlay: true)), .airPlay)
     }
 
     func testWaitingForMusicToStartIsNotSilence() {
@@ -231,7 +247,7 @@ final class StreamHearingTests: XCTestCase {
         for second in 4...8 { watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(Double(second))) }
         XCTAssertEqual(watch.state, .unknown, "輸出跑起來才開始算")
         watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(9))
-        XCTAssertEqual(watch.state, .silent)
+        XCTAssertEqual(watch.state, .quiet)
     }
 
     /// 之前聽得到，新的一首開頭靜音十幾秒，不能叫人去改權限
@@ -240,9 +256,9 @@ final class StreamHearingTests: XCTestCase {
         let start = Date(timeIntervalSince1970: 0)
         watch.update(hasSound: true, isOutputRunning: true, at: start)
         watch.restart()
-        for second in 1...20 { watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(Double(second))) }
+        for second in 1...60 { watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(Double(second))) }
         XCTAssertEqual(watch.state, .heard)
-        watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(21))
+        watch.update(hasSound: false, isOutputRunning: true, at: start.addingTimeInterval(61))
         XCTAssertEqual(watch.state, .silent)
     }
 
@@ -373,6 +389,21 @@ final class StreamHearingTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.05)
         LiveLevelMeter.recordFromBridge(left: 512, right: 512, frames: 512, sampleRate: 44_100, time: LiveLevelAccumulator.now())
         XCTAssertEqual(level(), 1, accuracy: 0.0001)
+    }
+
+    /// 管線塞住一秒以上：tap 停下之前量的塊晚到，裡面的聲音 tap 已經記過了
+    func testALateBridgeBlockIsNotCountedAgain() {
+        defer {
+            LiveLevelMeter.recordFromTap(left: 0, right: 0, frames: 0, sampleRate: 0, time: 0)
+            LiveLevelMeter.accumulator.reset()
+        }
+        LiveLevelMeter.accumulator.reset()
+        let time = LiveLevelAccumulator.now() - 2_000_000_000
+        LiveLevelMeter.recordFromTap(left: 1, right: 1, frames: 512, sampleRate: 44_100, time: time)
+        LiveLevelMeter.recordFromBridge(left: 1, right: 1, frames: 2_205, sampleRate: 44_100, time: time - 5_000_000)
+        XCTAssertEqual(LiveLevelMeter.accumulator.blocks(after: 0).count, 1)
+        LiveLevelMeter.recordFromBridge(left: 1, right: 1, frames: 2_205, sampleRate: 44_100, time: time + 1_100_000_000)
+        XCTAssertEqual(LiveLevelMeter.accumulator.blocks(after: 0).count, 2)
     }
 
     // MARK: - 畫面

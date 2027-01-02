@@ -190,6 +190,8 @@ final class StreamLoudnessRecorder {
     private static let quiet = 0.25
     static let pendingLimit = 8.0
     private static let volumeRest = 0.5
+    /// 橋接相鄰兩塊的時間最多差這麼多：計時器每 50 毫秒取一次，裝置的緩衝可能比它長
+    private static let blockGap = 0.1
     static let alignWindows = 40
     private static let minAlign = 10
 
@@ -227,10 +229,14 @@ final class StreamLoudnessRecorder {
     private var beganAt = 0.0
     private var pending = [Piece]()
     /// 最後收到的一塊。換來源時兩邊會重疊一點
-    private var newest: (end: Double, isMixed: Bool, isSilent: Bool)?
+    private var newest: (end: Double, rate: Double, isMixed: Bool, isSilent: Bool)?
+    /// 橋接的最後一塊，要等下一塊接上才知道它完不完整
+    private var held: Piece?
+    /// 比這更早的聲音不在現在的時間軸上。管線塞住時，舊的塊可能在時間軸確認之後才到
+    private var usableFrom = (tap: 0.0, bridge: 0.0)
     private var line: Line?
     private var candidate: (time: Double, offset: Double)?
-    private var boundary: (time: Double, position: Double, guardTime: Double)?
+    private var boundary: (time: Double, position: Double, guardTime: Double, isPause: Bool)?
     private(set) var isPausing = false
     private var pausedAt = 0.0
     /// 已經寫入的最後一段有聲音訊結束在哪
@@ -253,7 +259,7 @@ final class StreamLoudnessRecorder {
         self.song = song
         loudness = song.map { $0.saved ?? StreamLoudness(key: $0.key, duration: $0.duration) }
         beganAt = time
-        boundary = (time, 0, Self.startGuard)
+        boundary = (time, 0, Self.startGuard, false)
         isPausing = false
         heardUntil = 0
         recent = []
@@ -267,18 +273,21 @@ final class StreamLoudnessRecorder {
             for block in blocks where block.frames > 0 && block.sampleRate > 0 {
                 let end = Double(block.time) / 1e9
                 var start = end - Double(block.frames) / block.sampleRate
-                guard start >= beganAt, start >= restUntil else { continue }
+                guard start >= beganAt, start >= restUntil, start >= (block.isMixed ? usableFrom.bridge : usableFrom.tap) else { continue }
                 // tap 和橋接交接時，同一段聲音不能算兩次
                 if let newest, newest.isMixed != block.isMixed { start = max(start, newest.end) }
                 let power = Double(block.left + block.right) / 2 / Double(block.frames)
                 guard power.isFinite, start < end else { continue }
                 let isSilent = power == 0
-                // 橋接一塊 50 毫秒：聲音斷掉和接上的那一塊有一段是靜音，平均起來太小聲，當成沒聽過
-                let isEdge = block.isMixed && newest?.isMixed == true && newest?.isSilent != isSilent
-                if isEdge, isSilent, pending.last?.isMixed == true { pending.removeLast() }
-                newest = (end, block.isMixed, isSilent)
-                if isEdge, !isSilent { continue }
-                pending.append(Piece(start: start, end: end, power: power, epoch: epoch, isMixed: block.isMixed))
+                let piece = Piece(start: start, end: end, power: power, epoch: epoch, isMixed: block.isMixed)
+                // 橋接一塊 50 毫秒：聲音斷掉和接上的那一塊有一段是靜音，平均起來太小聲。前後都接著同一種的才算
+                let continues = newest.map {
+                    $0.isMixed && $0.isSilent == isSilent && $0.rate == block.sampleRate && start - $0.end < Self.blockGap
+                } ?? false
+                if continues, let held { pending.append(held) }
+                held = block.isMixed && continues ? piece : nil
+                if !block.isMixed { pending.append(piece) }
+                newest = (end, block.sampleRate, block.isMixed, isSilent)
             }
         }
         if let newest = pending.last?.end, let keep = pending.firstIndex(where: { $0.end > newest - Self.pendingLimit }), keep > 0 {
@@ -320,11 +329,15 @@ final class StreamLoudnessRecorder {
             finishWindow()
             line = Line(offsets: [first.offset, offset], anchor: anchor)
             var from = first.time + Self.jumpGuard
+            usableFrom.bridge = from
             if let boundary {
                 let reach = boundary.position - anchor
                 if reach >= boundary.time - Self.tolerance { from = min(from, max(boundary.time, reach + boundary.guardTime)) }
+                // 從暫停接回來的那一段，橋接聽到的可能是別的 App
+                if !boundary.isPause { usableFrom.bridge = from }
             }
-            pending.removeAll { $0.start < from }
+            usableFrom.tap = from
+            pending.removeAll { $0.start < ($0.isMixed ? usableFrom.bridge : usableFrom.tap) }
             boundary = nil
             candidate = nil
         }
@@ -389,7 +402,7 @@ final class StreamLoudnessRecorder {
     private func foreign(at time: Double) {
         endSong(at: time)
         // 請它播下一首之後 Music 還在回報上一首，新歌最早從現在開始
-        if let waiting = boundary { boundary = (max(waiting.time, time), waiting.position, waiting.guardTime) }
+        if let waiting = boundary { boundary = (max(waiting.time, time), waiting.position, waiting.guardTime, waiting.isPause) }
     }
 
     // MARK: Timeline
@@ -405,7 +418,7 @@ final class StreamLoudnessRecorder {
     private func checkPause(now: Double) {
         var last = max(pausedAt - 0.3, heardUntil)
         // 橋接還聽得到別的 App，暫停之後的聲音不一定是 Music 的，一律不算
-        let isMixed = pending.last?.isMixed == true
+        let isMixed = newest?.isMixed == true
         var hasHole = isMixed
         for piece in pending where !isMixed && piece.end > pausedAt - 0.3 && piece.power > 0 {
             if piece.start - last >= Self.quiet {
@@ -417,7 +430,7 @@ final class StreamLoudnessRecorder {
         guard hasHole || now - last >= Self.quiet else { return }
         if let line, candidate == nil {
             commit(until: last)
-            boundary = isMixed ? nil : (last, line.anchor + last, 0)
+            boundary = isMixed ? nil : (last, line.anchor + last, 0, true)
         }
         else {
             boundary = nil

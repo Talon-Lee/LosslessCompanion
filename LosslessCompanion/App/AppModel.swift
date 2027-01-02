@@ -1130,7 +1130,7 @@ final class AppModel: ObservableObject {
         let reason = StreamSilence.reason(hearing: hearing, music: streamPath.music, isBridging: isBridging)
         if reason != streamSilence { streamSilence = reason }
         // 輔助程序量幾秒就停，watchStream 每兩秒會再走到這裡
-        if isBridging, hearing == .silent, settings.showsLevels { streamBridge.measureLevels() }
+        if isBridging, hearing.isSilent, settings.showsLevels { streamBridge.measureLevels() }
     }
 
     var streamRows: [StreamCheckRow] {

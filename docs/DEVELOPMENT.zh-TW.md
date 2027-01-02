@@ -139,6 +139,16 @@ xcodebuild -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -confi
 
 目前是 ad-hoc 簽章，每次重新建置後 macOS 可能再次詢問權限。
 
+### 隨機測試
+
+`PlaybackStressTests` 用假的 Music、假的引擎和虛擬時間隨機操作播放器，檢查秒數、佇列和有沒有卡住；Music 的通知會漏掉、重複、沒帶歌曲或晚到。種子固定，每次結果相同，失敗時會印出操作順序。只跑某一組，或多跑幾組：
+
+```bash
+TEST_RUNNER_LC_STRESS_SEED=42 xcodebuild test -scheme LosslessCompanion -destination 'platform=macOS' -derivedDataPath /tmp/lc-dd-test -only-testing:LosslessCompanionTests/PlaybackStressTests
+```
+
+`TEST_RUNNER_LC_STRESS_COUNT` 是組數，預設 100。`StreamLoudnessTests` 另有兩個隨機測試，檢查串流波形不會把聲音放錯位置、不會記到別的 App 的聲音。
+
 ## 驗證狀態
 
 單元測試超過 900 項，播放流程全部使用假的傳輸層；佇列變動另外逐樣本比對引擎輸出。以下是在真實的 Apple Music 與 XMOS DAC 上實測的結果。

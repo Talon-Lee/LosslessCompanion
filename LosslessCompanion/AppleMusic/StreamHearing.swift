@@ -11,18 +11,23 @@ import Foundation
 enum StreamHearing: Equatable {
     case unknown
     case heard
+    /// 剛開始幾秒都是靜音，可能只是歌曲開頭安靜，還不能下結論
+    case quiet
     /// Music 在這台 Mac 上出聲，收到的卻一直是靜音
     case silent
     /// 播放中，但是 Music 沒有用這台 Mac 的輸出
     case noOutput
+
+    var isSilent: Bool { self == .quiet || self == .silent }
 }
 
 /// 從每次檢查的結果判斷，時間由呼叫端提供
 struct HearingWatch {
-    /// 歌曲開頭本來就可能安靜幾秒
     static let timeout: TimeInterval = 5
+    /// 歌曲開頭本來就可能安靜好幾秒，只憑靜音要等這麼久才說收不到
+    static let silentTimeout: TimeInterval = 20
     /// 之前聽得到，就不是權限的問題，多半是歌曲本身有一段靜音
-    static let quietTimeout: TimeInterval = 20
+    static let quietTimeout: TimeInterval = 60
 
     private(set) var state = StreamHearing.unknown
     private var waiting: (for: StreamHearing, since: Date)?
@@ -40,8 +45,13 @@ struct HearingWatch {
             waiting = (next, date)
             return
         }
-        let limit = next == .silent && state == .heard ? Self.quietTimeout : Self.timeout
-        if date.timeIntervalSince(waiting.since) >= limit { state = next }
+        let waited = date.timeIntervalSince(waiting.since)
+        guard next == .silent else {
+            if waited >= Self.timeout { state = next }
+            return
+        }
+        if waited >= (state == .heard ? Self.quietTimeout : Self.silentTimeout) { state = .silent }
+        else if waited >= Self.timeout, state == .unknown || state == .noOutput { state = .quiet }
     }
 
     /// 換了 tap，重新計時；結論留著，等新的聽到了才改
@@ -66,10 +76,10 @@ enum StreamSilence: Equatable {
     static func reason(hearing: StreamHearing, music: MusicProcessing?, isBridging: Bool = false) -> StreamSilence? {
         switch hearing {
         case .unknown, .heard: return nil
-        case .silent:
+        case .quiet, .silent:
             if let music, music.isMuted || music.volume == 0 { return .muted }
             if music?.isAirPlay == true { return .airPlay }
-            return isBridging ? nil : .permission
+            return isBridging || hearing == .quiet ? nil : .permission
         // 不是 AirPlay 就是 Music 還在載入或卡住，那有別的提示
         case .noOutput: return music?.isAirPlay == true ? .airPlay : nil
         }
@@ -85,7 +95,7 @@ enum StreamSilence: Equatable {
 
     var advice: String {
         switch self {
-        case .permission: return String(localized: "請在「僅限系統錄音」打開 LosslessCompanion。已經打開的話，先移除再加回來。")
+        case .permission: return String(localized: "可能沒有錄音權限。請在「僅限系統錄音」打開 LosslessCompanion，已經打開的話先移除再加回來。")
         case .muted: return String(localized: "在 Apple Music 裡調高音量，VU 錶就會動。")
         case .airPlay: return String(localized: "這台 Mac 量不到 AirPlay 的音量。改用這台 Mac 的輸出，VU 錶就會動。")
         }

@@ -41,13 +41,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Moves the VU meter with Apple Music's sound and checks that its output is unchanged. The sound is only measured, never saved."
+            "value": "Moves the VU meter with Apple Music's sound, draws the song's waveform and checks that its output is unchanged. The sound is only measured, never saved."
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "讓 VU 錶跟著 Apple Music 的聲音動，也用來檢查輸出有沒有被改動。只計算，不儲存音訊。"
+            "value": "讓 VU 錶跟著 Apple Music 的聲音動、畫出歌曲的波形，也用來檢查輸出有沒有被改動。只計算，不儲存音訊。"
           }
         }
       }

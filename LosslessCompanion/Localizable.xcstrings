@@ -7273,12 +7273,12 @@
         }
       }
     },
-    "請在「僅限系統錄音」打開 LosslessCompanion。已經打開的話，先移除再加回來。": {
+    "可能沒有錄音權限。請在「僅限系統錄音」打開 LosslessCompanion，已經打開的話先移除再加回來。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Turn on LosslessCompanion in “System Audio Recording Only”. If it’s on, re-add it."
+            "value": "Recording permission may be missing. Turn on LosslessCompanion in “System Audio Recording Only”. If it’s on, re-add it."
           }
         }
       }
@@ -7499,6 +7499,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reopen LosslessCompanion, then play a song."
+          }
+        }
+      }
+    },
+    "系統完整保護（SIP）關閉時，VU 錶也不會動。要打開它，進入 macOS 復原，從「工具程式」打開「終端機」，執行「csrutil enable」，再重新啟動。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The VU meter also stays still when System Integrity Protection (SIP) is off. To turn it on, start up in macOS Recovery, open Terminal from the Utilities menu, run “csrutil enable”, and restart."
           }
         }
       }

@@ -258,7 +258,7 @@ final class StreamSampleMonitor {
             }
             expectedUID = deviceUID
             // Music 重開後是新的程序，舊的 tap 收不到東西。一直聽不到的也重來，可能剛剛才允許錄音
-            if targetUID != tappedUID || tap?.musicPID != host.musicPID() || watch.state == .silent { stopTap() }
+            if targetUID != tappedUID || tap?.musicPID != host.musicPID() || watch.state.isSilent { stopTap() }
             if tap == nil { startTap() }
             startTimer()
         }
@@ -267,7 +267,7 @@ final class StreamSampleMonitor {
     /// 從系統設定回來時呼叫：剛允許錄音的話，要重建 tap 才收得到
     func retryIfSilent() {
         queue.async { [self] in
-            guard timer != nil, watch.state == .silent else { return }
+            guard timer != nil, watch.state.isSilent else { return }
             stopTap()
             startTap()
         }

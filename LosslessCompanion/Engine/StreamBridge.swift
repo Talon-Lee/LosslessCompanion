@@ -844,7 +844,7 @@ final class StreamBridgeClient {
         let helper = Process()
         helper.executableURL = executable
         helper.arguments = [StreamBridgeHelper.launchFlag]
-        let commandPipe = Pipe()
+        let commandPipe = Pipe.toHelper()
         let eventPipe = Pipe()
         helper.standardInput = commandPipe
         helper.standardOutput = eventPipe

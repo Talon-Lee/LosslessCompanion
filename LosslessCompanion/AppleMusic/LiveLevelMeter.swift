@@ -153,16 +153,16 @@ enum LiveLevelMeter {
     private static let bridgeWait: UInt64 = 1_000_000_000
 
     /// tap 的 IO 回呼
-    static func recordFromTap(left: Float, right: Float, frames: Int, sampleRate: Double) {
-        let now = LiveLevelAccumulator.now()
-        tapTime.store(now, ordering: .relaxed)
-        accumulator.record(left: left, right: right, frames: frames, sampleRate: sampleRate, time: now)
+    static func recordFromTap(left: Float, right: Float, frames: Int, sampleRate: Double, time: UInt64 = LiveLevelAccumulator.now()) {
+        tapTime.store(time, ordering: .relaxed)
+        accumulator.record(left: left, right: right, frames: frames, sampleRate: sampleRate, time: time)
     }
 
-    /// 橋接的輔助程序送來的，time 是它量完的時間（uptime 各個程序共用）。同一段聲音只能記一次：tap 一秒內記過就用 tap 的
+    /// 橋接的輔助程序送來的，time 是它量完的時間（uptime 各個程序共用）。同一段聲音只能記一次：tap 一秒內記過就用 tap 的。
+    /// 比的是量到的時間，不是送到的時間：管線塞住時，tap 停下之前量的塊可能一秒後才送到
     static func recordFromBridge(left: Float, right: Float, frames: Int, sampleRate: Double, time: UInt64) {
         let tap = tapTime.load(ordering: .relaxed)
-        guard frames > 0, tap == 0 || LiveLevelAccumulator.now() &- tap > bridgeWait else { return }
+        guard frames > 0, tap == 0 || time > tap &+ bridgeWait else { return }
         accumulator.record(left: left, right: right, frames: frames, sampleRate: sampleRate, time: time, isMixed: true)
     }
 

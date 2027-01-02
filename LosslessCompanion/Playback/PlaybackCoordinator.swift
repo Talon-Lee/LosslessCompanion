@@ -105,6 +105,22 @@ final class PlaybackCoordinator: ObservableObject {
     private var listenedTime: TimeInterval = 0
     private var lastPosition: TimeInterval?
     private var hasCountedPlay = false
+    /// 請 Music 重播它手上的同一首：真的從頭開始之前，回報的還是上一輪的位置
+    private var isReplaying = false
+    /// Music 最後一次說的是這首暫停了。剛操作過的那兩秒分不出是誰按的，通知會略過，要看位置有沒有停住
+    private var isReportedPaused = false
+    /// Music 的位置從什麼時候開始停著不動
+    private var stalledAt: (position: TimeInterval, since: Date)?
+    /// 換歌時舊的那首原本會在什麼時候播完。Music 換得慢時它可能先播完，接上一首自動播放的
+    private var outgoingEnd: Date?
+    /// 已經在等 Music 換到請它播的歌（記的是 generation）
+    private var foreignCheckToken: Int?
+    /// 已經請引擎播新的一段，它還沒開始（記的是 generation）。這時的播完與中斷是上一段的
+    private var loadingRun: Int?
+    /// 暫停時 Music 還沒開始播（歌在載入，或剛按了繼續），沒有東西可以停。它在這之前開始播的話要再停一次
+    private var pausesStartUntil = Date.distantPast
+    /// 每按一次暫停或繼續就加一
+    private var pauseRequest = 0
     /// 換取樣率時橋接暫停了 Music：這段時間它的暫停與播放通知都是我們自己造成的
     private var isHoldingMusic = false
     private var holdWasOurs = false
@@ -158,6 +174,9 @@ final class PlaybackCoordinator: ObservableObject {
     private static let musicStartGrace: TimeInterval = 10
     /// Music 冷啟動時會恢復上次的停止狀態，蓋掉剛收到的播放指令，要隔一段時間檢查並重送
     private static let startCheckDelay: TimeInterval = 4
+    /// 按了暫停之後，這段時間內才開始播的都算是之前請它播的。更晚就照 Music 的狀態顯示
+    private static let lateStartTime: TimeInterval = 15
+    private static let maxPauseChecks = 5
     private static let maxPlayAttempts = 4
     /// 連續這麼多首都無法串流就停下來，不要把整個歌單快速跑完
     private static let maxStreamFailures = 3
@@ -325,7 +344,15 @@ final class PlaybackCoordinator: ObservableObject {
         clock.elapsed = target
         // Music 沒有歌可以跳，按播放時才從這裡開始
         if isHalted { return }
+        // 正要接回原本的位置時又拖到別處：改成接到新的位置，否則 Music 一開始播就會跳回舊的。
+        // 歌還在載入時也一樣要等它開始，現在跳的會是上一首
+        if item.route == .appleMusic, resumePosition != nil || !isMusicLoaded {
+            let isWaiting = resumePosition != nil || isReplaying || reportedTrackID.map(isOutgoing) == true
+            resumePosition = target
+            if isWaiting { return }
+        }
         cancelTimers()
+        isReplaying = false
         switch item.route {
         case .local:
             guard let format = sourceFormat else { return }
@@ -408,7 +435,7 @@ final class PlaybackCoordinator: ObservableObject {
         if musicActive {
             ending = isMusicReportedPlaying ? .waiting : .settled
             endingUntil = now().addingTimeInterval(Self.endingTime)
-            pausesLateStart = !musicConfirmed && !isHalted && status != .paused
+            pausesLateStart = (!musicConfirmed || clock.isWaitingToResume) && !isHalted && status != .paused
         }
         if engineActive {
             engineActive = false
@@ -456,6 +483,11 @@ final class PlaybackCoordinator: ObservableObject {
         skipsAutoplay = false
         isRestartingMusic = false
         resumePosition = position
+        // 還沒換過去又換一次時，Music 播的仍是更早的那首
+        if !musicActive { outgoingEnd = nil }
+        else if musicConfirmed {
+            outgoingEnd = status == .playing && clock.duration > 0 ? now().addingTimeInterval(clock.duration - clock.current) : nil
+        }
         let token = generation
         select(index)
         outputPath = nil
@@ -513,12 +545,14 @@ final class PlaybackCoordinator: ObservableObject {
         stream.setPositionPolling(false)
         engineTracks = run
         enginePosition = 0
+        loadingRun = token
 
         stream.pauseIfPlaying { [weak self] in
             guard let self, self.generation == token, !self.engineTracks.isEmpty else { return }
             self.engineActive = true
             // 等 Music 放手的這段時間，佇列可能已經改變
             self.local.play(tracks: self.engineTracks.compactMap { $0.flatMap { self.queue[$0].local } }, deviceUID: uid) { [weak self] error in
+                if self?.loadingRun == token { self?.loadingRun = nil }
                 guard let self, self.generation == token else { return }
                 if let error {
                     self.engineActive = false
@@ -541,6 +575,11 @@ final class PlaybackCoordinator: ObservableObject {
         if musicConfirmed { outgoingTrackIDs = [] }
         outgoingTrackIDs.formUnion([reportedTrackID, requestedTrackID].compactMap { $0 })
         outgoingTrackIDs.remove(reference.trackID)
+        // 停止過的 Music 手上沒有歌，也就沒有上一輪
+        isReplaying = reportedTrackID == reference.trackID && !stream.isStopped && resumePosition == nil
+        isReportedPaused = false
+        stalledAt = nil
+        pausesStartUntil = .distantPast
         requestedTrackID = reference.trackID
         musicConfirmed = false
         streamStartedAt = now()
@@ -686,6 +725,8 @@ final class PlaybackCoordinator: ObservableObject {
                 armStopCheck()
             }
         }
+        let isStarting = isMusicStarting
+        pauseRequest &+= 1
         status = paused ? .paused : .playing
         isPausedHere = paused
         cancelTimers()
@@ -696,16 +737,37 @@ final class PlaybackCoordinator: ObservableObject {
                 local.setPaused(true)
             }
             else {
-                stream.pauseIfPlaying { [weak self] in self?.local.setPaused(false) }
+                stream.pauseIfPlaying { [weak self] in
+                    // 等 Music 停下來的這段時間可能又按了暫停
+                    guard let self, self.status == .playing else { return }
+                    self.local.setPaused(false)
+                }
             }
         case .appleMusic:
+            pausesStartUntil = paused && isStarting ? now().addingTimeInterval(Self.lateStartTime) : .distantPast
             if paused {
                 stream.pauseIfPlaying {}
+                armPauseCheck()
             }
             else {
+                isReportedPaused = false
                 stream.resume()
             }
         }
+    }
+
+    /// 連按暫停、繼續、暫停時，Music 可能在略過通知的那段時間才接回去。過了之後它還說在播，就再停一次
+    private func armPauseCheck(tries: Int = maxPauseChecks) {
+        let token = generation, request = pauseRequest
+        schedule(Self.musicSettleTime, DispatchWorkItem { [weak self] in
+            guard let self, self.generation == token, self.pauseRequest == request, self.musicActive, self.status == .paused,
+                  self.isMusicReportedPlaying, self.reportedTrackID == self.currentItem?.stream?.trackID else { return }
+            if !self.isHoldingMusic {
+                self.ignoreMusicUntil = self.now().addingTimeInterval(Self.musicSettleTime)
+                self.stream.pauseIfPlaying {}
+            }
+            if tries > 1 { self.armPauseCheck(tries: tries - 1) }
+        })
     }
 
     private func advance() {
@@ -799,12 +861,22 @@ final class PlaybackCoordinator: ObservableObject {
     private func handleStreamFailure(_ error: Error) {
         streamFailures += 1
         let isPermanent = (error as? MusicScriptError) == .notAuthorized
+        // Music 明確說不行（0 是我們自己等不到而放棄）。逾時的不算，它等一下可能就開始了
+        var isRefused = false
+        if case .failed(let code, _)? = error as? MusicScriptError { isRefused = code != 0 && code != errAETimeout }
         let index = currentIndex ?? 0
         let next = currentIndex.flatMap(nextInAlbum) ?? index + 1
         guard !isPermanent, streamFailures < Self.maxStreamFailures, currentIndex != nil, next != index, next < queue.count else {
             halt(message: error.localizedDescription)
-            // 指令逾時的歌可能晚一點才開始播，那時要接上
-            ignoreMusicUntil = now()
+            if isRefused {
+                // Music 沒有換歌，原本的還在播，畫面卻已經停在這一首。停下來時它會先回報一次播放，不是使用者按的
+                ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
+                stream.pauseIfPlaying {}
+            }
+            else {
+                // 指令逾時的歌可能晚一點才開始播，那時要接上
+                ignoreMusicUntil = now()
+            }
             return
         }
         musicActive = false
@@ -833,7 +905,9 @@ final class PlaybackCoordinator: ObservableObject {
             if self.status == .preparing { self.status = .playing }
         }
         local.onPosition = { [weak self] index, frame in
-            guard let self, index == self.enginePosition, let queueIndex = self.queueIndex(ofEngine: index), queueIndex == self.currentIndex,
+            // 準備中收到的是上一段播放還沒送完的位置，這首要等 onTrackStarted 才開始
+            guard let self, self.status != .preparing, index == self.enginePosition,
+                  let queueIndex = self.queueIndex(ofEngine: index), queueIndex == self.currentIndex,
                   let format = self.sourceFormat else { return }
             self.clock.report(Double(frame) / format.sampleRate)
             if let item = self.currentItem { self.notePosition(self.clock.elapsed, of: item) }
@@ -844,14 +918,14 @@ final class PlaybackCoordinator: ObservableObject {
                                                       passed: result.passed, matchedFile: result.matchedFile)
         }
         local.onFinished = { [weak self] lastIndex in
-            guard let self, self.engineActive, !self.engineTracks.isEmpty else { return }
+            guard let self, self.engineActive, self.loadingRun == nil, !self.engineTracks.isEmpty else { return }
             self.engineActive = false
             // 以引擎回報的為準：剛結束時才加入的歌它沒有收到，要從這裡接下去
             self.currentIndex = self.queueIndex(ofEngine: min(lastIndex, self.engineTracks.count - 1)) ?? self.currentIndex
             self.advance()
         }
         local.onInterrupted = { [weak self] reason in
-            guard let self, self.engineActive else { return }
+            guard let self, self.engineActive, self.loadingRun == nil else { return }
             self.engineActive = false
             self.handleLocalFailure(reason, deniedAccess: reason == BitPerfectError.noFolderAccess.errorDescription)
         }
@@ -862,9 +936,22 @@ final class PlaybackCoordinator: ObservableObject {
     private func handleStream(_ event: StreamEvent) {
         onStreamReport?(nil, event.trackID)
         noteReported(event.trackID)
+        if event.isPlaying { isReportedPaused = false }
+        else if case .paused(let trackID?) = event, trackID == requestedTrackID { isReportedPaused = true }
         if handleEnding(event) || handleAutoplayWatch(event) { return }
+        if event.isPlaying, musicActive, event.trackID == nil || event.trackID == currentItem?.stream?.trackID {
+            if status == .paused, now() < pausesStartUntil {
+                // 沒說是哪一首、或正在重播同一首時，這可能還是上一首（上一輪）的
+                if musicConfirmed || (event.trackID != nil && !isReplaying) { pausesStartUntil = .distantPast }
+                // Music 停下來時會先回報一次播放
+                ignoreMusicUntil = now().addingTimeInterval(Self.musicSettleTime)
+                return stream.pauseIfPlaying {}
+            }
+        }
         guard now() >= ignoreMusicUntil, !isHoldingMusic else {
             if isFollowingMusic || (status == .idle && event.isPlaying) { armFollowCheck(after: event) }
+            // 剛按過暫停或拖曳時歌正好停了：現在分不出來，過一下再問，否則會一直停在播放中
+            else if case .stopped = event, musicActive, status == .playing, isMusicStarted { armStopCheck() }
             return
         }
 
@@ -970,6 +1057,7 @@ final class PlaybackCoordinator: ObservableObject {
         guard let track else {
             // Music 沒說自己停止，讀不到可能只是在忙
             if canRetry, !stream.isStopped { armStopCheck(canRetry: false) }
+            else if isNearEnd(of: item), !item.isFollowed || hasNext { finishStream() }
             else { halt(message: Self.stoppedMessage) }
             return
         }
@@ -1054,10 +1142,25 @@ final class PlaybackCoordinator: ObservableObject {
         else if followsMusic() {
             followMusic()
         }
-        else {
+        else if !isOutgoingEnding {
             // 使用者在 Music 點了別的歌，這份佇列就不再由我們控制
             release(message: Self.otherSongMessage)
         }
+        else if foreignCheckToken != generation {
+            let token = generation
+            foreignCheckToken = token
+            schedule(Self.musicSettleTime, DispatchWorkItem { [weak self] in
+                guard let self, self.generation == token else { return }
+                self.foreignCheckToken = nil
+                if self.musicActive, !self.musicConfirmed, self.reportedTrackID != self.requestedTrackID { self.release(message: Self.otherSongMessage) }
+            })
+        }
+    }
+
+    /// 請 Music 播的歌還沒開始，舊的那首卻正好播完：現在出現的別首多半是自動接上的，馬上又會換成我們要的
+    private var isOutgoingEnding: Bool {
+        guard musicActive, !musicConfirmed, currentItem?.isFollowed == false, let outgoingEnd else { return false }
+        return abs(now().timeIntervalSince(outgoingEnd)) < Self.endMargin
     }
 
     private static var otherSongMessage: String { String(localized: "Apple Music 正在播放其他歌曲") }
@@ -1086,15 +1189,31 @@ final class PlaybackCoordinator: ObservableObject {
             }
             return
         }
+        // 從頭播的歌，位置不可能比送出指令後過的時間還多。多出來的是上一輪的，快播完時照它算，佇列會馬上往下跳
+        if isReplaying, !musicConfirmed, !isMusicStarted, position > now().timeIntervalSince(streamStartedAt) + Self.confirmedPosition { return }
+        if let stalledAt, !isHoldingMusic, abs(stalledAt.position - position) < 0.01 {
+            // 說暫停了，位置也真的停著：是使用者在 Music 按的
+            if isReportedPaused, now().timeIntervalSince(stalledAt.since) >= Self.startCheckDelay {
+                cancelTimers()
+                status = .paused
+                return
+            }
+        }
+        else {
+            stalledAt = (position, now())
+        }
         if position >= Self.confirmedPosition {
             musicConfirmed = true
             // 收下指令不算成功，Music 可能收下之後什麼都沒播
             streamFailures = 0
             if let target = resumePosition {
                 resumePosition = nil
-                stream.seek(to: target)
-                clock.elapsed = target
-                return
+                // 已經播到那裡附近就不必再跳，秒數才不會倒退
+                if target > position + 1 {
+                    stream.seek(to: target)
+                    clock.elapsed = target
+                    return
+                }
             }
         }
         clock.report(position, at: now().addingTimeInterval(-stream.progressAge))
@@ -1122,6 +1241,12 @@ final class PlaybackCoordinator: ObservableObject {
         guard let reportedTrackID, isOutgoing(reportedTrackID) else { return false }
         return isOutgoingAdvancing || isMusicStarted
     }
+
+    /// Music 手上已經是請它播的那首
+    private var isMusicLoaded: Bool { musicConfirmed || (reportedTrackID == requestedTrackID && !isReplaying) }
+
+    /// 請 Music 播了，但是還看不出它開始播
+    private var isMusicStarting: Bool { musicActive && status == .playing && !clock.isAdvancing }
 
     private var isMusicStarted: Bool {
         musicConfirmed || now().timeIntervalSince(streamStartedAt) >= Self.musicStartGrace
@@ -1243,11 +1368,14 @@ final class PlaybackCoordinator: ObservableObject {
         engineTracks = []
         autoplayWatch = nil
         select(index)
-        clock.elapsed = track.position
+        clock.place(at: track.position)
         outputPath = nil
         sourceFormat = nil
         musicActive = true
         musicConfirmed = true
+        // 原本要接回的位置是前一首的
+        resumePosition = nil
+        pausesStartUntil = .distantPast
         streamStartedAt = now()
         playAttempts = 0
         streamFailures = 0
@@ -1279,7 +1407,14 @@ final class PlaybackCoordinator: ObservableObject {
         skipsAutoplay = false
         autoplayReadToken = generation
         followReadToken = generation
-        readFollowed(token: generation, after: event, canRetry: event.isPlaying)
+        let token = generation
+        guard isOutgoingEnding else {
+            return readFollowed(token: token, after: event, canRetry: event.isPlaying)
+        }
+        schedule(Self.musicSettleTime, DispatchWorkItem { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.readFollowed(token: token, after: event, canRetry: event.isPlaying)
+        })
     }
 
     private func readFollowed(token: Int, after event: StreamEvent, canRetry: Bool) {
@@ -1317,9 +1452,12 @@ final class PlaybackCoordinator: ObservableObject {
         if let item = currentItem, item.stream?.trackID == track.trackID {
             // 同一首：只對齊狀態。佇列裡的歌還是照佇列播
             guard item.isFollowed else {
-                if isHalted, isPlaying { takeUp(track) }
+                // 送出播放之後 Music 先換到別首、又換到這首：沒有人會再說它開始播了
+                if isPlaying, isHalted || status == .preparing { takeUp(track) }
                 return
             }
+            // 停在這一首之後又開始播，要重新接手，不然秒數不會動
+            if isHalted, isPlaying { takeUp(track) }
             status = isPlaying ? .playing : .paused
             clock.report(track.position)
             stream.setPositionPolling(true)
