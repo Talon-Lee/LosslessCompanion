@@ -15,7 +15,7 @@ final class PlaybackCoordinator: ObservableObject {
         case idle, preparing, playing, paused
     }
 
-    @Published private(set) var status = Status.idle
+    @Published private(set) var status = Status.idle { didSet { clock.isRunning = status == .playing } }
     @Published private(set) var queue = [QueueItem]()
     @Published private(set) var currentIndex: Int?
     @Published private(set) var sourceFormat: AudioSourceFormat?
@@ -31,7 +31,7 @@ final class PlaybackCoordinator: ObservableObject {
     /// 一首歌屬於哪一張專輯，重複專輯時用。可能不只一張，認不出來時是空的
     var albumIDs: (QueueItem) -> [String] = { $0.album.isEmpty ? [] : [$0.album + "\n" + $0.artist] }
 
-    let clock = PlaybackClock()
+    let clock: PlaybackClock
 
     /// Music 的輸出是否沒有在跑，用來分辨它是卡住跳歌，還是使用者自己換歌
     var isMusicOutputStuck: () -> Bool = { false }
@@ -167,12 +167,13 @@ final class PlaybackCoordinator: ObservableObject {
     /// 位置回報的間隔遠小於這個值，跳得比這遠就是拖動進度條
     private static let maxPositionStep: TimeInterval = 3
 
-    init(local: LocalTransport, stream: StreamTransport, deviceUID: @escaping () -> String?, now: @escaping () -> Date = Date.init,
+    init(local: LocalTransport, stream: StreamTransport, deviceUID: @escaping () -> String?, now: @escaping () -> Date = Date.init, clock: PlaybackClock? = nil,
          schedule: @escaping (TimeInterval, DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }) {
         self.local = local
         self.stream = stream
         self.deviceUID = deviceUID
         self.now = now
+        self.clock = clock ?? PlaybackClock(now: now)
         self.schedule = schedule
         connectTransports()
     }
@@ -832,7 +833,7 @@ final class PlaybackCoordinator: ObservableObject {
         local.onPosition = { [weak self] index, frame in
             guard let self, index == self.enginePosition, let queueIndex = self.queueIndex(ofEngine: index), queueIndex == self.currentIndex,
                   let format = self.sourceFormat else { return }
-            self.clock.elapsed = Double(frame) / format.sampleRate
+            self.clock.report(Double(frame) / format.sampleRate)
             if let item = self.currentItem { self.notePosition(self.clock.elapsed, of: item) }
         }
         local.onVerified = { [weak self] index, result in
@@ -1024,7 +1025,7 @@ final class PlaybackCoordinator: ObservableObject {
             message = nil
         }
         status = track?.isPlaying == false ? .paused : .playing
-        if let track { clock.elapsed = track.position }
+        if let track { clock.report(track.position) }
         stream.setPositionPolling(true)
     }
 
@@ -1091,7 +1092,7 @@ final class PlaybackCoordinator: ObservableObject {
                 return
             }
         }
-        clock.elapsed = position
+        clock.report(position, at: now().addingTimeInterval(-stream.progressAge))
         // Music 沒有回報長度的歌沒有結尾可以等
         if item.listedDuration > 0 { armEndTimer(remaining: item.listedDuration - position) }
     }
@@ -1315,7 +1316,7 @@ final class PlaybackCoordinator: ObservableObject {
                 return
             }
             status = isPlaying ? .playing : .paused
-            clock.elapsed = track.position
+            clock.report(track.position)
             stream.setPositionPolling(true)
             return
         }

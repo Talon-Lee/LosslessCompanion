@@ -85,6 +85,7 @@ final class FakeLocal: LocalTransport {
 final class FakeStream: StreamTransport {
     var onEvent: ((StreamEvent) -> Void)?
     var onProgress: ((TimeInterval, String?) -> Void)?
+    var progressAge: TimeInterval = 0
 
     var log: (String) -> Void = { _ in }
     var played = [StreamReference]()

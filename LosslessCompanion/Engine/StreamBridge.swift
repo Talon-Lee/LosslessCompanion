@@ -18,7 +18,8 @@ import Synchronization
 // MARK: - Protocol
 
 private struct BridgeCommand: Codable {
-    enum Kind: String, Codable { case configure, stop, mute, restore }
+    /// measure：接下來幾秒回報電平，要一直量就要一直送
+    enum Kind: String, Codable { case configure, stop, mute, restore, measure }
 
     let kind: Kind
     /// mute 專用：true 時 DAC 只送靜音（Music 的輸出照常收進緩衝），configure 換取樣率時自動解除
@@ -32,7 +33,7 @@ private struct BridgeCommand: Codable {
 
 private struct BridgeEvent: Codable {
     /// flowing：換設定後相位已鎖定，緩衝開始照時間送樣本給 DAC
-    enum Kind: String, Codable { case configured, failed, status, flowing }
+    enum Kind: String, Codable { case configured, failed, status, flowing, level }
 
     let kind: Kind
     var message: String?
@@ -41,6 +42,10 @@ private struct BridgeEvent: Codable {
     var phaseError: Double?
     var underruns: Int?
     var gaps: Int?
+    /// level 專用：上次回報之後的平方和與樣本數
+    var left: Float?
+    var right: Float?
+    var frames: Int?
 }
 
 /// 橋接目前的狀態，給訊號路徑與除錯用
@@ -93,7 +98,7 @@ private struct BridgeError: LocalizedError {
 }
 
 /// 兩個 IOProc 共用的狀態，IOProc 裡不配置記憶體、不上鎖
-private final class BridgeRing: @unchecked Sendable {
+final class BridgeRing: @unchecked Sendable {
     static let frames = 1 << 19
     static let mask = frames - 1
     /// DAC 讀取位置落後 Bridge 寫入位置的樣本數
@@ -109,6 +114,37 @@ private final class BridgeRing: @unchecked Sendable {
     let lastDacEnd = Atomic<Int>(Int.min)
     /// 換歌要換取樣率時先靜音，避免舊取樣率的片段在重設期間漏出去
     let muted = Atomic<Bool>(false)
+    /// App 沒有系統錄音權限時，VU 錶改用這裡量到的電平。平常不量
+    private let measures = Atomic<Bool>(false)
+    /// 一直往上加的平方和（Double 的位元）與樣本數。只有 IOProc 寫，讀的人自己減掉上次的值，兩邊都不用鎖
+    private let energyLeft = Atomic<UInt64>(0)
+    private let energyRight = Atomic<UInt64>(0)
+    private let measuredFrames = Atomic<Int>(0)
+    private var lastRead: (left: Double, right: Double, frames: Int) = (0, 0, 0)
+
+    func setMeasuring(_ measuring: Bool) { measures.store(measuring, ordering: .relaxed) }
+
+    /// IOProc 呼叫。只讀樣本，不上鎖、不配置記憶體、不呼叫系統
+    func measure(_ samples: UnsafePointer<Float>, frames: Int) {
+        guard measures.load(ordering: .relaxed) else { return }
+        let sums = LevelMath.sumsOfSquares(interleaved: samples, frames: frames, channels: 2)
+        func add(_ sum: Float, to total: borrowing Atomic<UInt64>) {
+            total.store((Double(bitPattern: total.load(ordering: .relaxed)) + Double(sum)).bitPattern, ordering: .relaxed)
+        }
+        add(sums.left, to: energyLeft)
+        add(sums.right, to: energyRight)
+        measuredFrames.store(measuredFrames.load(ordering: .relaxed) + frames, ordering: .releasing)
+    }
+
+    /// 上次讀過之後的平方和與樣本數，沒有新的就是 nil。只從輔助程序的佇列呼叫。
+    /// 剛好讀到一半時會差一塊，對錶來說看不出來
+    func takeLevel() -> (left: Float, right: Float, frames: Int)? {
+        let frames = measuredFrames.load(ordering: .acquiring)
+        let left = Double(bitPattern: energyLeft.load(ordering: .relaxed)), right = Double(bitPattern: energyRight.load(ordering: .relaxed))
+        defer { lastRead = (left, right, frames) }
+        guard frames > lastRead.frames else { return nil }
+        return (Float(left - lastRead.left), Float(right - lastRead.right), frames - lastRead.frames)
+    }
 
     #if DEBUG
     /// 測試用：LC_BRIDGE_CAPTURE 指定檔案時，把送給 DAC 的整數樣本記下來，結束時寫檔
@@ -159,6 +195,10 @@ private final class StreamBridgeCore {
     private var justLocked = false
 
     func setMuted(_ muted: Bool) { ring.muted.store(muted, ordering: .relaxed) }
+
+    func setMeasuring(_ measuring: Bool) { ring.setMeasuring(measuring) }
+
+    func takeLevel() -> (left: Float, right: Float, frames: Int)? { ring.takeLevel() }
 
     func consumeLocked() -> Bool {
         defer { justLocked = false }
@@ -297,6 +337,7 @@ private final class StreamBridgeCore {
                 ring.samples[slot + 1] = source[i * 2 + 1]
             }
             ring.writtenEnd.store(start + frames, ordering: .releasing)
+            ring.measure(source, frames: frames)
         }
         let dacIO: AudioDeviceIOBlock = { _, _, _, outputData, outputTime in
             let outputs = UnsafeMutableAudioBufferListPointer(outputData)
@@ -498,16 +539,43 @@ enum StreamBridgeHelper {
     private static let outputLock = NSLock()
     private static let tickInterval: TimeInterval = 0.5
     private static let statusEvery = 4
+    private static let levelInterval: DispatchTimeInterval = .milliseconds(50)
+    /// App 每兩秒要一次。它卡住時自己停下來，不會塞滿管線，連時脈也跟著停
+    private static let measureDuration: TimeInterval = 5
 
     static func run() -> Never {
         let queue = DispatchQueue(label: "StreamBridge.helper")
         var core: StreamBridgeCore?
         var ticks = 0
         var missingTicks = 0
+        var meter: DispatchSourceTimer?
+        var measuresUntil = Date.distantPast
 
         func finish() -> Never {
             core?.shutdown()
             exit(0)
+        }
+
+        func measure() {
+            measuresUntil = Date().addingTimeInterval(measureDuration)
+            core?.setMeasuring(true)
+            guard meter == nil else { return }
+            // 上一次量到一半留下的不算
+            _ = core?.takeLevel()
+            let source = DispatchSource.makeTimerSource(queue: queue)
+            source.schedule(deadline: .now() + levelInterval, repeating: levelInterval)
+            source.setEventHandler {
+                guard let core, Date() < measuresUntil else {
+                    core?.setMeasuring(false)
+                    meter?.cancel()
+                    meter = nil
+                    return
+                }
+                guard let level = core.takeLevel() else { return }
+                send(BridgeEvent(kind: .level, left: level.left, right: level.right, frames: level.frames))
+            }
+            source.resume()
+            meter = source
         }
 
         signal(SIGPIPE, SIG_IGN)
@@ -547,6 +615,8 @@ enum StreamBridgeHelper {
                         core?.restoreUID = command.restoreUID
                     case .mute:
                         core?.setMuted(command.muted ?? false)
+                    case .measure:
+                        measure()
                     case .configure:
                         do {
                             if core == nil { core = try StreamBridgeCore(dacUID: command.deviceUID ?? "", restoreUID: command.restoreUID) }
@@ -674,6 +744,11 @@ final class StreamBridgeClient {
         let running = process != nil
         lock.unlock()
         if running { send(BridgeCommand(kind: .mute, muted: muted)) }
+    }
+
+    /// 請輔助程序量接下來幾秒的電平給 VU 錶。它本來就在收 Music 的聲音，不需要系統錄音權限
+    func measureLevels() {
+        if isRunning { send(BridgeCommand(kind: .measure)) }
     }
 
     /// 相位已鎖定，送進 Bridge 的聲音會到 DAC。在那之前 DAC 只收到靜音
@@ -831,6 +906,8 @@ final class StreamBridgeClient {
                 let status = StreamBridgeStatus(sampleRate: event.sampleRate ?? 0, sourceBits: event.sourceBits ?? 24,
                                                 phaseError: event.phaseError ?? 0, underruns: event.underruns ?? 0, gaps: event.gaps ?? 0)
                 DispatchQueue.main.async { self.onStatus?(status) }
+            case .level:
+                LiveLevelMeter.recordFromBridge(left: event.left ?? 0, right: event.right ?? 0, frames: event.frames ?? 0)
             }
         }
     }

@@ -39,7 +39,7 @@ struct SettingsView: View {
     /// 分組表單的卡片離表單邊緣的距離，分類標題要和卡片對齊
     private static let formInset: CGFloat = 20
     private static let highlightDuration: Duration = .seconds(1.6)
-    private static let contactEmail = "talonlee218@gmail.com"
+    static let contactEmail = "talonlee218@gmail.com"
 
     private var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
@@ -145,7 +145,8 @@ struct SettingsView: View {
             if let item { light.press(item) }
             switch item {
             case .category(let category):
-                revealed = nil
+                // 從「支援」跳到別的分類時，列表會把新的選取再寫回來一次，那不是使用者選的
+                if category != self.category { revealed = nil }
                 navigation.settingsCategory = category
             case .entry(let id):
                 if let entry = SettingsCatalog.entry(id: id) { reveal(entry) }
@@ -226,6 +227,8 @@ struct SettingsView: View {
             OrganizeHistorySection()
         case .shortcuts:
             shortcutsSection
+        case .support:
+            SupportSections(revealed: revealed, revealCount: revealCount) { reveal(SettingsCatalog.entry(for: $0)) }
         case .about:
             aboutSection
         }
@@ -545,6 +548,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case appleMusic
     case review
     case shortcuts
+    case support
     case about
 
     var id: String { rawValue }
@@ -558,6 +562,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .appleMusic: return String(localized: "Apple Music")
         case .review: return String(localized: "校閱與整理")
         case .shortcuts: return String(localized: "快捷鍵")
+        case .support: return String(localized: "支援")
         case .about: return String(localized: "關於")
         }
     }
@@ -571,6 +576,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .appleMusic: return "music.note"
         case .review: return "checklist"
         case .shortcuts: return "keyboard"
+        case .support: return "questionmark.circle"
         case .about: return "info.circle"
         }
     }
@@ -741,6 +747,7 @@ enum SettingsCatalog {
             SettingsEntry(id: item.rawValue, category: category, title: item.title, detail: item.detail,
                           keywords: item.keywords, needsOutputDevice: item.needsOutputDevice)
         }
+        if category == .support { return SupportTopic.allCases.map(\.entry) }
         guard category == .shortcuts else { return items }
         return items + shortcuts.enumerated().map { index, shortcut in
             let keys = String(localized: shortcut.keys)
@@ -752,6 +759,8 @@ enum SettingsCatalog {
     private static let entriesByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
 
     static func entry(id: String) -> SettingsEntry? { entriesByID[id] }
+
+    static func entry(for item: SettingsItem) -> SettingsEntry { entriesByID[item.rawValue]! }
 
     /// 每個詞都要出現在標題、說明、關鍵字或分類名稱裡，規則和側欄搜尋相同。結果依目錄順序
     static func search(_ query: String, hasOutputDevice: Bool) -> [SettingsEntry] {
@@ -828,7 +837,7 @@ private struct SettingsAnchor: ViewModifier {
 }
 
 /// Debug 預覽用：LC_PREVIEW_SETTINGS_QUERY 預先填入設定搜尋，LC_PREVIEW_SETTINGS_REVEAL 捲到並標出某一項，
-/// LC_PREVIEW_SETTINGS_ALLHISTORY 直接展開全部的整理紀錄。正式版沒有作用
+/// LC_PREVIEW_SETTINGS_ALLHISTORY 直接展開全部的整理紀錄與支援的答案。正式版沒有作用
 enum PreviewSettings {
     static var query: String { value("LC_PREVIEW_SETTINGS_QUERY") ?? "" }
     static var revealed: String? { value("LC_PREVIEW_SETTINGS_REVEAL") }

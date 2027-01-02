@@ -12,7 +12,16 @@ import CoreAudio
 import Foundation
 import Synchronization
 
-final class MusicProcessTap {
+protocol MusicTap: AnyObject {
+    var sampleRate: Double { get }
+    var musicPID: pid_t { get }
+    var gaps: Int { get }
+    /// 收到過不是 0 的樣本。沒有錄音權限時 tap 照樣運作，但全是 0
+    var hasSound: Bool { get }
+    func stop()
+}
+
+final class MusicProcessTap: MusicTap {
     enum Failure: Error {
         case musicNotRunning
         case coreAudio(OSStatus)
@@ -23,6 +32,7 @@ final class MusicProcessTap {
 
     private let ring: SampleRing
     private let gapCount = Atomic<Int>(0)
+    private let soundFlag = Atomic<Bool>(false)
     private let ioQueue = DispatchQueue(label: "MusicProcessTap.io", qos: .userInteractive)
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioDeviceID(kAudioObjectUnknown)
@@ -30,6 +40,7 @@ final class MusicProcessTap {
     private var nextSampleTime = -1.0
 
     var gaps: Int { gapCount.load(ordering: .relaxed) }
+    var hasSound: Bool { soundFlag.load(ordering: .relaxed) }
 
     init(deviceUID: String, sampleRate: Double, ring: SampleRing) throws {
         self.sampleRate = sampleRate
@@ -84,17 +95,20 @@ final class MusicProcessTap {
 
     private func receive(_ list: UnsafePointer<AudioBufferList>, time: UnsafePointer<AudioTimeStamp>) {
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+        // VU 錶：只算平方和，不配置記憶體、不加阻塞鎖
+        if let sums = LevelMath.sumsOfSquares(buffers) {
+            if sums.left + sums.right > 0 { soundFlag.store(true, ordering: .relaxed) }
+            // 從來沒有聲音就不記，讓橋接量到的電平代替
+            if hasSound { LiveLevelMeter.recordFromTap(left: sums.left, right: sums.right, frames: sums.frames) }
+        }
+
+        // 樣本檢查只認得兩聲道交錯
         guard let buffer = buffers.first, buffer.mNumberChannels == 2, let data = buffer.mData else { return }
         let samples = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
 
         let now = time.pointee.mSampleTime
         if nextSampleTime >= 0, abs(now - nextSampleTime) > 0.5 { gapCount.add(1, ordering: .relaxed) }
         nextSampleTime = now + Double(samples / 2)
-
-        // VU 錶：只算平方和，不配置記憶體、不加阻塞鎖
-        let frames = samples / 2
-        let sums = LevelMath.sumsOfSquares(interleaved: data.assumingMemoryBound(to: Float.self), frames: frames, channels: 2)
-        LiveLevelMeter.accumulator.record(left: sums.left, right: sums.right, frames: frames)
 
         // 環形緩衝裝的是 Int32，這裡只借用它的位元
         if !ring.write(data.assumingMemoryBound(to: Int32.self), count: samples) {
@@ -154,22 +168,36 @@ final class StreamFingerprintStore {
 enum StreamSamplingState: Equatable {
     case off
     case waiting
-    /// 收不到聲音，通常是沒有系統音訊錄音權限
-    case noAudio
     case lossy
     case running(StreamSampleReport)
+}
+
+/// Music 與音訊裝置的現況，測試時換成假的
+struct StreamTapHost {
+    var musicPID: () -> pid_t? = { MusicProcessTap.musicApp?.processIdentifier }
+    var outputUIDs: () -> [String] = MusicAudioProcess.outputDeviceUIDs
+    var isOutputRunning: () -> Bool? = MusicAudioProcess.isOutputRunning
+    /// 裝置不在時是 nil
+    var sampleRate: (String) -> Double? = { AudioDeviceLookup.device(forUID: $0).map(DeviceRate.nominal(of:)) }
+    var makeTap: (String, Double, SampleRing) throws -> MusicTap = { try MusicProcessTap(deviceUID: $0, sampleRate: $1, ring: $2) }
+    var tickInterval: DispatchTimeInterval = .milliseconds(100)
+    var now: () -> Date = Date.init
 }
 
 final class StreamSampleMonitor {
     /// 主執行緒回呼
     var onState: ((StreamSamplingState) -> Void)?
+    /// 聽不聽得到 Music，主執行緒回呼
+    var onHearing: ((StreamHearing) -> Void)?
+    /// 正在聽，或剛要開始聽
+    var isListening: Bool { listening.load(ordering: .relaxed) }
 
     private static let ringCapacity = 1 << 21
     private static let scratchSamples = 1 << 15
-    private static let drainInterval: DispatchTimeInterval = .milliseconds(100)
     /// 等不到無損規格就當成這首不檢查
     private static let formatTimeout: TimeInterval = 3
-    private static let noAudioTimeout: TimeInterval = 5
+    /// 每這麼多次才看一次 Music 用哪台裝置，約一秒
+    private static let deviceCheckTicks = 10
     /// 換歌時音樂還在流出，晚一點才收尾
     private static let finishDelay: TimeInterval = 0.4
     /// 換歌時 Music 會短暫停止，不值得重建 tap
@@ -177,11 +205,18 @@ final class StreamSampleMonitor {
 
     private let queue = DispatchQueue(label: "StreamSampleMonitor", qos: .utility)
     private let store: StreamFingerprintStore
+    private let host: StreamTapHost
     private var ring: SampleRing?
-    private var tap: MusicProcessTap?
+    private var tap: MusicTap?
     private var timer: DispatchSourceTimer?
     private var pendingStop: DispatchWorkItem?
-    private var deviceUID: String?
+    /// 照設定應該出聲的裝置，和實際在聽的裝置
+    private var expectedUID: String?
+    private var tappedUID: String?
+    private let listening = Atomic<Bool>(false)
+    private var watch = HearingWatch()
+    private var ticks = 0
+    private var hasLoggedFailure = false
 
     private var analyzer: StreamSampleAnalyzer?
     private var analyzedFormat: StreamFormat?
@@ -191,16 +226,16 @@ final class StreamSampleMonitor {
     private var sawLossy = false
     private var previousTail: TimeInterval?
     private var gapsAtStart = 0
-    private var runningSince: Date?
-    private var hasReceivedAudio = false
     private var verifies = true
 
-    init(store: StreamFingerprintStore = StreamFingerprintStore()) {
+    init(store: StreamFingerprintStore = StreamFingerprintStore(), host: StreamTapHost = StreamTapHost()) {
         self.store = store
+        self.host = host
     }
 
     /// verifies 為 false 時 tap 只供 VU 錶使用：樣本直接丟棄，不分析、不回報狀態
     func start(deviceUID: String, verifies: Bool = true) {
+        listening.store(true, ordering: .relaxed)
         queue.async { [self] in
             pendingStop?.cancel()
             pendingStop = nil
@@ -219,22 +254,39 @@ final class StreamSampleMonitor {
                     publish(.off)
                 }
             }
-            // Music 重開後是新的程序，舊的 tap 收不到東西
-            if self.deviceUID != deviceUID || tap?.musicPID != MusicProcessTap.musicApp?.processIdentifier { stopTap() }
-            self.deviceUID = deviceUID
+            expectedUID = deviceUID
+            // Music 重開後是新的程序，舊的 tap 收不到東西。一直聽不到的也重來，可能剛剛才允許錄音
+            if targetUID != tappedUID || tap?.musicPID != host.musicPID() || watch.state == .silent { stopTap() }
             if tap == nil { startTap() }
+            startTimer()
+        }
+    }
+
+    /// 從系統設定回來時呼叫：剛允許錄音的話，要重建 tap 才收得到
+    func retryIfSilent() {
+        queue.async { [self] in
+            guard timer != nil, watch.state == .silent else { return }
+            stopTap()
+            startTap()
         }
     }
 
     /// 獨佔開始前呼叫，回傳時 tap 已經拆掉
     func stop() {
+        listening.store(false, ordering: .relaxed)
         queue.sync { [self] in
             pendingStop?.cancel()
             pendingStop = nil
-            finishTrack()
-            stopTap()
-            publish(.off)
+            stopListening()
         }
+    }
+
+    private func stopListening() {
+        finishTrack()
+        timer?.cancel()
+        timer = nil
+        stopTap()
+        publish(.off)
     }
 
     func stopSoon() {
@@ -244,9 +296,8 @@ final class StreamSampleMonitor {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.pendingStop = nil
-                self.finishTrack()
-                self.stopTap()
-                self.publish(.off)
+                self.listening.store(false, ordering: .relaxed)
+                self.stopListening()
             }
             pendingStop = work
             queue.asyncAfter(deadline: .now() + Self.stopDelay, execute: work)
@@ -306,50 +357,71 @@ final class StreamSampleMonitor {
         }
     }
 
+    private var targetUID: String? { TapTarget.uid(expected: expectedUID, actual: host.outputUIDs()) }
+
+    /// 做不起來時由 tick 每秒再試：Music 剛打開時，系統還查不到它的音訊程序
     private func startTap() {
-        guard let deviceUID, let device = AudioDeviceLookup.device(forUID: deviceUID) else { return }
+        guard let uid = targetUID, let rate = host.sampleRate(uid) else { return }
         let ring = self.ring ?? SampleRing(minimumCapacity: Self.ringCapacity)
         self.ring = ring
         do {
-            tap = try MusicProcessTap(deviceUID: deviceUID, sampleRate: DeviceRate.nominal(of: device), ring: ring)
+            tap = try host.makeTap(uid, rate, ring)
+            tappedUID = uid
+            hasLoggedFailure = false
         }
         catch {
-            print("[StreamSampleMonitor] 無法建立 tap: \(error)")
-            publish(.noAudio)
-            return
+            if !hasLoggedFailure { print("[StreamSampleMonitor] 無法建立 tap: \(error)") }
+            hasLoggedFailure = true
         }
+    }
+
+    private func startTimer() {
         guard timer == nil else { return }
-        hasReceivedAudio = false
-        runningSince = nil
+        ticks = 0
         let source = DispatchSource.makeTimerSource(queue: queue)
-        source.schedule(deadline: .now() + Self.drainInterval, repeating: Self.drainInterval)
+        source.schedule(deadline: .now() + host.tickInterval, repeating: host.tickInterval)
         source.setEventHandler { [weak self] in self?.tick() }
         source.resume()
         timer = source
     }
 
     private func stopTap() {
-        timer?.cancel()
-        timer = nil
+        // 一直建不起來的也算聽不到，重試時不能重新計時
+        if tap != nil { watch.restart() }
         tap?.stop()
         tap = nil
+        tappedUID = nil
         LiveLevelMeter.accumulator.reset()
     }
 
     private func tick() {
-        rebuildIfRateChanged()
+        ticks += 1
+        rebuildIfNeeded()
         if let waitingSince, Date().timeIntervalSince(waitingSince) >= Self.formatTimeout {
             self.waitingSince = nil
             discardsSamples = true
         }
         // 規格還沒到時讓樣本留在緩衝裡
         if analyzer != nil || discardsSamples { drain() }
-        if verifies { watchForNoAudio() }
+        listen()
     }
 
-    private func rebuildIfRateChanged() {
-        guard let tap, let deviceUID, let device = AudioDeviceLookup.device(forUID: deviceUID),
-              DeviceRate.nominal(of: device) != tap.sampleRate else { return }
+    private func listen() {
+        guard ticks % Self.deviceCheckTicks == 0 else { return }
+        let previous = watch.state
+        watch.update(hasSound: tap?.hasSound == true, isOutputRunning: host.isOutputRunning(), at: host.now())
+        let hearing = watch.state
+        if hearing != previous { DispatchQueue.main.async { [weak self] in self?.onHearing?(hearing) } }
+    }
+
+    /// 取樣率變了，或 Music 改從別台出聲（換了輸出、橋接開關、搶不回所選的 DAC）
+    private func rebuildIfNeeded() {
+        let rate = tappedUID.flatMap(host.sampleRate)
+        let isRateChanged = tap != nil && rate != nil && rate != tap?.sampleRate
+        // Music 停下來的空檔查不到裝置，留在原本那台
+        let isMoved = ticks % Self.deviceCheckTicks == 0
+            && (tap == nil || TapTarget.uid(expected: tappedUID, actual: host.outputUIDs()) != tappedUID)
+        guard isRateChanged || isMoved else { return }
         stopTap()
         analyzer?.markHeadUnreliable()
         startTap()
@@ -363,25 +435,10 @@ final class StreamSampleMonitor {
         while true {
             let count = ring.read(into: scratch, count: Self.scratchSamples)
             guard count > 0 else { break }
-            let samples = UnsafeBufferPointer(start: UnsafeRawPointer(scratch).assumingMemoryBound(to: Float.self), count: count)
-            if !hasReceivedAudio, samples.contains(where: { $0 != 0 }) { hasReceivedAudio = true }
-            analyzer?.feed(samples)
+            analyzer?.feed(UnsafeBufferPointer(start: UnsafeRawPointer(scratch).assumingMemoryBound(to: Float.self), count: count))
             hadWindow = true
         }
         if hadWindow, analyzer != nil { publishReport() }
-    }
-
-    private func watchForNoAudio() {
-        guard !hasReceivedAudio else { return }
-        if MusicAudioProcess.isOutputRunning() == true {
-            let since = runningSince ?? Date()
-            runningSince = since
-            if Date().timeIntervalSince(since) >= Self.noAudioTimeout {
-                // 沒有消耗樣本時也要判斷，否則規格一直沒來就看不出來
-                if analyzer == nil, !discardsSamples { drain() }
-                if !hasReceivedAudio { publish(.noAudio) }
-            }
-        }
     }
 
     private func finishTrack() {

@@ -8,8 +8,10 @@
 //
 
 import Accelerate
+import CoreAudio
 import Foundation
 import os
+import Synchronization
 
 enum LevelMath {
     /// 交錯的 Float32 緩衝：回傳左右聲道的平方和（單聲道時右 = 左）。
@@ -22,6 +24,19 @@ enum LevelMath {
         var right: Float = 0
         vDSP_svesq(samples + 1, vDSP_Stride(channels), &right, vDSP_Length(frames))
         return (left, right)
+    }
+
+    /// 任何聲道排列都量前兩聲道：交錯、每聲道一塊、單聲道、多聲道
+    static func sumsOfSquares(_ buffers: UnsafeMutableAudioBufferListPointer) -> (left: Float, right: Float, frames: Int)? {
+        guard let first = buffers.first, first.mNumberChannels > 0, let data = first.mData else { return nil }
+        let channels = Int(first.mNumberChannels)
+        let frames = Int(first.mDataByteSize) / MemoryLayout<Float>.size / channels
+        guard frames > 0 else { return nil }
+        let sums = sumsOfSquares(interleaved: data.assumingMemoryBound(to: Float.self), frames: frames, channels: channels)
+        guard channels == 1, buffers.count > 1, buffers[1].mDataByteSize == first.mDataByteSize, let other = buffers[1].mData else {
+            return (sums.left, sums.right, frames)
+        }
+        return (sums.left, sumsOfSquares(interleaved: other.assumingMemoryBound(to: Float.self), frames: frames, channels: 1).left, frames)
     }
 
     static func rms(sumOfSquares: Float, frames: Int) -> Float {
@@ -103,6 +118,23 @@ final class LiveLevelAccumulator: @unchecked Sendable {
 /// UI 讀取端
 enum LiveLevelMeter {
     static let accumulator = LiveLevelAccumulator()
+    /// tap 最近一次記錄的時間
+    private static let tapTime = Atomic<UInt64>(0)
+    private static let bridgeWait: UInt64 = 1_000_000_000
+
+    /// tap 的 IO 回呼
+    static func recordFromTap(left: Float, right: Float, frames: Int) {
+        tapTime.store(LiveLevelAccumulator.now(), ordering: .relaxed)
+        accumulator.record(left: left, right: right, frames: frames)
+    }
+
+    /// 橋接的輔助程序送來的。同一段聲音只能記一次：tap 一秒內記過就用 tap 的
+    static func recordFromBridge(left: Float, right: Float, frames: Int) {
+        let tap = tapTime.load(ordering: .relaxed)
+        guard frames > 0, tap == 0 || LiveLevelAccumulator.now() &- tap > bridgeWait else { return }
+        accumulator.record(left: left, right: right, frames: frames)
+    }
+
     /// 取樣窗長度
     static let window: TimeInterval = 0.05
     /// tap 在 Bridge 與 DAC 的緩衝之前取樣，指針要延後這麼久才對得上聲音。

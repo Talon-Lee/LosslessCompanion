@@ -5,7 +5,7 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>LosslessCompanion 需要讀取 Apple Music 的播放列表，並在你選擇串流時控制播放。</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>用來檢查 Apple Music 的輸出有沒有被改動，只計算，不儲存音訊。</string>
+	<string>讓 VU 錶跟著 Apple Music 的聲音動，也用來檢查輸出有沒有被改動。只計算，不儲存音訊。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hog 模式要從 LosslessCompanion Bridge 虛擬裝置讀取 Apple Music 的輸出，原樣轉送到 DAC。不會使用麥克風，也不儲存音訊。</string>
 </dict>

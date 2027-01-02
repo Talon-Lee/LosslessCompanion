@@ -99,7 +99,7 @@ final class NowPlayingPublisher {
             center.playbackState = .stopped
             return
         }
-        var info = NowPlayingSnapshot.info(item: item, status: player.status, elapsed: player.clock.elapsed)
+        var info = NowPlayingSnapshot.info(item: item, status: player.status, elapsed: player.clock.current)
         if artworkItemID == item.id, let artwork {
             info[MPMediaItemPropertyArtwork] = artwork
         }

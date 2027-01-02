@@ -211,22 +211,39 @@ struct MusicStallDetector {
 enum MusicAudioProcess {
     /// Music 自己的輸出是否已啟動；查不到時回傳 nil。只看裝置的話，別的 App 出聲也會被誤判
     static func isOutputRunning() -> Bool? {
+        guard let process = process() else { return nil }
+        var address = address(kAudioProcessPropertyIsRunningOutput)
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &running) == noErr else { return nil }
+        return running != 0
+    }
+
+    /// Music 現在實際往哪幾台出聲；還沒開始輸出時是空的
+    static func outputDeviceUIDs() -> [String] {
+        guard let process = process() else { return [] }
+        var address = address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput)
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(process, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &devices) == noErr else { return [] }
+        return devices.compactMap(AudioDeviceLookup.uid(of:))
+    }
+
+    private static func address(_ selector: AudioObjectPropertySelector,
+                                _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private static func process() -> AudioObjectID? {
         guard let app = MusicProcess.current else { return nil }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
+        var address = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
         var pid = app.processIdentifier
         var process = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
                                                 UInt32(MemoryLayout<pid_t>.size), &pid, &size, &process)
-        guard status == noErr, process != kAudioObjectUnknown else { return nil }
-
-        address.mSelector = kAudioProcessPropertyIsRunningOutput
-        var running: UInt32 = 0
-        size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &running) == noErr else { return nil }
-        return running != 0
+        return status == noErr && process != kAudioObjectUnknown ? process : nil
     }
 }
 

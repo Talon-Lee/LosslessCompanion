@@ -264,7 +264,9 @@ Open Settings at the bottom left of the sidebar. The search field finds a settin
 - **Waveform and VU Meter**: show or hide each one, and set the VU meter's reference level.
 - **Apple Music**: sync playlists now, show songs played directly in Apple Music (on by default; affects the display only, not sound quality), follow Apple Music Autoplay (when off, Music pauses after the last song in the queue), Hog mode on/off, verify stream samples.
 - **Review and Organize**: reviewed matches and Organize History.
-- **Keyboard Shortcuts** and **About**.
+- **Keyboard Shortcuts**.
+- **Support**: common problems and their fixes. Click a question to open its answer in place, or find it with the search field. The last one, Report a Problem, copies the versions, device and permission states, without personal data.
+- **About**.
 
 ![Hog mode](docs/images/settings-hog-en.png)
 

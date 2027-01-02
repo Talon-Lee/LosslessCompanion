@@ -405,6 +405,7 @@ struct LCDVUSlot: View {
             let source = source(for: item)
             ZStack {
                 if let source { StereoVUMeter(source: source, scale: scale, reference: settings.vuReference).transition(.opacity) }
+                else if isLive(item), let silence = model.streamSilence { VUSilenceNote(silence: silence, scale: scale).transition(.opacity) }
             }
             .animation(Motion.unlessKeyboard(Motion.content), value: source != nil)
             .frame(width: StereoVUMeter.size.width * scale, height: StereoVUMeter.size.height * scale)
@@ -415,7 +416,7 @@ struct LCDVUSlot: View {
 
     /// 不會有東西可以顯示就是 nil：沒有錄音權限收不到聲音，或檔案讀不出來
     private func source(for item: QueueItem) -> VUSource? {
-        if isLive(item) { return model.cannotHearStream ? nil : .live }
+        if isLive(item) { return model.streamSilence == nil ? .live : nil }
         guard item.route == .local, let path = item.local?.path, !loudness.hasFailed(path) else { return nil }
         return loudness.profile(for: path).map(VUSource.profile) ?? .waiting
     }
@@ -425,6 +426,37 @@ struct LCDVUSlot: View {
         if ProcessInfo.processInfo.environment["LC_PREVIEW_VULIVE"] != nil { return true }
         #endif
         return item.route == .appleMusic
+    }
+}
+
+/// 收不到 Apple Music 的聲音時，在錶面的位置說明原因與解法
+struct VUSilenceNote: View {
+    let silence: StreamSilence
+    var scale: CGFloat = 1
+
+    /// 播放頁的位置比較大，字只大一點
+    private var size: CGFloat { scale > 1.2 ? 12 : 10.5 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: scale > 1.2 ? 4 : 0) {
+            Text(silence.title)
+                .font(.system(size: size + 0.5, weight: .semibold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+            Text(silence.advice)
+                .font(.system(size: size))
+                .foregroundStyle(Theme.secondaryInk)
+                .lineLimit(2)
+                .minimumScaleFactor(0.9)
+                .fixedSize(horizontal: false, vertical: true)
+            if let url = silence.settingsURL {
+                Button("打開系統設定") { NSWorkspace.shared.open(url) }
+                    .buttonStyle(QuietButtonStyle())
+                    .font(.system(size: size, weight: .semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(silence.advice)
     }
 }
 
@@ -623,7 +655,7 @@ struct PlaybackProgress: View {
     @State private var preview: TimeInterval?
 
     var body: some View {
-        let elapsed = preview ?? clock.elapsed
+        let elapsed = preview ?? clock.shown
         HStack(spacing: 8) {
             Text(Format.time(elapsed))
                 .frame(minWidth: 38, alignment: .trailing)
@@ -751,7 +783,7 @@ struct Scrubber: View {
         .animation(isHovering ? nil : Motion.hover, value: isHovering)
         .accessibilityElement()
         .accessibilityLabel("播放位置")
-        .accessibilityValue(clock.duration > 0 ? "\(Format.time(clock.elapsed)) / \(Format.time(clock.duration))" : Format.time(clock.elapsed))
+        .accessibilityValue(clock.duration > 0 ? "\(Format.time(clock.shown)) / \(Format.time(clock.duration))" : Format.time(clock.shown))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: player.seek(by: PlaybackCoordinator.seekStep)
@@ -786,7 +818,7 @@ struct Scrubber: View {
     }
 
     private func line(width: CGFloat) -> some View {
-        let fraction = dragFraction ?? (clock.duration > 0 ? min(1, clock.elapsed / clock.duration) : 0)
+        let fraction = dragFraction ?? (clock.duration > 0 ? min(1, clock.shown / clock.duration) : 0)
         // 拖出範圍外也維持粗的，放開才縮回去
         let height: CGFloat = isHovering || dragFraction != nil ? 5 : 3
         return ZStack(alignment: .leading) {

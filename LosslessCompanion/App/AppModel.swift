@@ -123,8 +123,8 @@ final class AppModel: ObservableObject {
     /// 沒有讀取音樂資料夾的權限（換新組建後系統的「文件」授權會消失）
     @Published private(set) var folderAccessDenied = false
     @Published private(set) var streamFormat: StreamFormat?
-    /// 收不到 Apple Music 的聲音，VU 錶沒有東西可以顯示
-    @Published private(set) var cannotHearStream = false
+    /// 收不到 Apple Music 的聲音時是原因，VU 錶的位置改成說明
+    @Published private(set) var streamSilence: StreamSilence?
     /// 串流播放中第一個有問題的項目，顯示在播放列
     @Published private(set) var streamWarning: String?
     @Published private(set) var isMatching = false
@@ -138,10 +138,7 @@ final class AppModel: ObservableObject {
     }
     private(set) var streamSampling: StreamSamplingState {
         get { stream.sampling }
-        set {
-            if newValue != stream.sampling { stream.sampling = newValue }
-            if cannotHearStream != (newValue == .noAudio) { cannotHearStream = newValue == .noAudio }
-        }
+        set { if newValue != stream.sampling { stream.sampling = newValue } }
     }
     private(set) var bridgeStatus: StreamBridgeStatus? {
         get { stream.bridge }
@@ -181,6 +178,7 @@ final class AppModel: ObservableObject {
     private var engineTransport: EngineTransport?
     let streamBridge = StreamBridgeClient()
     private var streamRelease = StreamRelease()
+    private(set) var hearing = StreamHearing.unknown
     private var strayUID: String?
     private var strayingSince: Date?
     /// 換裝置的過程不算
@@ -354,6 +352,7 @@ final class AppModel: ObservableObject {
         rateMatcher = matcher
 
         sampleMonitor.onState = { [weak self] state in self?.streamSampling = state }
+        sampleMonitor.onHearing = { [weak self] hearing in self?.hearingChanged(hearing) }
         Timer.publish(every: Self.streamWatchInterval, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
@@ -469,6 +468,7 @@ final class AppModel: ObservableObject {
                 self?.playlists.syncIfStale()
                 self?.library.refreshIfStale()
                 self?.musicVolume.refresh()
+                self?.sampleMonitor.retryIfSilent()
                 if self?.folderAccessDenied == true { self?.checkFolderAccess() }
             }
             .store(in: &cancellables)
@@ -481,6 +481,7 @@ final class AppModel: ObservableObject {
         // 開始或結束橋接時 Music 換了輸出裝置，樣本檢查要跟著換
         if wasBridging != (status != nil) {
             updateSampling(isMusicPlaying: rateMatcher?.isMusicPlaying == true)
+            hearingChanged(hearing)
         }
         if status != nil, bridgeProblem != nil { bridgeProblem = nil }
     }
@@ -1109,7 +1110,20 @@ final class AppModel: ObservableObject {
         path.soundCheck = StreamPathProbe.musicPreference("optimizeSongVolume") ?? soundCheckSignal
         path.transitions = StreamPathProbe.musicPreference("TransitionsEnabled")
         streamPath = path
-        musicTransport?.readProcessing { [weak self] music in self?.streamPath.music = music }
+        musicTransport?.readProcessing { [weak self] music in
+            guard let self else { return }
+            streamPath.music = music
+            hearingChanged(hearing)
+        }
+    }
+
+    func hearingChanged(_ hearing: StreamHearing) {
+        self.hearing = hearing
+        let isBridging = bridgeStatus != nil
+        let reason = StreamSilence.reason(hearing: hearing, music: streamPath.music, isBridging: isBridging)
+        if reason != streamSilence { streamSilence = reason }
+        // 輔助程序量幾秒就停，watchStream 每兩秒會再走到這裡
+        if isBridging, hearing == .silent, settings.showsVUMeter { streamBridge.measureLevels() }
     }
 
     var streamRows: [StreamCheckRow] {
@@ -1154,7 +1168,7 @@ final class AppModel: ObservableObject {
             tick += 1
             bridgeReported(StreamBridgeStatus(sampleRate: 96000, sourceBits: 24, phaseError: Double(tick % 7) * 0.01))
             guard player.status == .playing else { return }
-            player.clock.elapsed = min(player.clock.elapsed + 0.5, player.clock.duration)
+            player.clock.report(min(player.clock.elapsed + 0.5, player.clock.duration))
             if tick % 2 == 0 {
                 var report = StreamSampleReport()
                 report.checkedSeconds = tick / 2
@@ -1171,6 +1185,11 @@ final class AppModel: ObservableObject {
 
     /// 串流時持續檢查，有問題不必打開訊號路徑也看得到
     private func watchStream() {
+        // 開始播的當下 DAC 還在獨佔、或 App 打開時 Music 已經在播，都會錯過開始聽的時機
+        if player.activeRoute == .appleMusic, player.status == .playing, !sampleMonitor.isListening,
+           settings.verifiesStreamSamples || settings.showsVUMeter {
+            updateSampling(isMusicPlaying: true)
+        }
         guard player.activeRoute == .appleMusic, rateMatcher?.isMusicPlaying == true else {
             warningFilter = StreamWarningFilter()
             if streamWarning != nil { streamWarning = nil }

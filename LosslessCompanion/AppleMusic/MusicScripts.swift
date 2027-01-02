@@ -44,18 +44,24 @@ final class MusicScriptRunner {
     /// 每隔一兩秒就問一次的查詢。編譯一次留著用：每次編譯，系統都會把 XProtect 的規則重新載入來掃描，
     /// 一次要幾十毫秒的 CPU。失敗時丟掉，下一次重新編譯（Music 重開之後，舊的可能還指著已經結束的那一個）
     func poll(_ source: String, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) {
+        run(source, keeps: true) { result, _ in completion(result) }
+    }
+
+    /// 同 poll，另外告訴你幾時拿到答案：主執行緒忙的時候，回呼會晚到
+    func timedPoll(_ source: String, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>, Date) -> Void) {
         run(source, keeps: true, completion: completion)
     }
 
     func run(_ source: String, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) {
-        run(source, keeps: false, completion: completion)
+        run(source, keeps: false) { result, _ in completion(result) }
     }
 
-    private func run(_ source: String, keeps: Bool, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>) -> Void) {
+    private func run(_ source: String, keeps: Bool, completion: @escaping (Result<NSAppleEventDescriptor, MusicScriptError>, Date) -> Void) {
         queue.async { [self] in
             var failure: NSDictionary?
             let script = compiled[source] ?? NSAppleScript(source: source)
             let result = script?.executeAndReturnError(&failure)
+            let date = Date()
             if keeps { compiled[source] = failure == nil ? script : nil }
             let outcome: Result<NSAppleEventDescriptor, MusicScriptError>
             if let result, failure == nil {
@@ -64,7 +70,7 @@ final class MusicScriptRunner {
             else {
                 outcome = .failure(Self.error(from: failure))
             }
-            DispatchQueue.main.async { completion(outcome) }
+            DispatchQueue.main.async { completion(outcome, date) }
         }
     }
 

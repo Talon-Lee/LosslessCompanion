@@ -230,12 +230,6 @@ enum QueueBuilder {
     }
 }
 
-/// 播放位置更新很頻繁，獨立出來才不會讓整個歌單畫面跟著重算
-final class PlaybackClock: ObservableObject {
-    @Published var elapsed: TimeInterval = 0
-    @Published var duration: TimeInterval = 0
-}
-
 struct TrackVerification: Equatable {
     let title: String
     let passed: Bool
@@ -283,11 +277,17 @@ enum StreamEvent: Equatable {
     }
 }
 
+extension StreamTransport {
+    var progressAge: TimeInterval { 0 }
+}
+
 protocol StreamTransport: AnyObject {
     /// 主執行緒回呼
     var onEvent: ((StreamEvent) -> Void)? { get set }
     /// 位置與 Music 目前的歌曲
     var onProgress: ((TimeInterval, String?) -> Void)? { get set }
+    /// onProgress 的位置是多久以前讀到的
+    var progressAge: TimeInterval { get }
     /// Music 最後回報的狀態是已停止
     var isStopped: Bool { get }
 

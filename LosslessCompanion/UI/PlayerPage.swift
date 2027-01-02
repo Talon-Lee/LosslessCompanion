@@ -231,7 +231,7 @@ private struct PlayerProgress: View {
     @State private var preview: TimeInterval?
 
     var body: some View {
-        let elapsed = preview ?? clock.elapsed
+        let elapsed = preview ?? clock.shown
         VStack(spacing: 3) {
             Scrubber(preview: $preview, waveformHeight: 40)
             HStack {

@@ -24,6 +24,7 @@ final class AppleMusicTransport: NSObject, StreamTransport {
     private var loadedTrackID: String?
     private var pollTimer: Timer?
     private var isPolling = false
+    private(set) var progressAge: TimeInterval = 0
 
     var isStopped: Bool { playerState == "Stopped" }
 
@@ -207,9 +208,10 @@ final class AppleMusicTransport: NSObject, StreamTransport {
             onEvent?(.stopped)
             return
         }
-        runner.poll(MusicScripts.playerProgress) { [weak self] result in
+        runner.timedPoll(MusicScripts.playerProgress) { [weak self] result, date in
             guard let self, self.isPolling, case .success(let descriptor) = result,
                   descriptor.numberOfItems == 2, let position = descriptor.atIndex(1)?.doubleValue else { return }
+            self.progressAge = max(0, Date().timeIntervalSince(date))
             self.onProgress?(position, descriptor.atIndex(2)?.stringValue)
         }
     }

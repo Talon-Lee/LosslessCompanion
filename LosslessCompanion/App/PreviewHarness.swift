@@ -41,6 +41,8 @@ enum PreviewHarness {
         // 閒置時播放列上的說明
         if environment["LC_PREVIEW_IDLEMESSAGE"] != nil { model.player.noteMusicRestarted() }
         if let mode = environment["LC_PREVIEW_STREAM"] { model.injectPreviewStreamCheck(hasProblem: mode == "warn") }
+        // VU 錶的位置改成收不到聲音的說明
+        if environment["LC_PREVIEW_SILENT"] != nil { model.hearingChanged(.silent) }
         if let path = environment["LC_PREVIEW_RAW"], let raw = try? String(contentsOfFile: path, encoding: .utf8) {
             model.playlists.debugReplace(MusicPlaylistParser.parse(raw.trimmingCharacters(in: .newlines)))
         }
