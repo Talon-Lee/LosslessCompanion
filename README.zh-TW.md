@@ -12,6 +12,7 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 - **自動配對**：依歌名、歌手、專輯與長度，替 Apple Music 的歌找出硬碟上的無損檔案。沒把握的不配，也可以自己挑檔案。
 - **完整的專輯頁**：Apple Music 只收了專輯的一部分時，和硬碟上的歌合成一整張，只有本地檔案的歌標示「僅本地」。
 - **直接在 Apple Music 播的歌**：播放列也會顯示歌名、封面、進度與規格。
+- **自動更新**：有新版時，側欄會出現小標籤，按一下就能下載、換成新版並重新打開。
 - **收件匣**：把新歌丟進音樂資料夾裡的「收件匣」，ALAC 自動轉成 FLAC、依 Apple Music 補標籤並放進對應的類別。
 
 可以直接下載安裝檔，也可以自己建置，不需要付費的 Apple Developer 帳號。
@@ -20,7 +21,7 @@ LosslessCompanion 是 macOS 上 Apple Music 的伴生播放器。它把你的 Ap
 
 | 系統 | 安裝檔 | 版本 | 需求 |
 |---|---|---|---|
-| macOS | [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg) | 0.3 | macOS 26 或更新版本 |
+| macOS | [LosslessCompanion-0.4.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.4/LosslessCompanion-0.4.dmg) | 0.4 | macOS 26 或更新版本 |
 | Windows | [LosslessCompanion-0.2.0-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.2.0/LosslessCompanion-0.2.0-Setup.exe) | 0.2.0 | 64 位元的 Windows 11 |
 
 兩個安裝檔都沒有經過 Apple 或 Microsoft 認可的開發者簽章，第一次打開時系統會警告：
@@ -63,7 +64,7 @@ macOS 的安裝程式會把 App 裝到「應用程式」，也可以一起安裝
 
 ## 系統需求
 
-- macOS 26 或更新版本（每天在 Apple Silicon 的 MacBook Air 上使用；安裝與打開也在全新的 Apple Silicon 與 Intel Mac 上測過，其中 Intel 只測過用指令安裝）
+- macOS 26 或更新版本（每天在 Apple Silicon 的 MacBook Air 上使用；0.3 的安裝與打開也在全新的 Apple Silicon 與 Intel Mac 上測過，其中 Intel 只測過用指令安裝）
 - Apple Music App（串流需要 Apple Music 訂閱，並在 Music 的設定裡開啟無損音質）
 - 外接 USB DAC（建議；內建喇叭也能播放）
 - Xcode 26：只有自己建置 App 時才需要
@@ -72,14 +73,16 @@ macOS 的安裝程式會把 App 裝到「應用程式」，也可以一起安裝
 
 ### 1. 安裝 App
 
-1. 停止播放音樂。下載 [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg)，打開後按兩下 `LosslessCompanion.pkg`。
+1. 停止播放音樂。下載 [LosslessCompanion-0.4.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.4/LosslessCompanion-0.4.dmg)，打開後按兩下 `LosslessCompanion.pkg`。
 2. 安裝程式沒有經過 Apple 公證，所以第一次會被 macOS 擋下。按「完成」，到「系統設定 › 隱私權與安全性」，往下捲到「安全性」，按「強制打開」，再用密碼確認。
 3. 照安裝程式的步驟做，需要管理員密碼。App 會裝到「應用程式」。
 4. 途中會列出要安裝的項目。「LosslessCompanion Bridge」只有 Hog 模式才需要，不需要可以取消勾選，之後也能再執行一次安裝程式補上。安裝 Bridge 時，所有聲音會中斷幾秒。
 
-**從 0.2 更新**：先按 ⌘Q 結束 LosslessCompanion，再照上面的步驟安裝。「應用程式」裡的舊版和舊的 Bridge 會直接換新，設定與音樂庫資料都會留著。0.3 的 Bridge 功能和 0.2 相同，已經裝過的話可以取消勾選，聲音就不會中斷。舊版如果放在別的地方，安裝後請把它刪掉。
+**從 0.3 或更早的版本更新**：這些版本沒有自動更新，要手動安裝這一次。先按 ⌘Q 結束 LosslessCompanion，再照上面的步驟安裝。「應用程式」裡的舊版會直接換新，設定與音樂庫資料都會留著。0.2 之後 Bridge 沒有改過，已經裝過的話可以取消勾選，聲音就不會中斷。舊版如果放在別的地方，安裝後請把它刪掉。
 
-**之後的更新**：從 0.4 開始可以直接在 App 裡更新，見[自動更新](#自動更新)。0.3 和更早的版本沒有這個功能，要照上面的步驟安裝一次新版；簽章換了，所以那一次 macOS 會重新詢問權限，步驟見 App 的「設定 › 支援」。
+因為簽章換了，macOS 很可能會重新詢問一次權限，請都按「允許」。如果系統設定裡顯示打開、App 卻說沒有權限，步驟見 App 的「設定 › 支援」。
+
+**之後的更新**：從 0.4 開始可以直接在 App 裡更新，見[自動更新](#自動更新)。
 
 也可以自己建置：
 
@@ -258,7 +261,7 @@ App 會在音樂資料夾（設定裡的第一個本地資料夾，預設 `~/Doc
 
 ### 自動更新
 
-有新版時，側欄左下角的「設定」旁邊會出現「v0.4 可用」這樣的小標籤。點一下可以看更新內容，再按「更新並重新啟動」，App 會自己下載、檢查、換成新版，再重新打開。
+有新版時，側欄左下角的「設定」旁邊會出現「v0.5 可用」這樣的小標籤。點一下可以看更新內容，再按「更新並重新啟動」，App 會自己下載、檢查、換成新版，再重新打開。
 
 - **一定要你按下才會更新。** 重新打開會中斷播放、清空待播清單，所以 App 不會自己重新啟動。設定、音樂庫資料和 macOS 的權限都會留著。
 - **隨時可以手動檢查**：選單「LosslessCompanion › 檢查更新…」，或「設定 › 關於」。不想要某一版可以按「略過此版本」。
@@ -327,7 +330,7 @@ DAC 的取樣率跟著每首歌切換。DAC 的位元深度低於無損歌曲時
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-單元測試超過 900 項，播放流程全部使用假的傳輸層，不會碰到 Music 或音訊裝置。
+單元測試超過 1,100 項，播放流程全部使用假的傳輸層，不會碰到 Music 或音訊裝置。
 
 ```
 LosslessCompanion/

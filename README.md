@@ -12,6 +12,7 @@ LosslessCompanion is a companion player for Apple Music on macOS. It puts your A
 - **Automatic matching** finds the lossless files on your drive for your Apple Music songs by title, artist, album and length. Uncertain matches are left alone, and you can always pick a file yourself.
 - **Complete album pages**: when Apple Music has only part of an album, its songs and the ones on your drive are shown as one album. Songs that exist only as local files are tagged Local Only.
 - **Songs played directly in Apple Music** also show up in the play bar, with title, artwork, progress and format.
+- **In-app updates**: when there is a new version, a small label appears in the sidebar. Click it to download the version, replace the app and open it again.
 - **The inbox**: drop new songs into the Inbox folder inside your music folder. ALAC is converted to FLAC, tagged from Apple Music and filed into the right category automatically.
 
 You can download an installer or build the app yourself. No paid Apple Developer account is needed.
@@ -20,7 +21,7 @@ You can download an installer or build the app yourself. No paid Apple Developer
 
 | System | Installer | Version | Requires |
 |---|---|---|---|
-| macOS | [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg) | 0.3 | macOS 26 or later |
+| macOS | [LosslessCompanion-0.4.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.4/LosslessCompanion-0.4.dmg) | 0.4 | macOS 26 or later |
 | Windows | [LosslessCompanion-0.2.0-Setup.exe](https://github.com/Talon-Lee/LosslessCompanion/releases/download/windows-v0.2.0/LosslessCompanion-0.2.0-Setup.exe) | 0.2.0 | 64-bit Windows 11 |
 
 Neither installer is signed by a developer registered with Apple or Microsoft, so the system warns you the first time:
@@ -63,7 +64,7 @@ During playback only the parts that change are updated (the status, the VU needl
 
 ## Requirements
 
-- macOS 26 or later (used every day on an Apple Silicon MacBook Air; installing and opening it was also checked on clean Apple Silicon and Intel Macs, on Intel only with the command line installer)
+- macOS 26 or later (used every day on an Apple Silicon MacBook Air; installing and opening 0.3 was also checked on clean Apple Silicon and Intel Macs, on Intel only with the command line installer)
 - The Apple Music app (streaming needs an Apple Music subscription with Lossless enabled in Music's settings)
 - An external USB DAC (recommended; the built-in speakers work too)
 - Xcode 26, only if you build the app yourself
@@ -72,14 +73,16 @@ During playback only the parts that change are updated (the status, the VU needl
 
 ### 1. Install the app
 
-1. Stop any music. Download [LosslessCompanion-0.3.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.3/LosslessCompanion-0.3.dmg), open it and double-click `LosslessCompanion.pkg`.
+1. Stop any music. Download [LosslessCompanion-0.4.dmg](https://github.com/Talon-Lee/LosslessCompanion/releases/download/mac-v0.4/LosslessCompanion-0.4.dmg), open it and double-click `LosslessCompanion.pkg`.
 2. The installer is not notarized by Apple, so macOS blocks it the first time. Click Done, go to System Settings › Privacy & Security, scroll down to Security, click Open Anyway and confirm with your password.
 3. Follow the installer. It needs an administrator password and puts the app in Applications.
 4. On the way it lists what will be installed. You need LosslessCompanion Bridge only for Hog mode; untick it if you do not want it. You can run the installer again later to add it. Installing the Bridge stops all sound for a few seconds.
 
-**Updating from 0.2**: quit LosslessCompanion with ⌘Q, then install as above. The old version in Applications and an old Bridge are replaced, and your settings and library data stay. The Bridge in 0.3 works the same as the one in 0.2, so if you already have it you can untick it and the sound will not stop. If your old version is somewhere else, delete it afterwards.
+**Updating from 0.3 or earlier**: these versions cannot update themselves, so install this one by hand. Quit LosslessCompanion with ⌘Q, then install as above. The old version in Applications is replaced, and your settings and library data stay. The Bridge has not changed since 0.2, so if you already have it you can untick it and the sound will not stop. If your old version is somewhere else, delete it afterwards.
 
-**Later updates**: from 0.4 on, the app can update itself, see [Automatic updates](#automatic-updates). 0.3 and earlier cannot, so install the next version once as above. The signature changes that one time, so macOS asks for the permissions again; Settings › Support in the app lists the steps.
+The signature has changed, so macOS will probably ask for the permissions once more; allow all of them. If System Settings shows a permission as on but the app says it is missing, Settings › Support in the app lists the steps.
+
+**Later updates**: from 0.4 on, the app can update itself, see [Automatic updates](#automatic-updates).
 
 You can also build it yourself:
 
@@ -258,7 +261,7 @@ Right-click the app's Dock icon for the current song, Repeat, Play/Pause, Next a
 
 ### Automatic updates
 
-When there is a new version, a small label such as "v0.4 available" appears next to Settings at the bottom left of the sidebar. Click it to see what is new, then click Update and Restart. The app downloads the new version, checks it, replaces itself and opens again.
+When there is a new version, a small label such as "v0.5 available" appears next to Settings at the bottom left of the sidebar. Click it to see what is new, then click Update and Restart. The app downloads the new version, checks it, replaces itself and opens again.
 
 - **Nothing is updated until you click.** Restarting stops playback and clears the queue, so the app never restarts on its own. Your settings, library data and macOS permissions stay.
 - **You can check at any time** with LosslessCompanion › Check for Updates… in the menu bar or in Settings › About. Skip This Version hides a version you do not want.
@@ -327,7 +330,7 @@ Measured: Apple Music playing 大風吹 (ALAC 16-bit/44.1 kHz) reached the DAC s
 xcodebuild test -project LosslessCompanion.xcodeproj -scheme LosslessCompanion -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/lc-dd
 ```
 
-There are more than 900 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
+There are more than 1,100 unit tests. Every playback test uses fake transports and never touches Music or an audio device.
 
 ```
 LosslessCompanion/
